@@ -3086,8 +3086,9 @@ class HousekeepingDemandBoundaryTests(SimpleTestCase):
 
 
 class EngineRuntimeStreamFailureTests(SimpleTestCase):
-    def test_callback_failure_after_simpy_progress_closes_the_retained_runtime(self):
-        snapshot = {
+    @staticmethod
+    def _callback_failure_snapshot():
+        return {
             "simulation_time": 0,
             "people": [{"id": "p1", "location_id": "room", "intention": "recreation",
                         "needs": {"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
@@ -3099,12 +3100,27 @@ class EngineRuntimeStreamFailureTests(SimpleTestCase):
                             "stage": "service", "status": "running", "remaining_seconds": 1_200,
                             "duration_seconds": 1_200, "created_sequence": 1}],
         }
+
+    class _StreamWithFailingClose:
+        def __init__(self, stream):
+            self.stream = stream
+            self.close_attempts = 0
+
+        def __next__(self):
+            return next(self.stream)
+
+        def close(self):
+            self.close_attempts += 1
+            raise RuntimeError("injected stream cleanup failure")
+
+    def test_callback_failure_after_simpy_progress_closes_the_retained_runtime(self):
         callback_calls = []
 
         def fail_completion(*_args):
             callback_calls.append(True)
             raise RuntimeError("injected intention completion failure")
 
+        snapshot = self._callback_failure_snapshot()
         runtime = EngineRuntime(snapshot, intention_completion_handler=fail_completion)
         with self.assertRaisesRegex(RuntimeError, "injected intention completion failure"):
             for _ in range(8):
@@ -3118,3 +3134,32 @@ class EngineRuntimeStreamFailureTests(SimpleTestCase):
             runtime.advance_one_boundary()
         self.assertEqual(runtime.environment.now, failed_at)
         self.assertEqual(callback_calls, [True])
+
+    def test_cleanup_failure_preserves_original_advance_error_and_releases_lock(self):
+        callback_calls = []
+
+        def fail_completion(*_args):
+            callback_calls.append(True)
+            raise RuntimeError("injected intention completion failure")
+
+        runtime = EngineRuntime(
+            self._callback_failure_snapshot(), intention_completion_handler=fail_completion,
+        )
+        failing_stream = self._StreamWithFailingClose(runtime._stream)
+        runtime._stream = failing_stream
+
+        with self.assertRaisesRegex(RuntimeError, "injected intention completion failure"):
+            for _ in range(8):
+                runtime.advance_one_boundary()
+
+        self.assertEqual(callback_calls, [True])
+        self.assertEqual(failing_stream.close_attempts, 1)
+        self.assertGreater(runtime.environment.now, 0)
+        self.assertTrue(runtime.closed)
+        failed_at = runtime.environment.now
+        with self.assertRaisesRegex(RuntimeError, "Run runtime is closed"):
+            runtime.advance_one_boundary()
+        self.assertEqual(runtime.environment.now, failed_at)
+        self.assertEqual(callback_calls, [True])
+        self.assertTrue(runtime._advance_lock.acquire(blocking=False))
+        runtime._advance_lock.release()

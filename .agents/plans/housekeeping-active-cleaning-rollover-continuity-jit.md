@@ -1,8 +1,9 @@
 # Active housekeeping cleaning continuity across daily rollover
 
-Status: JIT for a future bounded behavior change; plan-only goal.
-Exact implementation source base: merged `main@5b5073f0bb10468a47caaa887c6f0dc1d7960b09`.
-The earlier source comparison is consolidated below as design evidence, not a test result or behavior change.
+Status: separately retained JIT for a future bounded behavior change. Source and runtime contracts refreshed at exact `main@150558d700dfb11ecf17cbc9767ddc63397ec113`; no implementation is authorized by this plan-only artifact.
+The capability-sized [SimPy operation/runtime plan](simpy-domain-operation-runtime-delivery-design.md) is now the canonical home for shared runtime, fencing, commit, reconstruction and resource-order rules. This plan remains the sole home for the accepted housekeeping rollover behavior and its unresolved failure/abandonment semantics. This update promotes no new product decision and does not claim a behavior change or test result.
+
+Completed Artifact Custody applies. Keep this plan through any future implementation PR. Do not retire it as part of the current runtime/test cleanup; its full behavior scope is not implemented or abandoned.
 
 ## Accepted behavior
 
@@ -13,6 +14,8 @@ This is a housekeeping-only lifecycle rule. It does not borrow kitchen's per-ord
 The Stage 6 roadmap records the ordinary replacement rule and this accepted future exception. The pause/release/failure and second-rollover semantics remain open and are not expanded by this plan.
 
 ## Housekeeping and kitchen recovery comparison
+
+The full shared recovery contract and observable test-evidence limits are consolidated in the runtime capability plan. The domain comparison below remains relevant to this housekeeping behavior: it documents why kitchen timer/takeover policy does not decide cleaning interruption, retry or rollover.
 
 Housekeeping persists one room-targeted `StaffTask` and linked timed `Activity`, with visit request, private guest consent, deadline, completion and daily demand state. It has no per-cleaning attempt ledger. Kitchen persists distinct `MealPreparation` attempts linked to requests, cook task, slot, absolute due time and causal assignment; burn/retry and same-kitchen takeover are preparation-specific. In both domains, transient SimPy processes and queues are disposable projections rebuilt from committed SQL. The Run coordinator retains transaction, revision/fence, event sequence and command receipt. Kitchen has a committed preparation projection delivered idempotently after commit and conservatively invalidates on uncovered transitions. Housekeeping visit deadlines and running cleaning reconstruct from SQL; do not infer kitchen-style timer continuity or worker takeover. Preserve each domain's eligibility, consent, retry, interruption and outcome rules.
 

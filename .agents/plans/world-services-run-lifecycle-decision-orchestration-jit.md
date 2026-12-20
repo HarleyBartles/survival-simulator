@@ -1,6 +1,6 @@
 # `world.services` Run lifecycle and decision orchestration workstream JIT
 
-Status: broad Run lifecycle and decision-orchestration workstream remains active. PR #356 merged to main at `7e7441a59a48f7e185e2f8b5e5d453a4c6d57c7c`; continuation, unit-of-work, advance, decision, activity-history, experience, notice-observation and guest notice-read batches are delivered. Session 3's current #357 handoff refreshes the physical- and notice-exposure candidate persistence batches to exact main, with the service transaction and advance call ownership preserved. Historical exact-base checkpoints below are evidence, not the current base for new edits.
+Status: retained historical Run lifecycle and decision-orchestration implementation notes. The runtime-specific shared contract is consolidated in the capability-sized [SimPy operation/runtime plan](simpy-domain-operation-runtime-delivery-design.md), refreshed at exact current main `150558d700dfb11ecf17cbc9767ddc63397ec113`. All PR #356/#357 and later owner-head statements below are historical, not current ownership or validation. `world.services` compatibility wrappers, remaining transaction-owning operations, and patch points require a fresh exact-main audit before any new service decomposition assignment; this file does not authorize a broad move. Preserve this artifact through the consolidation change and do not retire it before successor main contains the promoted runtime contract and a full-scope custody review confirms whether any service-specific scope remains.
 
 ## Goal and sequence
 
@@ -51,9 +51,9 @@ Every implementation batch must preserve:
 6. Stable deterministic SimPy boundary order, causal links, event sequence, serialized/API payloads and decision eligibility/results.
 7. Existing names and dynamic patch interception through `world.services` for public service entry points and collaborators that current tests or profiler intentionally resolve there.
 
-## Peer ownership and integration
+## Historical peer ownership and integration
 
-Historical #356 notice-observation and guest notice-read commits are recorded in the checkpoints below. Both are delivered in merged main at `7e7441a59a48f7e185e2f8b5e5d453a4c6d57c7c`; neither is a current candidate. The current #357 Session 3 handoff covers physical-exposure and notice-exposure candidate persistence from that exact main base, with the existing advance call order and transaction ownership preserved. Refresh the active owner JIT and source map to the latest #357 head before the next batch.
+The #356/#357 records and owner-head/check/run references below are historical. The delivered runtime/service ownership and recovery contract is consolidated in the capability-sized [SimPy operation/runtime plan](simpy-domain-operation-runtime-delivery-design.md). No active peer ownership or current PR is implied by this file. A future service decomposition must refresh the current main, callers, transaction/lock order and patch targets before assigning a new slice.
 
 ## Shared application-service foundation proposal
 
