@@ -7,9 +7,23 @@ from world.history.person_payloads import (
     _person_activity_history_payload,
     _person_decision_history_payload,
     _person_event_history_payload,
+    _person_meal_history_payload,
 )
 
 PERSON_HISTORY_PREVIEW_LIMIT = 50
+
+
+def person_meal_history_projection(person):
+    """Return the person's newest meal requests in chronological order."""
+    meal_requests = list(
+        person.meal_requests.select_related(
+            "activity",
+            "service_location",
+            "causal_event",
+        ).order_by("-sequence")[:12]
+    )
+    meal_requests.reverse()
+    return [_person_meal_history_payload(request) for request in meal_requests]
 
 
 def _person_detail_history_projection(*, run, person, bounded_history):

@@ -482,6 +482,63 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(other_detail["meal_history"], [])
 
 
+    def test_person_meal_history_is_newest_twelve_in_sequence_order(self):
+        run = create_run(person_count=20, seed=202612446, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        first_event_sequence = run.events.order_by("-sequence").first().sequence + 1
+
+        for sequence in range(1, 14):
+            activity = Activity.objects.create(
+                run=run,
+                person=person,
+                kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value,
+                status=Activity.Status.WAITING_RESOURCE,
+                origin=restaurant,
+                target=restaurant,
+                route=[],
+                route_index=0,
+                stage=ActivityStageName.SERVICE.value,
+                created_sequence=1_000 + sequence,
+                started_at=run.simulation_time,
+                due_at=run.simulation_time + 600,
+                duration_seconds=600,
+                remaining_seconds=600,
+                service_window_code=MealWindowName.DINNER.value,
+                wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value,
+            )
+            event = WorldEvent.objects.create(
+                run=run,
+                sequence=first_event_sequence + sequence - 1,
+                simulation_time=run.simulation_time,
+                kind=MealServiceEventName.ORDER_PLACED.value,
+                actors=[person.code],
+                location=restaurant,
+                payload={"activity_id": str(activity.pk)},
+            )
+            MealRequest.objects.create(
+                run=run,
+                person=person,
+                activity=activity,
+                service_location=restaurant,
+                service_window=MealWindowName.DINNER.value,
+                requested_at=run.simulation_time,
+                sequence=sequence,
+                status=MealRequestStatusName.PENDING.value,
+                causal_event=event,
+            )
+
+        detail = self.client.get(reverse("people:detail", args=[run.pk, person.code])).json()
+        history = detail["meal_history"]
+
+        self.assertEqual(len(history), 12)
+        self.assertEqual(
+            [item["causal_event_sequence"] for item in history],
+            list(range(first_event_sequence + 1, first_event_sequence + 13)),
+        )
+
+
     def test_room_visit_projection_exposes_only_each_participants_own_response(self):
         run = create_storm_hotel_run(person_count=20, seed=20261242, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")

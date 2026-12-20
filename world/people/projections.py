@@ -11,13 +11,11 @@ from world.knowledge_projection import project_understanding
 from world.history.person_history import (
     PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT,
     _person_detail_history_projection,
+    person_meal_history_projection,
 )
 from world.models import StaffTask
 from world.reception.projections import reception_service_history_for_person
 from world.restaurant.projections import meal_seat_wait_for_person
-from world.history.person_payloads import (
-    _person_meal_history_payload,
-)
 from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
@@ -101,17 +99,7 @@ def serialize_person(run, code, *, bounded_history=False):
         for visit in sent_room_visits
     ] + [_room_visit_occupant_payload(response) for response in received_room_visits]
     room_visit_history.sort(key=lambda item: (item["requested_at"], item["id"]))
-    recent_meal_requests = list(
-        person.meal_requests.select_related(
-            "activity",
-            "service_location",
-            "causal_event",
-        ).order_by("-sequence")[:12]
-    )
-    recent_meal_requests.reverse()
-    meal_history = [
-        _person_meal_history_payload(request) for request in recent_meal_requests
-    ]
+    meal_history = person_meal_history_projection(person)
     meal_seat_wait = meal_seat_wait_for_person(run, person)
     reception_history = reception_service_history_for_person(run, person)
     history_projection = _person_detail_history_projection(
