@@ -4930,7 +4930,7 @@ from world.staff_work_payloads import (  # noqa: E402, F401
 )
 
 # Keep the historical `world.services` lookup surface while owning history payloads separately.
-from world.person_history_payloads import (  # noqa: E402, F401
+from world.history.person_payloads import (  # noqa: E402, F401
     STAFF_TASK_OFFER_EVENT_NAMES as _STAFF_TASK_OFFER_EVENT_NAMES,
     _person_activity_history_payload,
     _person_decision_history_payload,

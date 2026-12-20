@@ -3,7 +3,7 @@
 from django.db.models import Q
 
 from world.models import Activity, Person, WorldEvent
-from world.person_history_payloads import (
+from world.history.person_payloads import (
     _person_activity_history_payload,
     _person_decision_history_payload,
     _person_event_history_payload,

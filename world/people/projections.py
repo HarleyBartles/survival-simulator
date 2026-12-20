@@ -17,7 +17,7 @@ from world.history.person_history import (
     _person_detail_history_projection,
 )
 from world.models import Activity, ReceptionServiceRequest, StaffTask
-from world.person_history_payloads import (
+from world.history.person_payloads import (
     _person_meal_history_payload,
 )
 from world.service_domains.person_knowledge_reads import (
