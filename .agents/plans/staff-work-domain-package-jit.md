@@ -1,8 +1,8 @@
 # Shared staff-work domain package JIT
 
-Status: Exact-plan review PASS on refreshed integration base `29a1233527485a46482a2478544fd7121bc14797`; implementation candidate is ready for final handoff review
-Exact current integration base: `29a1233527485a46482a2478544fd7121bc14797`
-Rolling integration target: manager-owned PR #360 at `29a1233527485a46482a2478544fd7121bc14797`, based on main `a532f7ee73a948fc83c2aeb7ef3d65a41eef188c`
+Status: Original plan PASS at `29a1233527485a46482a2478544fd7121bc14797`; refreshed JIT and implementation diff PASS against `134e5a8adef29ac90f3e389e66de48a03d1cab6b`
+Exact current integration base: `134e5a8adef29ac90f3e389e66de48a03d1cab6b`
+Rolling integration target: manager-owned PR #360 at `134e5a8adef29ac90f3e389e66de48a03d1cab6b`, based on main `a532f7ee73a948fc83c2aeb7ef3d65a41eef188c`
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md)
 
 ## Objective
@@ -17,7 +17,7 @@ At the exact candidate base:
 - `world/staff_work_task_choices.py`, `world/staff_work_offer_choices.py`, and `world/staff_work_category_offer_choices.py` own typed choice operations and collaborator/result records. `world.services` imports these at module load and retains the calls and public patch lookups.
 - `world/staff_work_payloads.py` owns `_staff_task_payload` and `_staff_work_offer_payload`; `world.people.projections`, `world.runs.people_projection`, `world.runs.projections`, and the `world.services` compatibility surface import these names.
 - A repository-wide Python source search finds no test or production monkeypatch of these flat staff-work module paths. The service coordinator's existing `world.services` lookups and test patch points remain in place.
-- PR #360 now includes the staff-room co-allocation response and housekeeping task-choice extractions plus person-history and other domain batches. At exact head `29a12335`, its service changes are in `_apply_boundary` response branches and lower compatibility-projection imports. It does not change the staff-work choice modules, their coordinator callsites, the pure helper, or staff-work payload functions. The package import edits in this owner candidate remain separate from those integrated hunks.
+- PR #360 includes the staff-room co-allocation response and housekeeping task-choice extractions, person-history batches, and a kitchen preparation-boundary persistence extraction. At exact head `134e5a8a`, its `world.services` changes are in `_apply_boundary` response branches, `_apply_meal_preparation_boundary`, and lower compatibility imports. It does not change the staff-work choice modules, their coordinator callsites, the pure helper, or staff-work payload functions. The package import edits in this owner candidate remain separate from those integrated hunks.
 
 ## Bounded package layout
 
