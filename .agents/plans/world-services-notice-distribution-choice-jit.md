@@ -1,6 +1,6 @@
 # Notice distribution choice application JIT
 
-Status: fresh exact-plan and exact-diff review PASS on candidate `e14f99176820e5c3c4dd76f3e83f995ba0a01057` against exact main `24f22bd1ce7190bb258e6068c2951d96e681beec`.
+Status: owner-slice exact-plan and exact-diff review PASS on candidate `e14f99176820e5c3c4dd76f3e83f995ba0a01057` against exact main `24f22bd1ce7190bb258e6068c2951d96e681beec`. The manager has integrated this with a separate notice pending-request validation slice in the local PR #363 candidate; combined exact review and hosted checks remain pending.
 Exact current main source base: `24f22bd1ce7190bb258e6068c2951d96e681beec` (PR #362 merge; the intervening `advance_run` runtime reconciliation and kitchen projection changes do not touch the selected notice-choice branch).
 
 ## Objective and boundary
