@@ -1,6 +1,6 @@
 # Reception service start and timeout operations JIT
 
-Status: the exact-plan review PASS on base `e26e86bb2227afd12e2818b9517cd01f688a8f01` authorized implementation; owner implementation, focused tests, static checks and exact-diff review passed on that base. Refresh/reconciliation and revalidation against manager candidate `776dea759cdc09f8450951b04126175ad10abb06` are in progress.
+Status: exact-plan review PASS on refreshed base `776dea759cdc09f8450951b04126175ad10abb06`; owner implementation and fresh exact-diff review PASS on head `212aef3a8072f084cf56a4dbf422c42064de6f47`. Focused reception tests (56/56), migration check, compileall, and diff check pass.
 Exact refreshed integration base: `776dea759cdc09f8450951b04126175ad10abb06` (PR #363 candidate); source implementation originated from reviewed base `e26e86bb2227afd12e2818b9517cd01f688a8f01`.
 
 ## Objective and boundary
