@@ -2,7 +2,7 @@
 
 ## Status and exact base
 
-Source base: current main `a532f7ee73a948fc83c2aeb7ef3d65a41eef188c`, which contains PR #359 at tree head `f4fa29ae275da5bbfe9fc08c1afe1657364619db`. PR #359 added the Run/knowledge read-test package moves and `world/runtime/snapshot.py`; it did not change the four scenario/bootstrap test modules, their callers or their production patch targets. The four source test paths listed below remain at the root on this exact base. The current owner branch starts from `a532f7ee`; hand the complete batch to the manager for new accumulation PR #360.
+Source base: current main `a532f7ee73a948fc83c2aeb7ef3d65a41eef188c`, which contains PR #359 at tree head `f4fa29ae275da5bbfe9fc08c1afe1657364619db`. PR #359 added the Run/knowledge read-test package moves and `world/runtime/snapshot.py`; it did not change the four scenario/bootstrap test modules, their callers or their production patch targets. The four source test paths listed below remained at the root on this exact base. This test-only batch is integrated in manager-owned rolling PR #360.
 
 ## Goal and boundary
 
@@ -37,4 +37,4 @@ Do not add behavior tests, snapshots, wrappers, or import-shape assertions for t
 
 ## Custody and handoff
 
-Keep this scenario/bootstrap test-ownership JIT through PR #360. It does not supersede scenario or bootstrap behavior contracts. The parent and its completed PR #359 child-JIT custody updates are manager-owned; hand the exact plan/test commits to the manager for the new accumulation branch. Do not edit or push the manager's shared branch.
+Retain this scenario/bootstrap test-ownership JIT through PR #360. It does not supersede scenario or bootstrap behavior contracts. After the merge places the test ownership change on main and the parent promotes its durable outcome, retire this JIT under completed-artifact custody. The parent and its completed PR #359 child-JIT custody updates are manager-owned.
