@@ -89,6 +89,7 @@ from world.runtime.advance import prepare_advance_boundary
 from world.runtime.snapshot import build_run_snapshot
 from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.reception.arrivals import persist_reception_arrivals
+from world.reception.service_execution import apply_reception_service_transitions
 from world.runtime.advance_persistence import persist_advance_snapshot_state
 from world.runtime.advance_events import materialize_advance_events
 from world.runtime.advance_candidates import (
@@ -3382,129 +3383,18 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
         affected.update(reception_arrival.affected_person_codes)
         independently_affected.update(reception_arrival.independently_affected_person_codes)
         reception_work_review_codes.update(reception_arrival.work_review_person_codes)
-        reception_service_starts = sorted(
-            (item for item in result["events"]
-             if item["kind"] == ReceptionServiceEventName.SERVICE_STARTED.value),
-            key=lambda item: (item["time"], item["request_id"] or ""),
+        reception_service_transitions = apply_reception_service_transitions(
+            run=current_run, result=result, event_rows=event_rows,
+            people_by_code=people_by_code, tasks=tasks,
+            reception=locations_by_code.get("reception"),
+            staff_break_windows=staff_break_windows,
+            open_activity_statuses=OPEN_ACTIVITY_STATUSES,
+            staff_duty_context=staff_duty_context,
         )
-        for item in reception_service_starts:
-            request = ReceptionServiceRequest.objects.select_for_update().select_related(
-                "inquiry__requester", "service_task",
-            ).get(run=current_run, code=item["request_id"])
-            worker = people_by_code[item["person_id"]]
-            task = tasks.get(item["task_id"])
-            queue_front = current_run.reception_service_requests.filter(
-                status=ReceptionServiceRequest.Status.QUEUED,
-            ).order_by("queued_at", "sequence").values_list("code", flat=True).first()
-            in_service_count = current_run.reception_service_requests.filter(
-                status=ReceptionServiceRequest.Status.IN_SERVICE,
-            ).count()
-            if (request.status != ReceptionServiceRequest.Status.QUEUED
-                    or request.service_task_id is None or request.service_task.code != item["task_id"]
-                    or task is None or task.template_code != StaffWorkName.RECEPTION_SERVICE.value
-                    or task.status != StaffTask.Status.CLAIMED or task.owner_id != worker.pk
-                    or queue_front != request.code or in_service_count >= current_run.reception_service_capacity
-                    or worker.job_code != StaffJobName.RECEPTIONIST.value
-                    or not worker.staff_schedule_code
-                    or staff_duty_context(worker.staff_schedule_code, item["time"],
-                                          staff_break_windows)[1]
-                    != StaffDutyStateName.ON_SHIFT
-                    or worker.location_id != locations_by_code["reception"].pk
-                    or request.deadline_at <= item["time"]):
-                raise DecisionError("stale_reception_service_start",
-                                    "Reception service is no longer eligible to start: "
-                                    f"request={request.status}/{request.deadline_at}@{item['time']}, "
-                                    f"task={getattr(task, 'status', None)}/{getattr(task, 'owner_id', None)}, "
-                                    f"service_task={request.service_task.code if request.service_task_id else None}, "
-                                    f"item_task={item['task_id']}, front={queue_front}, "
-                                    f"in_service={in_service_count}, worker={worker.code}/"
-                                    f"{worker.job_code}/{worker.location.code}")
-            request.status = ReceptionServiceRequest.Status.IN_SERVICE
-            request.service_started_at = item["time"]
-            request.save(update_fields=["status", "service_started_at"])
-            affected.add(worker.code)
-            independently_affected.add(worker.code)
-
-        reception_timeouts = sorted(
-            (item for item in result["events"]
-             if item["kind"] == ReceptionServiceEventName.REQUEST_TIMED_OUT.value),
-            key=lambda item: (item["time"], item["request_id"]),
+        affected.update(reception_service_transitions.affected_person_codes)
+        independently_affected.update(
+            reception_service_transitions.independently_affected_person_codes,
         )
-        for item in reception_timeouts:
-            request = ReceptionServiceRequest.objects.select_for_update().select_related(
-                "inquiry__requester", "service_task",
-            ).get(run=current_run, code=item["request_id"])
-            if (request.status != ReceptionServiceRequest.Status.QUEUED
-                    or request.deadline_at > item["time"]):
-                continue
-            timeout_row = next((event for event in event_rows
-                                if event.kind == ReceptionServiceEventName.REQUEST_TIMED_OUT.value
-                                and event.payload.get("request_id") == request.code), None)
-            timeout_event = (current_run.events.filter(sequence=timeout_row.sequence).first()
-                             if timeout_row is not None else None)
-            if timeout_event is None:
-                raise ValueError("A reception timeout must have a persisted source event")
-            request.status = ReceptionServiceRequest.Status.TIMED_OUT
-            request.closed_at = item["time"]
-            request.save(update_fields=["status", "closed_at"])
-            if request.service_task_id:
-                timed_out_task = tasks.get(request.service_task.code)
-                if timed_out_task is not None:
-                    travelling_activity = Activity.objects.select_for_update().select_related(
-                        "person", "person__location",
-                    ).filter(
-                        run=current_run, staff_task=timed_out_task,
-                        status__in=OPEN_ACTIVITY_STATUSES,
-                    ).order_by("-created_sequence").first()
-                    if travelling_activity is not None:
-                        prior_status = travelling_activity.status
-                        prior_stage = travelling_activity.stage
-                        prior_wait_reason = travelling_activity.wait_reason
-                        travelling_activity.status = Activity.Status.CANCELLED
-                        travelling_activity.remaining_seconds = 0
-                        travelling_activity.open_token = None
-                        travelling_activity.save(update_fields=["status", "remaining_seconds",
-                                                                "open_token"])
-                        history_sequence = (current_run.events.aggregate(
-                            value=Max("sequence"))["value"] or 0) + 1
-                        WorldEvent.objects.create(
-                            run=current_run, person=travelling_activity.person,
-                            activity_pk=travelling_activity.pk, sequence=history_sequence,
-                            simulation_time=item["time"],
-                            kind=ActivityEventName.CANCELLED.value,
-                            actors=[travelling_activity.person.code],
-                            location=travelling_activity.person.location,
-                            causal_event_sequence=timeout_event.sequence,
-                            payload={"activity_id": travelling_activity.pk,
-                                     "from_status": prior_status,
-                                     "to_status": Activity.Status.CANCELLED,
-                                     "from_stage": prior_stage,
-                                     "to_stage": travelling_activity.stage,
-                                     "from_wait_reason": prior_wait_reason,
-                                     "to_wait_reason": travelling_activity.wait_reason,
-                                     "activity_code": travelling_activity.activity_code,
-                                     "activity_kind": travelling_activity.kind,
-                                     "reason_code": "reception_service_deadline"},
-                        )
-                    timed_out_task.status = StaffTask.Status.EXPIRED
-                    timed_out_task.owner = None
-                    timed_out_task.offered_by = None
-                    timed_out_task.offered_to = None
-                    timed_out_task.offer_expires_at = None
-                    timed_out_task.completed_at = None
-            owner = request.inquiry.requester
-            Evidence.objects.get_or_create(
-                run=current_run, owner=owner, event=timeout_event,
-                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=request.code,
-                predicate="reception_service_outcome",
-                defaults={"value": {"request_id": request.code, "outcome": "timed_out"},
-                          "kind": EvidenceKind.EXPERIENCED.value,
-                          "source": timeout_event.kind, "learned_at": item["time"],
-                          "effective_at": item["time"]},
-            )
-            affected.add(owner.code)
-            independently_affected.add(owner.code)
-
         reception_service_completions = [
             item for item in result["events"]
             if item["kind"] == ReceptionServiceEventName.SERVICE_COMPLETED.value
@@ -3671,7 +3561,7 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 )
             affected.add(inquiry.requester.code)
             independently_affected.add(inquiry.requester.code)
-        if reception_service_completions or reception_timeouts:
+        if reception_service_completions or reception_service_transitions.had_timeout_events:
             eligible_codes = _ensure_front_reception_service_task(
                 current_run, locations_by_code["reception"],
             )

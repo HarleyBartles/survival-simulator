@@ -1,7 +1,7 @@
 # Reception service start and timeout operations JIT
 
-Status: fresh independent exact-plan review PASS on this exact base; source edits may proceed after refreshing to the integrated reception-arrival candidate.
-Exact integration base: `e26e86bb2227afd12e2818b9517cd01f688a8f01` (PR #363 candidate).
+Status: the exact-plan review PASS on base `e26e86bb2227afd12e2818b9517cd01f688a8f01` authorized implementation; owner implementation, focused tests, static checks and exact-diff review passed on that base. Refresh/reconciliation and revalidation against manager candidate `776dea759cdc09f8450951b04126175ad10abb06` are in progress.
+Exact refreshed integration base: `776dea759cdc09f8450951b04126175ad10abb06` (PR #363 candidate); source implementation originated from reviewed base `e26e86bb2227afd12e2818b9517cd01f688a8f01`.
 
 ## Objective and boundary
 
@@ -15,7 +15,7 @@ For queued-request timeouts, events sort by `(time, request_id)`. The persisted 
 
 Move only these start and timeout loops. Keep the `SERVICE_COMPLETED` block and its domain-specific road report, staff-room offer/coallocation, time-sharing, response, privacy and inquiry-resolution behavior in the coordinator for a separate source-grounded slice. Do not change policy or task state beyond the current checks and writes.
 
-Pass current service collaborators at call time when the new module needs them, including the service-patched `staff_duty_context` helper and `OPEN_ACTIVITY_STATUSES`. Pass the reception location and schedule break windows explicitly. Do not import `world.services`. Keep any test monkeypatch lookup in the module where it currently occurs. Return an explicit immutable result of affected and independently-affected person codes; do not mutate coordinator sets from the domain module. If a timed-out task object is already present in the coordinator's `tasks` map, preserve the current in-memory object updates as well as ORM writes so later phases observe the same state.
+Pass current service collaborators at call time when the new module needs them, including the service-patched `staff_duty_context` helper and `OPEN_ACTIVITY_STATUSES`. Pass the reception location and schedule break windows explicitly. Do not import `world.services`. Keep any test monkeypatch lookup in the module where it currently occurs. Return an explicit immutable result of affected and independently-affected person codes plus whether any timeout events were present; the coordinator uses that event-presence flag to preserve the existing follow-up task-availability call even when all timeout rows are stale and skipped. Do not mutate coordinator sets from the domain module. If a timed-out task object is already present in the coordinator's `tasks` map, preserve the current in-memory object updates as well as ORM writes so later phases observe the same state.
 
 ## Product and runtime constraints
 
