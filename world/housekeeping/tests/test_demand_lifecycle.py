@@ -4,6 +4,7 @@ from django.test import TestCase
 from world.codex import (
     ActivityEventName, ActivityKindName, ActivityStageName, DecisionPacket,
     PersonHistoryEventName, RoomVisitEventName, StaffJobName, StaffScheduleName,
+    StaffWorkActionName,
     StaffWorkCommitmentName, StaffWorkName, StaffWorkOfferStatusName,
     StaffWorkOption,
 )
