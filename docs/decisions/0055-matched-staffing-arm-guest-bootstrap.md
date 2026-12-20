@@ -29,4 +29,5 @@ The separate lanes do not create pre-live guest-staff interactions or causal lin
 - Matching applies to persisted guest profile, state and history facts, not database IDs, event sequence numbers, or staff state.
 - Ordinary scenarios and historical Runs keep their existing bootstrap ruleset and recorded history semantics.
 - The capacity-study comparison now excludes pre-live guest service from treatment staff. Any study requiring pre-live cross-population service needs a different explicitly reviewed pairing design.
-- An implementation JIT and behavior tests must verify both lanes, their event/Evidence linkage and the unchanged ordinary path before any study execution is planned.
+- The implementation is present in `world/scenario.py` and covered by `world/scenarios/tests/test_capacity_study_scenario.py`, including matched baseline/Cook pairs at 60 and 80 guests and bootstrap-ruleset compatibility. This confirms the bootstrap contract only; it is not evidence from an executed capacity study and grants no Run or provider authorization.
+- Preserve distinct staff and guest bootstrap histories, remap all persisted event and Evidence references across the merged lanes, and leave ordinary scenario initialization unchanged.

@@ -2,7 +2,7 @@
 
 ## File overlap is merge order
 
-Use isolated short-lived branches/worktrees. A shared source file or text conflict is not by itself a blocker: continue independent implementation and let serialized integration resolve the merge. Record overlap and a likely merge order so owners can refresh and reconcile after integration.
+Use isolated short-lived branches/worktrees from current `main` by default. A shared source file or text conflict is not by itself a blocker: continue independent implementation and let serialized integration resolve the merge. Record overlap and a likely merge order so owners can refresh and reconcile after integration. In a manager-owned rolling stream, the manager resolves ordinary conflict and plan overlap; the owner is involved when resolution changes domain behavior, a contract, ownership or test meaning. An owner may depend directly on the accumulation head only for a concrete dependency that cannot reasonably wait for a main cut.
 
 ## Find the actual dependency
 

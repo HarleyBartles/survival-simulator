@@ -2,7 +2,7 @@
 
 ## Use when
 
-The manager is deciding whether a worker-owned PR can enter integration and merging it into `main`.
+The manager is admitting a standalone worker PR or a reviewed batch into the manager-owned accumulation PR and cutting a verified checkpoint to `main`.
 
 ## Compose
 
@@ -12,8 +12,8 @@ The manager is deciding whether a worker-owned PR can enter integration and merg
 
 ## Steps
 
-1. Refresh `origin/main` and read the live PR. Verify it targets `main` and that the live PR base/head match current refs. Review the description for accurate scope and validation claims, but do not require it to repeat head hashes or hosted run IDs; GitHub associates those with the PR.
-2. Independently verify fresh exact-head review PASS and applicable local validation. Require both hosted checks PASS on that same head for an ordinary merge. If hosted status is unavailable, Expected, or failing, proceed only if the canonical [exceptional hosted-check waiver policy](../../docs/collaboration/pr-testing-and-integration.md#exceptional-hosted-check-waiver) applies and its evidence is verified. A metadata-only run may show skipped jobs while retaining the required static context names; verify the job conditions and same-head full green run rather than treating a stale Expected aggregation status as a new test result. Verify merge-group requirements if the repository currently uses a merge queue. Manager approval never waives local tests or independent review.
+1. Refresh `origin/main` and read the live target. For a standalone PR, verify it targets `main` and its base/head match current refs. For a rolling batch, verify the accumulation PR head/base, owner commit chain and exact owner base; inspect the intervening source delta, owner review, local validation and stated dependency. Review descriptions for accurate scope claims, but do not require them to repeat head hashes or hosted run IDs; GitHub associates those with the PR.
+2. Independently verify fresh exact-head review PASS and applicable local validation for the selected integration. For a rolling batch, preserve prior owner evidence across a disjoint delta and request fresh evidence only where the delta changes behavior, contract, ownership, test meaning or acceptance. Require both hosted checks PASS on the final combined head for a main cut. Keep an accumulation PR draft until the combined exact-head review and both required checks are green; the manager then performs the one-way ready transition before merge. If hosted status is unavailable, Expected, or failing, proceed only if the canonical [exceptional hosted-check waiver policy](../../docs/collaboration/pr-testing-and-integration.md#exceptional-hosted-check-waiver) applies and its evidence is verified. A metadata-only run may show skipped jobs while retaining the required static context names; verify the job conditions and same-head full green run rather than treating a stale Expected aggregation status as a new test result. Verify merge-group requirements if the repository currently uses a merge queue. Manager approval never waives required local evidence or independent review.
 3. Check PR scope and changed files against concurrent work. File overlap affects order but does not invalidate a green PR. Choose one PR for serialized admission; do not merge concurrently.
 4. Use the authorized GitHub merge/queue operation. Verify the resulting PR state and merge SHA.
 5. Fetch `origin/main`, fast-forward the dedicated main checkout, and reconcile only affected roadmap/feature-map/resource and shared operational records.

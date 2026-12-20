@@ -10,6 +10,8 @@ For linked worktrees, use the lifecycle below. Each worktree has separate loopba
 - The generated ignored `.env` and ownership marker belong to that worktree. Never copy credentials or resource identifiers from another checkout. Before the first API/test use, derive the environment identity from this worktree and verify its live Compose project, database/user, container, volume, network and ports match. A mismatch is a hold point.
 - Before removal, confirm the exact helper is disposable and contains no run/evidence state that must be retained. Use `python tools/run.py worktree-remove --check --worktree-root <path>` and then `--apply` for that same verified path. Verify only that project's containers, volume, network and listeners are gone. Never use broad Docker pruning.
 
+At owner handoff, include a fresh exact-project disposition: cleaned and verified absent, or retained with owner, purpose, data classification and a finite recheck/release event. Managers may reconcile live projects against owner cards at handoffs/main cuts, but unknown or owner-private state is held for owner verification. This inventory is not a global reservation or deletion schedule.
+
 ## Sequential study runs and completion evidence
 
 For a sequential comparison, one isolated worktree/API/database can hold a fresh run record per study arm when run configuration and mutable simulation state are scoped to each run. Use a separate project only when the reviewed plan names a real need for parallel execution, a different source/configuration pin, or database-level isolation. Never reuse or continue an earlier arm's run unless the plan explicitly studies continuation.
