@@ -1,7 +1,7 @@
 """Person rows embedded in the run-detail API projection."""
 
 from world.codex import ActivityStageName, INTENTION_DEFINITIONS, NEED_MODEL_FIELDS
-from world.service_domains.room_visit_projections import (
+from world.housekeeping.visit_projections import (
     _room_visit_occupant_payload,
     _room_visit_requester_payload,
 )

@@ -24,7 +24,7 @@ from world.service_domains.person_knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
 )
-from world.service_domains.room_visit_projections import (
+from world.housekeeping.visit_projections import (
     _room_visit_occupant_payload,
     _room_visit_requester_payload,
 )

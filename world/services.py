@@ -4974,7 +4974,7 @@ from world.housekeeping_visits import (  # noqa: E402
 from world.reception.service_choices import apply_service_wait_choice  # noqa: E402, F401
 
 # Keep the historical service lookup surface while room-visit reads are separate.
-from world.service_domains.room_visit_projections import (  # noqa: E402, F401
+from world.housekeeping.visit_projections import (  # noqa: E402, F401
     _room_visit_latest_outcome,
     _room_visit_occupant_payload,
     _room_visit_requester_payload,
