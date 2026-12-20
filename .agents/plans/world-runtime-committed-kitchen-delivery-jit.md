@@ -2,9 +2,9 @@
 
 ## Status and exact base
 
-This is a focused recovery follow-up to the committed kitchen delivery integrated by PR #362. Exact current main is `24f22bd1ce7190bb258e6068c2951d96e681beec`; that base already includes the SQL-derived preparation projection, idempotent post-commit EngineRuntime reconciliation, direct SQL-failure invalidation, and conservative invalidation for uncovered transitions. Accepted ADR-0058 and the [SimPy operation/runtime design](simpy-domain-operation-runtime-delivery-design.md) govern the interface.
+The committed preparation-delivery and fenced-owner implementation is present on current main `150558d700dfb11ecf17cbc9767ddc63397ec113`. This retained recovery follow-up is an input to the capability-sized [SimPy operation/runtime plan](simpy-domain-operation-runtime-delivery-design.md), which now owns the current shared runtime, commit, fencing, recovery and test-evidence contract. The historical exact-base and PR checkpoints below are provenance only, not a current implementation gate. Preserve this artifact through the consolidation change; do not retire it before successor main contains the promoted contract.
 
-The callback-failure correction from owner commit `06327e93ba172449b7e0d6dbb9f175c337635c0e`, refreshed at `a5fb6b493fe42caa97e065ab7207deae48e251f1`, is included in PR #363. The owner-binding correction from `0eb21858f027fcaf16d0250d63315927cdfe77ec` is now included in the rolling candidate as well. Owner-level exact reviews passed; the manager is reviewing the combined candidate and hosted checks are pending.
+The callback-failure correction from owner commit `06327e93ba172449b7e0d6dbb9f175c337635c0e`, refreshed at `a5fb6b493fe42caa97e065ab7207deae48e251f1`, was included in PR #363. The owner-binding correction from `0eb21858f027fcaf16d0250d63315927cdfe77ec` was included in the rolling candidate. Those review and hosted-check statements describe historical checkpoints only.
 
 ## Problem and boundary
 
@@ -24,7 +24,7 @@ Keep SQL authoritative, one Run-owned EngineRuntime, existing Run transaction/re
 - If generator cleanup itself raises, the original callback/advance exception remains the observed error; the advance lock is still released.
 - The enclosing direct `advance_run(..., runtime=...)` recovery path invalidates the closed runtime. Existing kitchen refill warm-versus-rebuilt, duplicate-delivery, SQL rollback, post-commit delivery-failure, stale revision/fence, and worker command-recovery cases remain green.
 
-The owner added `EngineRuntimeStreamFailureTests.test_callback_failure_after_simpy_progress_closes_the_retained_runtime`; it proves callback reachability and clock advancement before asserting closure and no reuse. Its mutation/failure-first evidence and focused engine/direct-rollback/refill results are recorded in the owner handoff. No generic event bus, second runtime, persistent SimPy state, or domain framework is in scope.
+`EngineRuntimeStreamFailureTests.test_callback_failure_after_simpy_progress_closes_the_retained_runtime` proves callback reachability and clock advancement before asserting closure and no reuse. It does not inject a failure from generator cleanup; `test_cleanup_failure_preserves_original_advance_error_and_releases_lock` now covers that narrow case in the runtime plan's test cleanup. Historical owner-reported test evidence below must not be treated as a current test run. No generic event bus, second runtime, persistent SimPy state, or domain framework is in scope.
 
 ## Fenced owner binding follow-up
 

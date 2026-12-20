@@ -1,7 +1,6 @@
 # Housekeeping and kitchen lifecycle/recovery comparison
 
-Status: exact-source comparison and acceptance matrix; no behavior or runtime changes.
-Exact source base: `24f22bd1ce7190bb258e6068c2951d96e681beec`.
+Status: historical exact-source comparison at `24f22bd1ce7190bb258e6068c2951d96e681beec`; no behavior or runtime changes. Shared SQL/runtime ownership, commit, reconstruction and evidence-limit contract is promoted to the capability-sized [SimPy operation/runtime plan](simpy-domain-operation-runtime-delivery-design.md), refreshed at exact main `150558d700dfb11ecf17cbc9767ddc63397ec113`. The separate [housekeeping rollover plan](housekeeping-active-cleaning-rollover-continuity-jit.md) retains the accepted future continuity behavior and unresolved failure semantics. Treat the detailed comparison below as source evidence, not current test execution or an exact-current-main assertion. Retain it through this consolidation change; do not retire before successor main contains the promoted outcomes and full-scope custody is checked.
 
 ## Purpose and boundary
 
