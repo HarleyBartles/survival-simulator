@@ -1362,7 +1362,7 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         slot.save(update_fields=["current_preparation"])
         request.status = MealRequestStatusName.PREPARING.value
         request.save(update_fields=["status"])
-        Activity.objects.create(
+        cook_activity = Activity.objects.create(
             run=self.run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
             activity_code=StaffWorkName.KITCHEN_PREPARATION.value,
             staff_task=task, status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
@@ -1377,14 +1377,33 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         request.refresh_from_db()
         preparation.refresh_from_db()
         slot.refresh_from_db()
+        task.refresh_from_db()
+        cook_activity.refresh_from_db()
         self.assertEqual(preparation.status, MealPreparation.Status.COMPLETE)
         self.assertIsNone(slot.current_preparation_id)
         self.assertEqual(request.status, MealRequestStatusName.READY.value)
         self.assertEqual(request.ready_at, self.run.simulation_time + 1)
-        self.assertEqual(self.run.events.filter(
+        ready_event = self.run.events.get(
             kind=MealServiceEventName.ORDER_READY.value,
             payload__preparation_id=preparation.code,
-        ).count(), 1)
+        )
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(task.completed_at, self.run.simulation_time + 1)
+        self.assertEqual(cook_activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(cook_activity.completed_at, self.run.simulation_time + 1)
+        staff_completion = self.run.events.get(
+            kind=StaffWorkEventName.COMPLETED.value,
+            payload__task_id=task.code,
+        )
+        activity_completion = self.run.events.get(
+            kind=ActivityEventName.COMPLETED.value,
+            activity_pk=cook_activity.pk,
+        )
+        self.assertLess(ready_event.sequence, staff_completion.sequence)
+        self.assertLess(staff_completion.sequence, activity_completion.sequence)
+        self.assertEqual(staff_completion.causal_event_sequence, ready_event.sequence)
+        self.assertEqual(activity_completion.causal_event_sequence, staff_completion.sequence)
         self.assertGreaterEqual(float(guest.__class__.objects.get(pk=guest.pk).hunger), 0.9)
 
         resolve_decisions(self.run)

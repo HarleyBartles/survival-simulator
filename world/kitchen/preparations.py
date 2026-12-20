@@ -3,14 +3,17 @@
 from django.db.models import Max
 
 from world.codex import (
+    ActivityEventName,
     MealPreparationStatusName,
     MealRequestStatusName,
     MealServiceEventName,
     StaffWorkEventName,
     StaffWorkName,
+    STAFF_WORK_DEFINITIONS,
 )
 from world.decision import DecisionError
 from world.models import (
+    Activity,
     MealCookSlot,
     MealPreparation,
     MealRequest,
@@ -189,3 +192,71 @@ def persist_meal_preparation_results(run, result, tasks, persisted_events):
                 meal_task_start_event(run, task),
             )
     return ready_by_task
+
+
+def apply_preparation_boundary(run, result, tasks, activities, persisted_events):
+    """Persist preparation outcomes and close cooks whose kitchen work is exhausted."""
+    ready_by_task = persist_meal_preparation_results(run, result, tasks, persisted_events)
+    pause_task_codes = {item["task_id"] for item in result["events"]
+                        if item["kind"] == StaffWorkEventName.PAUSED.value}
+    completed_cook_codes = set()
+    for task_code, source_event in sorted(ready_by_task.items()):
+        task = tasks[task_code]
+        if task.status != StaffTask.Status.CLAIMED or task_code in pause_task_codes:
+            continue
+        active_preparations = MealPreparation.objects.filter(
+            run=run, task=task,
+            status__in=(MealPreparationStatusName.PREPARING.value, MealPreparationStatusName.PAUSED.value),
+        ).exists()
+        pending_orders = MealRequest.objects.filter(
+            run=run, service_location=task.meal_service_location,
+            status=MealRequestStatusName.PENDING.value,
+        )
+        task_start_event = meal_task_start_event(run, task)
+        if task_start_event is not None:
+            pending_orders = pending_orders.filter(
+                causal_event__sequence__lt=task_start_event.sequence,
+            )
+        pending_orders = pending_orders.exists()
+        if active_preparations or pending_orders:
+            continue
+        activity = next((candidate for candidate in activities.values()
+                         if candidate.staff_task_id == task.pk
+                         and candidate.status == Activity.Status.RUNNING), None)
+        if activity is None:
+            raise DecisionError("missing_cook_activity", "An empty cook commitment must have its active work activity")
+        cook_person = task.owner
+        cook_code = cook_person.code
+        completed_cook_codes.add(cook_code)
+        activity.status = Activity.Status.COMPLETE
+        activity.completed_at = result["simulation_time"]
+        activity.due_at = result["simulation_time"]
+        activity.remaining_seconds = 0
+        activity.open_token = None
+        activity.save(update_fields=["status", "completed_at", "due_at", "remaining_seconds", "open_token"])
+        task.status = StaffTask.Status.COMPLETE
+        task.owner = None
+        task.completed_at = result["simulation_time"]
+        task.save(update_fields=["status", "owner", "completed_at"])
+        event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+        completion = WorldEvent.objects.create(
+            run=run, person=cook_person, activity_pk=activity.pk,
+            sequence=event_sequence, simulation_time=result["simulation_time"],
+            kind=StaffWorkEventName.COMPLETED.value, actors=[cook_code],
+            location=task.target, causal_event_sequence=source_event.sequence,
+            causal_decision=task.causal_decision,
+            payload={"activity_id": activity.pk, "task_id": task.code, "task_code": task.template_code,
+                     "outcome": STAFF_WORK_DEFINITIONS[StaffWorkName(task.template_code)].completion_outcome},
+        )
+        activity_event = WorldEvent.objects.create(
+            run=run, person=cook_person, activity_pk=activity.pk,
+            sequence=event_sequence + 1, simulation_time=result["simulation_time"],
+            kind=ActivityEventName.COMPLETED.value, actors=[cook_code],
+            location=task.target, causal_event_sequence=completion.sequence,
+            causal_decision=task.causal_decision,
+            payload={"activity_id": activity.pk, "activity_code": task.template_code,
+                     "location_id": task.target.code},
+        )
+        persisted_events[completion.sequence] = completion
+        persisted_events[activity_event.sequence] = activity_event
+    return completed_cook_codes
