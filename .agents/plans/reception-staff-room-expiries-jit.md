@@ -1,6 +1,6 @@
 # Reception staff-room expiry application JIT
 
-Status: exact source/test map complete on current manager PR #363 head `254f9e5772df5506c1994259cd53665647b4f2f9`; fresh exact-plan review pending. No source or test changes for this slice have begun.
+Status: fresh exact-plan review PASS at integration base `254f9e5772df5506c1994259cd53665647b4f2f9` / JIT candidate `387be18c`. Owner implementation is complete at `9800a93d`; the three focused suites passed 81/81, Django check and migration drift check passed, Ruff/compileall passed for changed module, and diff-check passed. Fresh exact-diff review is pending.
 Exact integration base: `254f9e5772df5506c1994259cd53665647b4f2f9` (manager-owned PR #363 candidate).
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
