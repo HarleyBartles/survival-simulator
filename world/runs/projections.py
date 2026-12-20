@@ -27,7 +27,7 @@ from world.models import (
 from world.housekeeping.visit_projections import room_visit_projections_for_run
 from world.reception.projections import reception_service_projection
 from world.run_schedule import run_schedule_for
-from world.scenario_manifest import scenario_manifest_payload
+from world.scenarios.manifest import scenario_manifest_payload
 from world.scenarios.projections import scenario_run_summary
 from world.staff_work.projections import (
     _staff_task_payload,
