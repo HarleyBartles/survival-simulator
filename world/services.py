@@ -104,6 +104,13 @@ from world.reception.time_sharing import (
     time_share_holder_matches as _time_share_holder_matches_impl,
     time_share_requester_is_eligible as _time_share_requester_is_eligible_impl,
 )
+from world.reception.coallocation import (
+    coallocation_holders_match as _coallocation_holders_match_impl,
+    coallocation_requester_is_eligible as _coallocation_requester_is_eligible_impl,
+    finish_staff_room_coallocation as _finish_staff_room_coallocation_impl,
+    queue_staff_room_coallocation as _queue_staff_room_coallocation_impl,
+    record_staff_room_coallocation_update as _record_staff_room_coallocation_update_impl,
+)
 from world.activity_experiences import (
     ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT,
     record_activity_experiences as _record_activity_experiences_impl,
@@ -1729,118 +1736,31 @@ def freeze_decisions(run, person_codes=None, break_only_person_codes=(),
 
 
 def _coallocation_holders_match(request):
-    if (request.room.run_id != request.run_id
-            or request.requester.run_id != request.run_id):
-        return False
-    captured_rows = list(request.recipients.values_list(
-        "holder__code", "allocation_event_sequence", "run_id", "holder__run_id",
-    ))
-    if any(recipient_run_id != request.run_id or holder_run_id != request.run_id
-           for _code, _sequence, recipient_run_id, holder_run_id in captured_rows):
-        return False
-    captured = sorted((code, sequence) for code, sequence, _run_id, _holder_run_id in captured_rows)
-    current_rows = list(StaffRoomAllocation.objects.filter(
-        run=request.run, room=request.room,
-    ).values_list("person__code", "causal_event__sequence", "causal_event__run_id", "person__run_id"))
-    if any(event_run_id != request.run_id or person_run_id != request.run_id
-           for _code, _sequence, event_run_id, person_run_id in current_rows):
-        return False
-    current = sorted((code, sequence) for code, sequence, _event_run_id, _person_run_id in current_rows)
-    return bool(captured) and captured == current
+    return _coallocation_holders_match_impl(request)
 
 
 def _coallocation_requester_is_eligible(request):
-    return (
-        request.requester.role == Person.Role.STAFF
-        and request.requester.run_id == request.run_id
-        and request.run.staff_room_count == 6
-        and not StaffRoomAllocation.objects.filter(
-            run=request.run, person=request.requester,
-        ).exists()
-    )
+    return _coallocation_requester_is_eligible_impl(request)
 
 
 def _record_staff_room_coallocation_update(request, owner, audience, status, changed_at,
                                            room=None):
-    defaults = {
-        "changed_at": changed_at,
-        "room": room if audience == StaffRoomCoallocationUpdate.Audience.REQUESTER
-        and status == StaffRoomCoallocationUpdate.Status.APPROVED else None,
-        "sleeping_entitlements": 1 if audience == StaffRoomCoallocationUpdate.Audience.REQUESTER
-        and status == StaffRoomCoallocationUpdate.Status.APPROVED else None,
-    }
-    return StaffRoomCoallocationUpdate.objects.get_or_create(
-        run=request.run, request=request, owner=owner, audience=audience, status=status,
-        defaults=defaults,
-    )[0]
+    return _record_staff_room_coallocation_update_impl(
+        request, owner, audience, status, changed_at, room=room,
+    )
 
 
 def _finish_staff_room_coallocation(request, status, changed_at, room=None, stale=False):
-    request = StaffRoomCoallocationRequest.objects.select_for_update().select_related(
-        "requester", "room",
-    ).get(pk=request.pk)
-    if request.status != StaffRoomCoallocationRequest.Status.PENDING:
-        return False
-    recipients = list(request.recipients.select_for_update().select_related("holder").order_by("id"))
-    delivered_holders = [item.holder for item in recipients if item.delivered_at is not None]
-    for recipient in recipients:
-        if recipient.status not in (StaffRoomCoallocationRecipient.Status.PENDING,
-                                    StaffRoomCoallocationRecipient.Status.DELIVERED):
-            continue
-        recipient.status = (StaffRoomCoallocationRecipient.Status.STALE if stale
-                            else StaffRoomCoallocationRecipient.Status.CANCELLED)
-        recipient.save(update_fields=["status"])
-    request.status = status
-    request.resolved_at = changed_at
-    request.save(update_fields=["status", "resolved_at"])
-    _record_staff_room_coallocation_update(
-        request, request.requester, StaffRoomCoallocationUpdate.Audience.REQUESTER,
-        status, changed_at, room=room,
+    return _finish_staff_room_coallocation_impl(
+        request, status, changed_at, _record_staff_room_coallocation_update,
+        room=room, stale=stale,
     )
-    for holder in delivered_holders:
-        _record_staff_room_coallocation_update(
-            request, holder, StaffRoomCoallocationUpdate.Audience.HOLDER,
-            status, changed_at,
-        )
-    return True
 
 
 def _queue_staff_room_coallocation(run, requester, service_request, completion_event):
-    if (not run.staff_room_count or requester.role != Person.Role.STAFF
-            or run.staff_room_allocations.filter(person=requester).exists()
-            or run.staff_room_coallocation_requests.filter(
-                requester=requester, status=StaffRoomCoallocationRequest.Status.PENDING,
-            ).exists()):
-        return
-
-    rooms = run.locations.select_for_update().filter(
-        designated_staff_bedroom=True, sleeping_capacity__gte=2,
-    ).order_by("code")
-    candidates = []
-    for room in rooms:
-        holders = list(run.staff_room_allocations.filter(room=room)
-                       .select_related("causal_event", "person").order_by("person__code"))
-        if len(holders) != 1 or holders[0].person.role != Person.Role.STAFF:
-            continue
-        pending_proposals = StaffRoomCoallocationRequest.objects.filter(
-            run=run, room=room, status=StaffRoomCoallocationRequest.Status.PENDING,
-        ).count()
-        candidates.append((pending_proposals, room.code, room, holders[0]))
-    if not candidates:
-        return
-    _pending_count, _room_code, room, holder = min(candidates, key=lambda item: (item[0], item[1]))
-    proposal = StaffRoomCoallocationRequest.objects.create(
-        run=run, code=f"room-share:{service_request.code}", requester=requester, room=room,
-        requested_at=completion_event.simulation_time,
-        source_event_sequence=completion_event.sequence,
-    )
-    StaffRoomCoallocationRecipient.objects.create(
-        run=run, request=proposal, holder=holder.person,
-        allocation_event_sequence=holder.causal_event.sequence,
-    )
-    _record_staff_room_coallocation_update(
-        proposal, requester, StaffRoomCoallocationUpdate.Audience.REQUESTER,
-        StaffRoomCoallocationUpdate.Status.PENDING, completion_event.simulation_time,
+    return _queue_staff_room_coallocation_impl(
+        run, requester, service_request, completion_event,
+        record_update=_record_staff_room_coallocation_update,
     )
 
 
