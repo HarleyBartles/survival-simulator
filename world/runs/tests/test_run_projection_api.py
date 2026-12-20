@@ -168,7 +168,16 @@ class HotelRunApiTests(TestCase):
         other_detail = self.client.get(reverse("people:detail", args=[run.pk, other_person.code])).json()
 
         self.assertEqual(run_detail["reception_service"]["capacity"], 1)
-        self.assertEqual(run_detail["reception_service"]["requests"]["delivered"], 1)
+        self.assertEqual(run_detail["reception_service"]["service_seconds"], 300)
+        self.assertEqual(run_detail["reception_service"]["requests"], {
+            "queued": 1,
+            "in_service": 1,
+            "delivered": 1,
+            "abandoned": 1,
+            "timed_out": 1,
+        })
+        self.assertEqual(run_detail["reception_service"]["queued"], 1)
+        self.assertEqual(run_detail["reception_service"]["in_service"], 1)
         self.assertEqual(guest_detail["reception_service_history"], [
             {
                 "id": history_requests[0].code,

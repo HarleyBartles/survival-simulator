@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from django.db.models import Count, Prefetch
+from django.db.models import Prefetch
 
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
@@ -25,12 +25,12 @@ from world.models import (
     Activity,
     Boundary,
     Person,
-    ReceptionServiceRequest,
     RoomVisitRequest,
     RoomVisitResponse,
     Run,
     StaffTask,
 )
+from world.reception.projections import reception_service_projection
 from world.run_schedule import run_schedule_for
 from world.scenario_manifest import scenario_manifest_payload
 from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
@@ -158,12 +158,6 @@ def serialize_run(run):
         locations=locations,
         occupants_by_location=occupants_by_location,
     )
-    reception_counts = {
-        row["status"]: row["count"]
-        for row in run.reception_service_requests.values("status").annotate(
-            count=Count("pk")
-        )
-    }
     ratio_summary = {}
     if run.scenario == "ratio_staffed_hotel":
         staff_count = sum(person.role == Person.Role.STAFF for person in people)
@@ -275,20 +269,7 @@ def serialize_run(run):
         ),
         "events": events,
         "meal_service": meal_service,
-        "reception_service": {
-            "capacity": run.reception_service_capacity,
-            "service_seconds": run.reception_service_seconds,
-            "requests": {
-                status.value: reception_counts.get(status.value, 0)
-                for status in ReceptionServiceRequest.Status
-            },
-            "queued": reception_counts.get(
-                ReceptionServiceRequest.Status.QUEUED.value, 0
-            ),
-            "in_service": reception_counts.get(
-                ReceptionServiceRequest.Status.IN_SERVICE.value, 0
-            ),
-        },
+        "reception_service": reception_service_projection(run),
         "counts": {
             "people": len(people),
             "events": run.events.count(),
