@@ -1,0 +1,52 @@
+"""Strict persisted identity evidence for resolved scenario presets."""
+
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
+
+from world.scenario_catalog import SCENARIO_NAMES, ScenarioPreset
+
+
+class ScenarioManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: StrictInt
+    scenario_code: StrictStr
+    definition_version: StrictStr
+
+    @field_validator("schema_version")
+    @classmethod
+    def supported_schema_version(cls, value):
+        if value != 1:
+            raise ValueError("scenario manifest schema_version must be 1")
+        return value
+
+    @field_validator("scenario_code")
+    @classmethod
+    def supported_scenario_code(cls, value):
+        if value not in SCENARIO_NAMES:
+            raise ValueError("scenario manifest must use a supported scenario code")
+        return value
+
+    @field_validator("definition_version")
+    @classmethod
+    def non_empty_definition_version(cls, value):
+        if not value or not value.strip():
+            raise ValueError("scenario manifest definition_version must be non-empty")
+        return value
+
+
+def scenario_manifest_for_preset(preset: ScenarioPreset) -> dict:
+    manifest = ScenarioManifest(
+        schema_version=1,
+        scenario_code=preset.code.value,
+        definition_version=preset.version,
+    )
+    return manifest.model_dump(mode="json")
+
+
+def scenario_manifest_payload(run) -> dict | None:
+    if run.scenario_manifest is None:
+        return None
+    manifest = ScenarioManifest.model_validate(run.scenario_manifest)
+    if manifest.scenario_code != run.scenario:
+        raise ValueError("scenario_manifest scenario_code must match Run.scenario")
+    return manifest.model_dump(mode="json")

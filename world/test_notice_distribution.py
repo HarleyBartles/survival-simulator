@@ -19,6 +19,7 @@ from world.models import (Activity, Boundary, DecisionRequest, Evidence,
 from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO,
                             create_storm_hotel_run)
 from world.services import (_apply_boundary, _notice_observations_for_people,
+                            _advance_has_notice_provider_work,
                             _record_candidate_notice_observations,
                             _physical_exposure_candidate_inputs_for_run,
                             _record_typed_notice_observations, advance_run,
@@ -399,6 +400,22 @@ class ManagerNoticeDistributionTests(TestCase):
             run=run, kind=NoticeEventName.BOARD_POSTED.value,
             causal_decision=decision,
         ).count(), 1)
+
+    def test_existing_complete_manager_distribution_is_not_pending_provider_work(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49020, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        report = self._manager_report(run, manager)
+
+        posts = self._choose_and_publish(
+            run, manager, report,
+            [NoticeBoardId.RECEPTION.value, NoticeBoardId.STAFFROOM.value],
+        )
+
+        self.assertEqual(len(posts), 2)
+        self.assertFalse(_advance_has_notice_provider_work(run, {"events": []}))
 
     def test_manager_distribution_persists_when_advance_has_no_future_work(self):
         run = create_storm_hotel_run(

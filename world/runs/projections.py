@@ -1,15 +1,11 @@
 """Run-wide API projections and their ORM query ownership."""
 
-from collections import Counter
-
 from django.db.models import Prefetch
 
 from world.activity_status import OPEN_ACTIVITY_STATUSES
-from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.history.event_history import _event_payload
 from world.codex import (
     SECONDS_PER_DAY,
-    StaffWorkOfferStatusName,
 )
 from world.connection_projections import _connection_state_snapshot
 from world.runs.meal_service import _meal_service_projection
@@ -25,15 +21,18 @@ from world.models import (
     Activity,
     Boundary,
     Person,
-    RoomVisitRequest,
-    RoomVisitResponse,
     Run,
     StaffTask,
 )
+from world.housekeeping.visit_projections import room_visit_projections_for_run
 from world.reception.projections import reception_service_projection
 from world.run_schedule import run_schedule_for
-from world.scenario_manifest import scenario_manifest_payload
-from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
+from world.scenarios.manifest import scenario_manifest_payload
+from world.scenarios.projections import scenario_run_summary
+from world.staff_work.projections import (
+    _staff_task_payload,
+    staff_work_offers_by_recipient,
+)
 from world.time_format import clock_label
 
 
@@ -105,45 +104,12 @@ def serialize_run(run):
         .order_by("available_at", "code")
     )
     owned_tasks = {task.owner_id: task for task in staff_tasks if task.owner_id}
-    offers_by_recipient = {}
-    for task in staff_tasks:
-        if task.status == StaffTask.Status.OFFERED and task.offered_to_id:
-            offers_by_recipient.setdefault(task.offered_to_id, []).append(
-                _staff_task_payload(task)
-            )
-    for offer in (
-        run.staff_work_offers.filter(
-            status=StaffWorkOfferStatusName.PENDING.value,
-            expires_at__gt=run.simulation_time,
-        )
-        .select_related("offered_by", "offered_to")
-        .order_by("expires_at", "code")
-    ):
-        offers_by_recipient.setdefault(offer.offered_to_id, []).append(
-            _staff_work_offer_payload(offer)
-        )
-    room_visits_by_requester = {}
-    for visit in (
-        run.room_visit_requests.filter(
-            status__in=(
-                RoomVisitRequest.Status.PENDING,
-                RoomVisitRequest.Status.EXPIRED,
-            ),
-        )
-        .select_related("requester", "target", "causal_event")
-        .order_by("requested_at", "id")
-    ):
-        room_visits_by_requester[visit.requester_id] = visit
-    room_responses_by_occupant = {}
-    for response in (
-        RoomVisitResponse.objects.filter(
-            request__run=run,
-            request__status=RoomVisitRequest.Status.PENDING,
-        )
-        .select_related("request", "request__target", "request__requester")
-        .order_by("request__requested_at", "request_id")
-    ):
-        room_responses_by_occupant[response.person_id] = response
+    offers_by_recipient = staff_work_offers_by_recipient(
+        run, staff_tasks, as_of=run.simulation_time
+    )
+    room_visits_by_requester, room_responses_by_occupant = (
+        room_visit_projections_for_run(run)
+    )
     latest_boundary = run.boundaries.order_by("-sequence").first()
     pending = []
     decision_input_signals = []
@@ -158,46 +124,9 @@ def serialize_run(run):
         locations=locations,
         occupants_by_location=occupants_by_location,
     )
-    ratio_summary = {}
-    if run.scenario == "ratio_staffed_hotel":
-        staff_count = sum(person.role == Person.Role.STAFF for person in people)
-        guest_people = [person for person in people if person.role == Person.Role.GUEST]
-        bedrooms = [
-            location for location in locations if location.sleeping_capacity is not None
-        ]
-        guest_bedrooms = [location for location in bedrooms if location.party_code]
-        ratio_summary = {
-            "person_count": len(people),
-            "staff_count": staff_count,
-            "guest_count": len(guest_people),
-            "party_count": len(
-                {person.party_code for person in guest_people if person.party_code}
-            ),
-            "guest_room_count": len(guest_bedrooms),
-            "total_bedroom_count": len(bedrooms),
-            "bedroom_floor_count": max(
-                (location.floor for location in bedrooms), default=0
-            ),
-        }
-    capacity_study_summary = {}
-    if run.scenario == CAPACITY_STUDY_SCENARIO:
-        staff = [person for person in people if person.role == Person.Role.STAFF]
-        staff_counts = Counter(
-            (person.job_code, person.staff_schedule_code) for person in staff
-        )
-        capacity_study_summary = {
-            "selected_guest_count": run.guest_count,
-            "guest_count": sum(person.role == Person.Role.GUEST for person in people),
-            "total_count": len(people),
-            "staff_count": len(staff),
-            "staff_counts_by_job_schedule": [
-                {"job_code": job_code, "schedule_code": schedule_code, "count": count}
-                for (job_code, schedule_code), count in sorted(staff_counts.items())
-            ],
-        }
+    scenario_summary = scenario_run_summary(run, people, locations)
     return {
-        **ratio_summary,
-        **capacity_study_summary,
+        **scenario_summary,
         "id": run.pk,
         "scenario": run.scenario,
         "scenario_manifest": scenario_manifest_payload(run),

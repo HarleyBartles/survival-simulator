@@ -20,7 +20,7 @@ Move the helper module to `world/housekeeping/visit_projections.py`. Update the 
 
 Preserve the separate requester and occupant shapes. A requester sees its own request but no recipient response list or guest names. An occupant sees only that person's response and the request summary; another occupant's name/status must not leak. Preserve `latest_outcome` selection by Run, sequence after the causal event, accepted outcome event kinds, matching request/activity references, and newest-first lookup. Keep Run-detail request/response winner selection and People-detail query limits/order exactly with their current owners.
 
-Current response coverage includes `world.runs.tests.test_run_projection_api.HotelRunApiTests.test_room_visit_projection_exposes_only_each_participants_own_response`, which asserts requester/occupant privacy in Run detail and People detail. Persisted latest outcome behavior is covered by `world.test_services.StaffWorkOpportunityTests.test_all_room_occupants_allow_then_cleaning_completes_once`. Do not add a file/import-shape test. Add behavioral coverage only if source review identifies an actual uncovered contract.
+Current response coverage includes `world.runs.tests.test_run_projection_api.HotelRunApiTests.test_room_visit_projection_exposes_only_each_participants_own_response`, which asserts requester/occupant privacy in Run detail and People detail. Persisted latest outcome behavior is covered by `world.housekeeping.tests.test_room_visit_lifecycle.HousekeepingRoomVisitLifecycleTests.test_all_room_occupants_allow_then_reconstructed_cleaning_completes_once`. Do not add a file/import-shape test. Add behavioral coverage only if source review identifies an actual uncovered contract.
 
 ## Validation and handoff
 
