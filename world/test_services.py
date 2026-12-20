@@ -42,7 +42,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
-from world.roster_validation import StaffRosterEntry
+from world.people.roster_validation import StaffRosterEntry
 from world.services import (_apply_boundary, _apply_meal_preparation_started,
                              _assign_meal_preparations, _person_state, _snapshot, advance_run,
                              create_run as _create_run,

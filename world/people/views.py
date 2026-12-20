@@ -7,7 +7,7 @@ from world.api.http import _body
 
 from world.models import Run
 from world.people.projections import serialize_person
-from world.roster_validation import (StaffRosterValidationRequest, _staff_roster_analysis_payload,
+from world.people.roster_validation import (StaffRosterValidationRequest, _staff_roster_analysis_payload,
                                      analyze_staff_roster)
 from world.run_schedule import resolve_run_schedule
 

@@ -1,5 +1,5 @@
 from world.codex import StaffJobName, StaffScheduleName
-from world.roster_validation import StaffRosterEntry
+from world.people.roster_validation import StaffRosterEntry
 
 
 def roster_fixture(*, omit=None, extra_staff=0):

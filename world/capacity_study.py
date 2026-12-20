@@ -3,7 +3,7 @@
 from collections import Counter
 
 from world.codex import StaffJobName, StaffScheduleName
-from world.roster_validation import StaffRosterEntry, analyze_staff_roster
+from world.people.roster_validation import StaffRosterEntry, analyze_staff_roster
 
 
 CAPACITY_STUDY_SCENARIO = "capacity_study"

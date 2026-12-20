@@ -6,7 +6,7 @@ from django.test.client import RequestFactory
 from django.urls import resolve
 
 from world.codex import StaffJobName, StaffScheduleName
-from world.roster_validation import (
+from world.people.roster_validation import (
     StaffRosterEntry,
     StaffRosterValidationRequest,
     analyze_staff_roster,
