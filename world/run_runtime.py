@@ -30,8 +30,7 @@ class RunRuntime:
             raise RuntimeError("Run runtime has been invalidated")
         if self.run_id != run_id or self.revision != revision:
             raise RuntimeError("Run runtime does not match the committed Run revision")
-        if self.owner_id is not None and (
-                self.owner_id != owner_id or self.fencing_generation != fencing_generation):
+        if (self.owner_id, self.fencing_generation) != (owner_id, fencing_generation):
             raise RuntimeError("Run runtime belongs to a stale owner generation")
 
     def advance_one_boundary(self, *, run_id, revision, owner_id=None, fencing_generation=None):

@@ -19,6 +19,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
 from world.engine import (EngineRuntime, NEED_RATES_PER_HOUR, PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
                           _stable_same_time_event_order, advance_to_next_boundary)
 from world.history.views import reduce_person_state_events
+from world.run_runtime import RunRuntime
 
 
 def shared_resource_snapshot():
@@ -107,6 +108,36 @@ def behavioral_boundary(result):
         "arrivals_by_destination": arrivals_by_destination,
         "exposure_by_arrival": exposure_by_arrival,
     }
+
+
+class RunRuntimeOwnerBindingTests(SimpleTestCase):
+    def test_boundary_advance_requires_runtime_owner_pair_to_match(self):
+        owner_id = "worker-a"
+        generation = 4
+        snapshot = shared_resource_snapshot()
+
+        owned = RunRuntime(
+            run_id=1, revision=8, snapshot=deepcopy(snapshot),
+            owner_id=owner_id, fencing_generation=generation,
+        )
+        owned_result = owned.advance_one_boundary(
+            run_id=1, revision=8, owner_id=owner_id, fencing_generation=generation,
+        )
+        self.assertTrue(owned_result["events"])
+        self.assertIsNotNone(owned.engine.state)
+
+        unowned = RunRuntime(run_id=2, revision=3, snapshot=deepcopy(snapshot))
+        unowned_state_before = deepcopy(unowned.state)
+        with self.assertRaisesRegex(RuntimeError, "stale owner generation"):
+            unowned.advance_one_boundary(
+                run_id=2, revision=3, owner_id=owner_id, fencing_generation=generation,
+            )
+        self.assertEqual(unowned.state, unowned_state_before)
+
+        direct = RunRuntime(run_id=3, revision=5, snapshot=deepcopy(snapshot))
+        direct_result = direct.advance_one_boundary(run_id=3, revision=5)
+        self.assertTrue(direct_result["events"])
+        self.assertIsNotNone(direct.engine.state)
 
 
 class ReconstructedSimPyTests(SimpleTestCase):

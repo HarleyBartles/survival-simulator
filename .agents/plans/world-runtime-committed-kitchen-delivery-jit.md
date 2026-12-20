@@ -4,7 +4,7 @@
 
 This is a focused recovery follow-up to the committed kitchen delivery integrated by PR #362. Exact current main is `24f22bd1ce7190bb258e6068c2951d96e681beec`; that base already includes the SQL-derived preparation projection, idempotent post-commit EngineRuntime reconciliation, direct SQL-failure invalidation, and conservative invalidation for uncovered transitions. Accepted ADR-0058 and the [SimPy operation/runtime design](simpy-domain-operation-runtime-delivery-design.md) govern the interface.
 
-The remaining owner change is `06327e93ba172449b7e0d6dbb9f175c337635c0e`, refreshed for current main by `a5fb6b493fe42caa97e065ab7207deae48e251f1`. The changed production/test files `world/engine.py` and `world/test_engine.py` are identical between the owner's source base and current main before this follow-up. The exact source review and focused failure case passed on the owner candidate; a fresh combined-candidate review and hosted PR checks remain the manager's integration gates.
+The callback-failure correction from owner commit `06327e93ba172449b7e0d6dbb9f175c337635c0e`, refreshed at `a5fb6b493fe42caa97e065ab7207deae48e251f1`, is included in PR #363. The owner-binding correction from `0eb21858f027fcaf16d0250d63315927cdfe77ec` is now included in the rolling candidate as well. Owner-level exact reviews passed; the manager is reviewing the combined candidate and hosted checks are pending.
 
 ## Problem and boundary
 
@@ -25,6 +25,10 @@ Keep SQL authoritative, one Run-owned EngineRuntime, existing Run transaction/re
 - The enclosing direct `advance_run(..., runtime=...)` recovery path invalidates the closed runtime. Existing kitchen refill warm-versus-rebuilt, duplicate-delivery, SQL rollback, post-commit delivery-failure, stale revision/fence, and worker command-recovery cases remain green.
 
 The owner added `EngineRuntimeStreamFailureTests.test_callback_failure_after_simpy_progress_closes_the_retained_runtime`; it proves callback reachability and clock advancement before asserting closure and no reuse. Its mutation/failure-first evidence and focused engine/direct-rollback/refill results are recorded in the owner handoff. No generic event bus, second runtime, persistent SimPy state, or domain framework is in scope.
+
+## Fenced owner binding follow-up
+
+The same PR #363 candidate includes the reviewed owner-binding correction described in [world-runtime-fenced-owner-binding-jit.md](world-runtime-fenced-owner-binding-jit.md). `RunRuntime.assert_current` now requires the runtime `(owner_id, fencing_generation)` pair to equal the caller pair exactly. Ownerless direct calls remain valid only when both values are `None`; a fenced caller cannot advance an ownerless runtime. This is a fail-closed cache-identity check and does not change worker lease acquisition, SQL fencing or command receipts. The focused owner-bound/unowned/direct-call test proves rejection occurs before SimPy advances. The owner reports `world.test_engine` 88/88 and exact-diff review PASS; the combined PR gate remains required.
 
 ## Governing contracts
 
