@@ -2,7 +2,7 @@
 
 ## Authority and exact base
 
-This is the next bounded People/history read-side batch in the active Session 4 decomposition goal. It builds on owner commit `1a134e900eabe80232dfad071c56f1a928acfd28`, which is based on exact rolling PR #361 head `95d441d3f8e4ca952ef70f350783bf1d02e2a908` and contains the reviewed restaurant seat-wait projection. PR #361 is based on exact main `9ca062fbc5092b74cb126509557bb93deccf4618`. The owner branch is `codex/s4-restaurant-seat-wait-projection`. Recheck both the owner source and rolling PR head before implementation or handoff. Do not edit the manager-owned branch.
+This is the next bounded People/history read-side batch in the active Session 4 decomposition goal. It builds on owner commit `1a134e900eabe80232dfad071c56f1a928acfd28`, which contains the reviewed restaurant seat-wait projection and is based on PR #361's former head `95d441d3f8e4ca952ef70f350783bf1d02e2a908`. PR #361 has since merged to exact current main `55b8645a014811a9a1be46b76c33f938f7ee53e7`; `git diff 95d441d3 55b8645a` confirms the merge tree adds no source delta over that former head. The owner branch remains `codex/s4-restaurant-seat-wait-projection`; the seat-wait commit is a separate pending batch for the manager's next accumulation target. The selected MealRequest source and test map is unchanged by the main merge, but refresh if the manager's new accumulation head or owner source changes those paths. Do not edit the manager-owned branch.
 
 ## Source and behavior map
 
