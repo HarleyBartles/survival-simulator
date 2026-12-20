@@ -1,7 +1,7 @@
 # Housekeeping room-visit choice operations JIT
 
-Status: fresh exact-plan review PASS at base `4b8a78f4e632c24d98079b0bc12aeb7de7b054dd` / plan candidate `8e41b6fe`. Owner implementation and validation pass: room-visit lifecycle suite 14/14, Django check, migration drift, Ruff, compileall and diff-check. Fresh exact-diff review PASS at implementation head `2519f6ad408d47d6f377d91a39a412e0cb8d2cb7`.
-Exact integration base: `4b8a78f4e632c24d98079b0bc12aeb7de7b054dd` (manager-owned PR #363 candidate).
+Status: the initial exact-plan review PASS at base `4b8a78f4e632c24d98079b0bc12aeb7de7b054dd` authorized the implementation. Source implementation and validation passed: room-visit lifecycle suite 14/14, Django check, migration drift, Ruff, compileall and diff-check. Exact-diff review PASS at `2519f6ad`. Current PR-target source map refreshed to `9c8e4e329094f162f78a6ab02f74f463f62310f9`; fresh exact-plan review PASS on this refreshed map. The refreshed full owner diff is pending final exact-diff review.
+Exact integration base: `9c8e4e329094f162f78a6ab02f74f463f62310f9` (manager-owned PR #363 candidate).
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
 ## Objective and boundary
@@ -19,7 +19,7 @@ This is a domain-internal operation split: room-visit owner choices and their to
 
 ## Exact current source map
 
-At `4b8a78f4`:
+The initial source map at `4b8a78f4` established:
 
 - `world.housekeeping.visits` is a 598-line module with four result dataclasses and separate functions for engine boundary events, owner access choice, private guest response choice, touched-visit resolution, request/experience persistence, and cleaning-task release. Its choice functions have no direct call from tests; `world.services` imports their names through the flat `world.housekeeping_visits` compatibility facade. The service globals and `_apply_boundary` branches are the production call/patch surface.
 - `apply_room_visit_access_choice` owns the selected housekeeper `USE_KEY`/`LEAVE` transition. It locks and validates the expired request/task/activity, calls the passed task-release callback, records the event and optional occupancy observation, and returns event/payload/retry/history-cause data.
@@ -28,6 +28,12 @@ At `4b8a78f4`:
 - The three result types and the functions above are independent of module globals in `visits.py`; their operation dependencies can remain arguments. They can move together without importing or calling a sibling module.
 - `apply_room_visit_boundary_events`, `_record_room_visit_experience`, `_create_room_visit_request`, `_release_room_visit_task`, `_cleaning_window_open`, `_release_cleaning_task`, and `_record_cleaning_window_skip` remain in `world.housekeeping.visits`. The event loop in `world.services.advance_run` is separate from choice application and remains unchanged by this slice.
 - `world.housekeeping.tests.test_room_visit_lifecycle.HousekeepingRoomVisitLifecycleTests` contains 14 real coordinator cases for private consent, expired/no-answer access, occupancy evidence, exact deadline handling, cleaning start/skip, reconstruction and rollback. Current tests call through existing service entry points. No test imports or monkeypatches the proposed new module path.
+
+## Refresh against PR #363 head `9c8e4e32`
+
+The intervening PR #363 delta extracts the contiguous post-choice completion tail from `world.services._apply_boundary` to `world.runtime.boundary_completion.complete_applied_boundary`. The service wrapper still resolves and passes `resolve_touched_room_visits` as an explicit callback. The extraction does not alter the room-visit choice implementation or its behavior tests. This JIT's destination module remains compatible: `world.housekeeping.visits` re-exports the moved resolver, the existing service import binding remains valid, and `boundary_completion` invokes the callback supplied by the service. No test patch target changes are needed. The current target adds no import cycle or ownership conflict for `world.housekeeping.visit_choices`.
+
+The implementation began under the prior exact-plan PASS on `4b8a78f4`. This source-map refresh records the chronology accurately; its review gates final handoff and does not retroactively gate already authorized edits.
 
 Before editing, recheck current callsites/imports and test patch targets. If a caller depends on a module-global lookup from inside a moved function, keep that lookup at its existing service/package wrapper or pass the current callback explicitly; do not move or rename the `world.services` symbols.
 
@@ -54,4 +60,4 @@ No product behavior is being changed, so this JIT does not amend an ADR or add a
 
 ## Completed-artifact custody
 
-The older `world-services-housekeeping-boundary-events-jit.md` describes moving `apply_room_visit_boundary_events` into `world.housekeeping.visits`; that code is already in the exact base. The older cleaning-task JIT describes `_select_room_cleaning_task` moving to `world.housekeeping.task_choices`; that source is also present. Preserve both artifacts through this slice: they have inbound references from the housekeeping test-organization/workstream plans, and their durable outcome has not been reconciled in the manager-owned parent during this current-base handoff. Do not retire or rewrite either artifact as cleanup-only work. Report the verified source outcome to the manager for parent-plan reconciliation.
+The older `world-services-housekeeping-boundary-events-jit.md` describes moving `apply_room_visit_boundary_events` into `world.housekeeping.visits`; that code is already in the current integration base. The older cleaning-task JIT describes `_select_room_cleaning_task` moving to `world.housekeeping.task_choices`; that source is also present. Preserve both artifacts through this slice: they have inbound references from the housekeeping test-organization/workstream plans, and their durable outcome has not been reconciled in the manager-owned parent during this current-base handoff. Do not retire or rewrite either artifact as cleanup-only work. Report the verified source outcome to the manager for parent-plan reconciliation.
