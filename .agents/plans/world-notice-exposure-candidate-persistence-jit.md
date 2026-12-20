@@ -1,6 +1,6 @@
 # Notice-exposure candidate persistence extraction JIT
 
-Status: fresh exact-plan review passed for the current owner branch HEAD `f1c02ef4f987a907a39412f567d4ac55c40d6352`, based on exact current main `7e7441a59a48f7e185e2f8b5e5d453a4c6d57c7c`. The reviewed physical-candidate persistence source/JIT are present as rebased owner commits `3b41ad11` and `edd5016e`. The notice-exposure extraction is a pending uncommitted diff; implementation and validation may proceed within the reviewed boundary.
+Status: source is committed as owner commit `19ae6579`, and JIT refresh is committed as `50876865`; both are rebased onto PR #357 exact base `f264478468381c669d686a7a237c0d1cc3ad7966`. The physical candidate source/JIT are committed as `d50a7b8f` and `4b668b57`. Fresh exact-diff review PASS against owner HEAD `fd284f773c35ecc0e9eaebc56041074f487a1209`; the refreshed combined physical/notice suite passed 31/31.
 
 ## Scope
 
@@ -10,7 +10,7 @@ The manager's domain-package target is feature modules inside the single `world`
 
 ## Exact source and transaction map
 
-At owner branch base `7e7441a59a48f7e185e2f8b5e5d453a4c6d57c7c` (and current owner HEAD `f1c02ef4f987a907a39412f567d4ac55c40d6352` before the pending source diff), `_record_notice_exposure_candidates` is at `world/services.py:4725-4752`. `advance_run` calls it at `world/services.py:5100-5103`, within the existing outer Run-locked `transaction.atomic` block. The call occurs after advance event rows are persisted, physical-exposure candidates are recorded, manager notice distributions are persisted, and typed notice observations are written. It occurs before remaining staff-room coallocation outcome persistence. Keep this exact call order and transaction boundary.
+At the PR #357 base `f264478468381c669d686a7a237c0d1cc3ad7966`, `_record_notice_exposure_candidates` is at `world/services.py:4728-4739`; the service call remains in the existing outer Run-locked `transaction.atomic` block. The call occurs after advance event rows are persisted, physical-exposure candidates are recorded, manager notice distributions are persisted, and typed notice observations are written. It occurs before remaining staff-room coallocation outcome persistence. Keep this exact call order and transaction boundary.
 
 Inputs are explicit: the locked `current_run`, the notice sequence watermark captured before engine advance, the pre-advance latest guest notice by board, the persisted arrival event rows from this boundary, the current Run's person map, and the supported board-location map. The helper writes only idempotent `NoticeExposureCandidate` rows through `get_or_create`; it does not create events or Evidence, open a transaction, take locks, call providers, or update Run revision. It sorts arrivals by `(sequence, id)`, sorts actor codes, accepts only guest recipients in the same Run, requires the supported board to match the arrival location, and requires the guest-audience post to precede the arrival and not exceed the pre-advance watermark. These rules prevent same-advance posts from retroactively becoming an exposure opportunity.
 
@@ -29,6 +29,6 @@ Retain these tests unchanged as behavior coverage. Do not add an import-shape te
 
 ## Review and validation
 
-Fresh independent exact-plan review passed on current owner HEAD `f1c02ef4f987a907a39412f567d4ac55c40d6352` with the pending source diff. Proceed with the reviewed helper move, then run the complete `NoticeExposureCandidateBoundaryTests` class, relevant `advance_run` integration coverage in `world.test_services`, Django checks, compile validation for touched modules, and `git diff --check`. Re-review the exact final source diff; report the unchanged outer transaction/order and current branch ancestry to the manager for accumulation-PR integration. Do not create a separate PR or edit the manager-owned integration branch.
+The earlier independent exact-plan review passed on the pre-refresh owner head. The source-identical tests passed before the PR #357 refresh: `NoticeExposureCandidateBoundaryTests` 5/5 and `PhysicalExposureCandidatePersistenceTests` 10/10; Django checks, compile validation and `git diff --check` passed. Re-ran those focused classes on current owner HEAD `fd284f773c35ecc0e9eaebc56041074f487a1209`: 15/15 passed across both classes, and fresh exact-source review PASS. Do not create a separate PR or edit the manager-owned integration branch.
 
 If implementation requires changing `_record_typed_notice_observations`, `_persist_manager_notice_distributions`, `advance_run` ordering, transaction/lock/fence ownership, database schema or APIs, stop and refresh the JIT with the concrete contract and review it again before widening scope.

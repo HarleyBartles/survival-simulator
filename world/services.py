@@ -108,6 +108,9 @@ from world.notice_observations import (
 from world.notices.exposure_candidates import (
     record_notice_exposure_candidates as _record_notice_exposure_candidates_impl,
 )
+from world.notices.distributions import (
+    persist_manager_notice_distributions as _persist_manager_notice_distributions_impl,
+)
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -4011,73 +4014,20 @@ def _prepare_manager_notice_distributions(run):
 
 
 def _persist_manager_notice_distributions(run, distributions, locations_by_code):
-    created_posts = []
-    for distribution in distributions:
-        request = DecisionRequest.objects.select_for_update().select_related(
-            "person", "boundary",
-        ).get(pk=distribution["request_id"], boundary__run=run,
-              status=DecisionRequest.Status.APPLIED)
-        packet = DecisionPacket.model_validate(request.packet)
-        option = next((item for item in packet.options
-                       if item.id == (request.answer or {}).get("option_id")), None)
-        if not isinstance(option, NoticeDistributionOption):
-            raise DecisionError("notice_distribution_conflict", "Prepared request no longer selects distribution")
-        source = WorldEvent.objects.select_for_update().filter(
-            run=run, sequence=distribution["source_report_event_sequence"],
-            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-        ).first()
-        if (source is None or source.sequence != option.source_report_event_sequence
-                or request.person.code not in source.actors):
-            raise DecisionError("notice_source_evidence_missing", "The frozen report source changed before posting")
-        expected_boards = {item.board_id.value for item in option.board_assignments}
-        existing = list(NoticeBoardPost.objects.select_for_update().filter(
-            run=run, decision_request=request,
-        ).order_by("board_id"))
-        if existing:
-            expected_by_board = {item.board_id.value: item for item in option.board_assignments}
-            if ({item.board_id for item in existing} != expected_boards
-                    or any(item.source_report_event_id != source.pk
-                           or item.mode != option.mode.value
-                           or item.claim_bundle_id != expected_by_board[item.board_id].claim_bundle_id.value
-                           or item.claim_ids != [claim.value for claim in
-                                                 NOTICE_CLAIM_BUNDLES[
-                                                     expected_by_board[item.board_id].claim_bundle_id]]
-                           for item in existing)):
-                raise DecisionError("notice_post_conflict", "A duplicate or partial manager distribution exists")
-            continue
-        if {item["board_id"] for item in distribution["assignments"]} != expected_boards:
-            raise DecisionError("notice_distribution_conflict", "Generated board set differs from frozen choice")
-        for assignment in distribution["assignments"]:
-            board_id = NoticeBoardId(assignment["board_id"])
-            board = NOTICE_BOARD_DEFINITIONS[board_id]
-            board_location = (locations_by_code.get(board.get("location_code"))
-                              if board.get("location_code") else None)
-            sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
-            post_event = WorldEvent.objects.create(
-                run=run, sequence=sequence, simulation_time=distribution["simulation_time"],
-                kind=NoticeEventName.BOARD_POSTED.value, actors=[], location=board_location,
-                causal_event_sequence=source.sequence, causal_decision=request,
-                payload={
-                    "semantic_operation_key": f"notice-post:{request.pk}:{board_id.value}",
-                    "decision_request_id": request.pk,
-                    "source_report_event_sequence": source.sequence,
-                    "board_id": board_id.value,
-                    "audience": board["audience"].value,
-                    "mode": distribution["mode"],
-                    "claim_bundle_id": assignment["claim_bundle_id"],
-                    "claim_ids": assignment["claim_ids"],
-                },
-            )
-            created_posts.append(NoticeBoardPost.objects.create(
-                run=run, decision_request=request, source_report_event=source,
-                posted_event=post_event, board_id=board_id.value,
-                audience=board["audience"].value, mode=distribution["mode"],
-                claim_bundle_id=assignment["claim_bundle_id"],
-                claim_ids=assignment["claim_ids"], text=assignment["text"],
-                phrase_ids=assignment["phrase_ids"],
-                published_at=distribution["simulation_time"],
-            ))
-    return created_posts
+    return _persist_manager_notice_distributions_impl(
+        run, distributions, locations_by_code,
+        decision_request_model=DecisionRequest,
+        decision_packet_cls=DecisionPacket,
+        decision_error_cls=DecisionError,
+        world_event_model=WorldEvent,
+        notice_post_model=NoticeBoardPost,
+        board_id_cls=NoticeBoardId,
+        distribution_option_cls=NoticeDistributionOption,
+        scenario_event_name=ScenarioEventName,
+        notice_event_name=NoticeEventName,
+        board_definitions=NOTICE_BOARD_DEFINITIONS,
+        claim_bundles=NOTICE_CLAIM_BUNDLES,
+    )
 
 
 def _prepare_completed_notice_generation(run, result, *, before_provider_call=None,
