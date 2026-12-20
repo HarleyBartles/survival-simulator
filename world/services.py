@@ -59,7 +59,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          ReceptionServiceWaitOption, ReceptionWaitPolicy,
                          reception_wait_seconds,
                          NoticeIntentName, NoticeReadReasonName, NOTICE_BOARD_ID,
-                         NOTICE_READING_SECONDS, NoticeReadOption, NoticeDistributionOption,
+                         NoticeReadOption, NoticeDistributionOption,
                          RestaurantEntranceSignReadOption,
                          NoticeDistributionMode, NoticeBoardId, NoticeAudience,
                          StaffNoticeCheckOption,
@@ -137,6 +137,10 @@ from world.notices.generation import (
 )
 from world.notices.interpretations import (
     prepare_completed_notice_interpretations as _prepare_completed_notice_interpretations_impl,
+)
+from world.notices.read_choices import (
+    apply_guest_notice_read_choice,
+    apply_staff_notice_check_choice,
 )
 from world.notices.work_detection import (
     has_notice_provider_work as _has_notice_provider_work_impl,
@@ -2413,39 +2417,20 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     claim_bundles=NOTICE_CLAIM_BUNDLES,
                 )
             elif isinstance(selected, NoticeReadOption):
-                board = Location.objects.filter(run=run, code="reception").first()
-                selected_notice = _reception_notice_event(run, selected.posted_event_sequence)
-                route = route_between(graph, person.location.code, "reception")
-                current_reason = _guest_notice_read_reason(
-                    run, person, _latest_reception_notice_event(run),
+                choice = apply_guest_notice_read_choice(
+                    run=run, person=person, request=request, selected=selected, graph=graph,
+                    next_event_sequence=next_event_sequence,
+                    next_activity_sequence=next_activity_sequence,
+                    created_activity_count=created, option_payload=option_payload,
+                    route_between=route_between, interrupt_for_decision=_interrupt_for_decision,
+                    latest_reception_notice_event=_latest_reception_notice_event,
+                    reception_notice_event=_reception_notice_event,
+                    guest_notice_read_reason=_guest_notice_read_reason,
                 )
-                if (person.role != Person.Role.GUEST or board is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or selected.reason_code.value != current_reason
-                        or selected_notice is None
-                        or selected.target_location_id != board.code):
-                    raise DecisionError("stale_notice_read", "The board-reading opportunity has changed")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                remaining = route[0]["seconds"] if route else NOTICE_READING_SECONDS
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
-                    activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
-                    origin=person.location, target=board, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=NOTICE_READING_SECONDS,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"board_id": selected.board_id,
-                                       "activity_id": str(activity.pk),
-                                       "posted_event_sequence": selected.posted_event_sequence,
-                                       "reason_code": selected.reason_code.value})
+                next_event_sequence = choice.next_event_sequence
+                next_activity_sequence = choice.next_activity_sequence
+                created = choice.created_activity_count
+                option_payload = choice.option_payload
             elif isinstance(selected, RestaurantEntranceSignReadOption):
                 option_payload.update(apply_restaurant_entrance_sign_read(
                     run=run, person=person, selected=selected, request=request,
@@ -2458,49 +2443,18 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     person.save(update_fields=["intention"])
                 retry_person_codes.add(person.code)
             elif isinstance(selected, StaffNoticeCheckOption):
-                target = Location.objects.filter(run=run, code="staff-room").first()
-                latest_staff_post = NoticeBoardPost.objects.filter(
-                    run=run, board_id=NoticeBoardId.STAFFROOM.value,
-                ).select_related("posted_event").order_by("-posted_event__sequence").first()
-                already_observed = (latest_staff_post is not None and Evidence.objects.filter(
-                    run=run, owner=person, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
-                    subject_kind=EvidenceSubjectKind.EVENT.value,
-                    subject_code=str(latest_staff_post.pk),
-                ).exists())
-                active_sleep = Activity.objects.filter(
-                    run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES,
-                    activity_code=ActivityName.SLEEP.value,
-                ).exists()
-                open_activity = Activity.objects.filter(
-                    run=run, person=person, status__in=OPEN_ACTIVITY_STATUSES,
-                ).first()
-                route = (route_between(graph, person.location.code, target.code)
-                         if target is not None else None)
-                if (person.role != Person.Role.STAFF or target is None or route is None
-                        or latest_staff_post is None or already_observed
-                        or active_sleep or selected.target_location_id != target.code
-                        or ((open_activity is not None) != (selected.interrupts_activity is not None))):
-                    raise DecisionError("stale_staff_notice_check",
-                                        "The staff noticeboard check is no longer eligible")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                remaining = route[0]["seconds"] if route else 1
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
-                    activity_code=ActivityName.CHECK_NOTICE.value, status=Activity.Status.RUNNING,
-                    origin=person.location, target=target, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=1,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
+                choice = apply_staff_notice_check_choice(
+                    run=run, person=person, request=request, selected=selected, graph=graph,
+                    next_event_sequence=next_event_sequence,
+                    next_activity_sequence=next_activity_sequence,
+                    created_activity_count=created, option_payload=option_payload,
+                    open_activity_statuses=OPEN_ACTIVITY_STATUSES,
+                    route_between=route_between, interrupt_for_decision=_interrupt_for_decision,
                 )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"activity_id": str(activity.pk),
-                                       "board_id": NoticeBoardId.STAFFROOM.value})
+                next_event_sequence = choice.next_event_sequence
+                next_activity_sequence = choice.next_activity_sequence
+                created = choice.created_activity_count
+                option_payload = choice.option_payload
             elif isinstance(selected, StaffTaskOfferOption):
                 offer_result = apply_staff_task_offer_choice(
                     run=run, person=person, decision=request, selected=selected, graph=graph,
