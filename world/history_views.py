@@ -1,10 +1,11 @@
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 
-from world.api.projections.person_state import reduce_person_state_events
+from world.api.projections.person_state import reduce_person_state_events as reduce_person_state_events
+from world.api.projections.person_state_at import _project_person_state_at
 from world.api.projections.people import _person_history_page
 from world.api.projections.runs import _run_event_history_page
-from world.models import Person, Run, WorldEvent
+from world.models import Person, Run
 
 
 DEFAULT_EVENT_PAGE_SIZE = 50
@@ -34,50 +35,17 @@ def person_state_at(request, run_id, person_code):
     if person is None:
         return JsonResponse({"error": "not_found"}, status=404)
 
-    coverage = {
-        "contract_version": run.history_contract_version,
-        "from": run.history_coverage_from,
-        "through": run.history_coverage_through,
-        "through_sequence": run.history_coverage_through_sequence,
-    }
-    def unknown(reason):
-        return JsonResponse({"person": person_code, "at": at_time,
-                             "location": {"state": "unknown", "value": None},
-                             "activity": {"state": "unknown", "value": None},
-                             "known": False, "reason": reason, "coverage": coverage})
-
-    if run.history_contract_version != 1 or any(value is None for value in coverage.values()):
-        return unknown("legacy_or_unsupported_contract")
-    if at_time < run.history_coverage_from or at_time > run.history_coverage_through:
-        return unknown("outside_declared_coverage")
-    if through_sequence is not None:
-        cursor_event = WorldEvent.objects.filter(run=run, sequence=through_sequence).only(
-            "simulation_time",
-        ).first()
-        if cursor_event is None or cursor_event.simulation_time != at_time:
-            return JsonResponse({"error": "invalid_request",
-                                 "message": "through_sequence must identify an event at at"}, status=400)
-        if (at_time == run.history_coverage_through
-                and through_sequence > run.history_coverage_through_sequence):
-            return unknown("cursor_beyond_declared_coverage")
-    else:
-        through_sequence = (run.history_coverage_through_sequence
-                            if at_time == run.history_coverage_through else None)
-
-    events = list(WorldEvent.objects.filter(
-        run=run, person_id=person.pk,
-        simulation_time__gte=run.history_coverage_from,
-        simulation_time__lte=at_time,
-    ).select_related("location").order_by("simulation_time", "sequence"))
-    if through_sequence is not None:
-        events = [event for event in events
-                  if event.simulation_time < at_time or event.sequence <= through_sequence]
-    location, activity, error = reduce_person_state_events(events)
-    if error:
-        return unknown(error)
-    return JsonResponse({"person": person_code, "at": at_time,
-                         "location": location, "activity": activity,
-                         "known": True, "reason": None, "coverage": coverage})
+    projection = _project_person_state_at(
+        run=run,
+        person=person,
+        person_code=person_code,
+        at_time=at_time,
+        through_sequence=through_sequence,
+    )
+    if projection is None:
+        return JsonResponse({"error": "invalid_request",
+                             "message": "through_sequence must identify an event at at"}, status=400)
+    return JsonResponse(projection)
 
 
 def _query_integer(request, name, *, default=None, minimum, maximum=None):
