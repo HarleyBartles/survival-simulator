@@ -117,23 +117,23 @@ class OpenApiResponseContractTests(TestCase):
 
     def test_health_and_scenario_configuration_success_bodies_match_the_schema(self):
         with override_settings(DEBUG=False):
-            response = self.client.get(reverse("health"))
+            response = self.client.get(reverse("health:status"))
             self.assert_json_contract(response, "/api/health/", "get", 200)
 
-        codex = self.client.get(reverse("codex"))
+        codex = self.client.get(reverse("catalog:codex"))
         self.assert_json_contract(codex, "/api/codex/", "get", 200)
 
-        response = self.client.get(reverse("scenario-configuration"))
+        response = self.client.get(reverse("scenarios:configuration"))
         body = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
         self.assertEqual(body["default_reception_service_capacity"], 1)
         self.assertEqual(body["reception_service_capacity_values"], [1, 2])
 
-        response = self.client.get(reverse("scenario-configuration"), {"audience": "unknown"})
+        response = self.client.get(reverse("scenarios:configuration"), {"audience": "unknown"})
         error = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 400)
         self.assertEqual(error["error"], "invalid_request")
 
     def test_invalid_roster_request_matches_the_json_error_contract(self):
-        response = self.client.post(reverse("staff-roster-validate"), data="{}",
+        response = self.client.post(reverse("people-roster:validate"), data="{}",
                                     content_type="application/json")
         body = self.assert_json_contract(response, "/api/staff-roster/validate/", "post", 400)
         self.assertEqual(body["error"], "invalid_request")
@@ -223,7 +223,7 @@ class OpenApiResponseContractTests(TestCase):
                          created_body["guest_room_cleaning_seconds"])
 
     def test_capacity_study_configuration_create_detail_and_invalid_error_match_openapi(self):
-        configuration = self.client.get(reverse("scenario-configuration"))
+        configuration = self.client.get(reverse("scenarios:configuration"))
         body = self.assert_json_contract(
             configuration, "/api/scenario-configuration/", "get", 200,
         )
@@ -392,7 +392,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         }
         from unittest.mock import patch
         from django.test import RequestFactory
-        from world.dashboard_views import manager_dashboard
+        from world.management.views import manager_dashboard
 
         factory = RequestFactory()
         with override_settings(DEBUG=True), self._dashboard_snapshot(snapshot):
@@ -403,7 +403,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         validate_response(json.loads(ok.content), schema, self.document)
 
         with override_settings(DEBUG=True), patch(
-                "world.dashboard_views.build_dashboard_snapshot") as builder:
+                "world.management.views.build_dashboard_snapshot") as builder:
             denied = manager_dashboard(factory.get("/api/manager-dashboard/", REMOTE_ADDR="192.0.2.7"))
         builder.assert_not_called()
         body = json.loads(denied.content)
@@ -413,7 +413,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         self.assertEqual(body, {"error": "not_found"})
 
         with override_settings(DEBUG=False), patch(
-                "world.dashboard_views.build_dashboard_snapshot") as builder:
+                "world.management.views.build_dashboard_snapshot") as builder:
             denied_by_debug = manager_dashboard(
                 factory.get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1"))
         builder.assert_not_called()
@@ -434,7 +434,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
             "sources": {},
         }
         from django.test import RequestFactory
-        from world.dashboard_views import manager_dashboard
+        from world.management.views import manager_dashboard
 
         factory = RequestFactory()
         with override_settings(DEBUG=True), self._dashboard_snapshot(snapshot):
@@ -451,4 +451,4 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
     @staticmethod
     def _dashboard_snapshot(snapshot):
         from unittest.mock import patch
-        return patch("world.dashboard_views.build_dashboard_snapshot", return_value=snapshot)
+        return patch("world.management.views.build_dashboard_snapshot", return_value=snapshot)

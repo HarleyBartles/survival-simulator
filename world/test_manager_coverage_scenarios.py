@@ -17,7 +17,7 @@ from world.codex import DecisionOption, PersonState
 from world.engine import advance_to_next_boundary
 from world.services import _snapshot
 from world.test_runtime_fixtures import freeze_decisions_with_owner
-from world.views import scenario_configuration
+from world.scenarios.views import scenario_configuration
 
 
 class ManagementCoverageScheduleTests(SimpleTestCase):
@@ -305,7 +305,7 @@ class ReceptionObstructionScenarioCatalogTests(SimpleTestCase):
 
 class ManagementCoverageApiTests(TestCase):
     def test_scenario_configuration_declares_fixed_population_and_shift_arm(self):
-        response = self.client.get(reverse("scenario-configuration"), {"audience": "tooling"})
+        response = self.client.get(reverse("scenarios:configuration"), {"audience": "tooling"})
 
         self.assertEqual(response.status_code, 200)
         scenarios = {item["code"]: item for item in response.json()["scenarios"]}

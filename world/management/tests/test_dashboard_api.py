@@ -1,4 +1,3 @@
-import importlib
 import json
 import tempfile
 import unittest
@@ -15,15 +14,12 @@ if not apps.ready:
     django.setup()
 
 from world import middleware
+from world.management import views
 
 
 class ManagerDashboardApiTests(SimpleTestCase):
     def _view(self):
-        try:
-            module = importlib.import_module("world.dashboard_views")
-        except ModuleNotFoundError:
-            module = None
-        view = getattr(module, "manager_dashboard", None) if module else None
+        view = views.manager_dashboard
         self.assertTrue(callable(view), "manager dashboard API view is missing")
         return view
 
@@ -40,7 +36,7 @@ class ManagerDashboardApiTests(SimpleTestCase):
         request = RequestFactory().get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1")
         expected = {"roadmap": {"available": True}, "warnings": [{"code": "fixture"}]}
         with override_settings(DEBUG=True), patch(
-                "world.dashboard_views.build_dashboard_snapshot", return_value=expected) as builder:
+                "world.management.views.build_dashboard_snapshot", return_value=expected) as builder:
             response = view(request)
 
         self.assertEqual(response.status_code, 200)
@@ -54,21 +50,21 @@ class ManagerDashboardApiTests(SimpleTestCase):
             "/api/manager-dashboard/", REMOTE_ADDR="::1",
             HTTP_X_FORWARDED_FOR="203.0.113.7")
         with override_settings(DEBUG=True), patch(
-                "world.dashboard_views.build_dashboard_snapshot", return_value={"ok": True}):
+                "world.management.views.build_dashboard_snapshot", return_value={"ok": True}):
             response = view(request)
         self.assertEqual(response.status_code, 200)
 
     def test_non_loopback_and_non_debug_requests_are_denied(self):
         view = self._view()
         factory = RequestFactory()
-        with override_settings(DEBUG=True), patch("world.dashboard_views.build_dashboard_snapshot") as builder:
+        with override_settings(DEBUG=True), patch("world.management.views.build_dashboard_snapshot") as builder:
             response = view(factory.get(
                 "/api/manager-dashboard/", REMOTE_ADDR="192.0.2.4",
                 HTTP_X_FORWARDED_FOR="127.0.0.1"))
         self.assertEqual(response.status_code, 404)
         builder.assert_not_called()
 
-        with override_settings(DEBUG=False), patch("world.dashboard_views.build_dashboard_snapshot") as builder:
+        with override_settings(DEBUG=False), patch("world.management.views.build_dashboard_snapshot") as builder:
             response = view(factory.get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1"))
         self.assertEqual(response.status_code, 404)
         builder.assert_not_called()
@@ -77,7 +73,7 @@ class ManagerDashboardApiTests(SimpleTestCase):
         view = self._view()
         request = RequestFactory().post("/api/manager-dashboard/", data={"path": "C:/private"},
                                         REMOTE_ADDR="127.0.0.1")
-        with override_settings(DEBUG=True), patch("world.dashboard_views.build_dashboard_snapshot") as builder:
+        with override_settings(DEBUG=True), patch("world.management.views.build_dashboard_snapshot") as builder:
             response = view(request)
         self.assertEqual(response.status_code, 405)
         self.assertEqual(response["Allow"], "GET")
@@ -107,7 +103,7 @@ class ManagerDashboardApiTests(SimpleTestCase):
 
         request = RequestFactory().get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1")
         with override_settings(DEBUG=True), patch(
-                "world.dashboard_views.build_dashboard_snapshot", return_value=snapshot):
+                "world.management.views.build_dashboard_snapshot", return_value=snapshot):
             response = view(request)
 
         serialized = response.content.decode("utf-8")

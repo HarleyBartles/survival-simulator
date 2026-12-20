@@ -79,7 +79,7 @@ class ProviderSelectionTests(TestCase):
 
 
 class ProviderReadinessApiTests(TestCase):
-    @patch("world.views.decision_provider_readiness")
+    @patch("world.providers.views.decision_provider_readiness")
     def test_provider_readiness_is_separate_from_database_health_and_has_no_secrets(self, probe):
         probe.return_value = {
             "status": "ready", "version": "0.40.21", "model": "d1:3b-v2-32768",
@@ -87,7 +87,7 @@ class ProviderReadinessApiTests(TestCase):
             "fallback_ready": True, "action": "Ready for local decisions.",
         }
 
-        response = self.client.get(reverse("decision-providers"))
+        response = self.client.get(reverse("providers:catalog"))
         payload = response.json()
 
         self.assertEqual(response.status_code, 200)
@@ -188,4 +188,3 @@ class SystemOneReadinessProbeTests(SimpleTestCase):
 
         self.assertEqual(result["status"], "unsupported_version")
         self.assertEqual(result["loaded_context_tokens"], 8192)
-

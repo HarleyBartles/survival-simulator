@@ -635,13 +635,13 @@ class CapacityStudyRunApiTests(TestCase):
                 )
 
     def test_profiler_catalog_is_separate_from_the_ordinary_ui_scenario_list(self):
-        response = self.client.get(reverse("scenario-configuration"))
+        response = self.client.get(reverse("scenarios:configuration"))
         self.assertEqual(response.status_code, 200)
         configuration = response.json()
         ui_scenario_codes = {item["code"] for item in configuration["scenarios"]}
         self.assertNotIn("capacity_study", ui_scenario_codes)
         self.assertEqual(ui_scenario_codes, {"storm_hotel"})
-        tooling = self.client.get(reverse("scenario-configuration"), {"audience": "tooling"}).json()
+        tooling = self.client.get(reverse("scenarios:configuration"), {"audience": "tooling"}).json()
         tooling_scenario_codes = {item["code"] for item in tooling["scenarios"]}
         self.assertIn("ratio_staffed_hotel", tooling_scenario_codes)
         self.assertEqual(len(configuration["profiler_scenarios"]), 1)
@@ -750,7 +750,7 @@ class CapacityStudyRunApiTests(TestCase):
                 create_run.assert_not_called()
 
     def test_ratio_scenario_rejects_independent_guest_count_before_persistence(self):
-        from world.test_staff_roster_coverage import roster_fixture
+        from world.people.tests.support import roster_fixture
 
         payload = {
             "provider": "scripted",

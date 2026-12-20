@@ -26,7 +26,7 @@ class ScenarioConfigurationAudienceTests(TestCase):
         self.assertIsNone(resolve_scenario(None))
 
     def test_default_setup_audience_only_advertises_the_product_preset(self):
-        response = self.client.get(reverse("scenario-configuration"))
+        response = self.client.get(reverse("scenarios:configuration"))
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["scenarios"], [{
@@ -40,7 +40,7 @@ class ScenarioConfigurationAudienceTests(TestCase):
         }])
 
     def test_tooling_audience_preserves_existing_scenario_metadata(self):
-        response = self.client.get(reverse("scenario-configuration"), {"audience": "tooling"})
+        response = self.client.get(reverse("scenarios:configuration"), {"audience": "tooling"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["scenarios"], [
@@ -116,7 +116,7 @@ class ScenarioConfigurationAudienceTests(TestCase):
         self.assertEqual(configuration["profiler_scenarios"][0]["guest_count_values"], [60, 80])
 
     def test_unknown_audience_is_rejected_using_the_existing_request_error_shape(self):
-        response = self.client.get(reverse("scenario-configuration"), {"audience": "private"})
+        response = self.client.get(reverse("scenarios:configuration"), {"audience": "private"})
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["error"], "invalid_request")

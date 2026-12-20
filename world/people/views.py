@@ -1,9 +1,15 @@
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
+from pydantic import ValidationError
+
+from world.api.http import _body
 
 from world.models import Run
 from world.people.projections import serialize_person
+from world.roster_validation import (StaffRosterValidationRequest, _staff_roster_analysis_payload,
+                                     analyze_staff_roster)
+from world.run_schedule import resolve_run_schedule
 
 
 @csrf_exempt
@@ -18,3 +24,19 @@ def person_detail(request, run_id, person_code):
                             status=400)
     result = serialize_person(run, person_code, bounded_history=bool(history_modes))
     return JsonResponse(result) if result is not None else JsonResponse({"error": "not_found"}, status=404)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def validate_staff_roster(request):
+    """Validate roster shape and coverage without creating or loading a Run."""
+    try:
+        body = _body(request)
+        parsed = StaffRosterValidationRequest.model_validate(body)
+        schedule = resolve_run_schedule(parsed.schedule)
+        analysis = analyze_staff_roster(parsed.staff_roster, schedule,
+                                        staff_room_count=parsed.staff_room_count)
+    except (TypeError, ValueError, ValidationError) as error:
+        return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
+
+    return JsonResponse(_staff_roster_analysis_payload(analysis))
