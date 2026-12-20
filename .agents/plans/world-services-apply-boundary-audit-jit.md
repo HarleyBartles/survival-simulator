@@ -37,7 +37,7 @@ Reuse these existing behavior tests; do not add a test solely to assert the new 
 - `world.test_api.HotelRunApiTests` verifies that resolve results' `activities_started` matches newly persisted `ActivityEventName.STARTED` events, that those events identify the matching Activity/person/activity code, and that history coverage reaches the emitted event sequence.
 - `world.test_services.SharedIntentActionPhaseTests.test_intention_phase_rollback_retry_and_post_commit_replay_are_single_application` injects an event-write failure and verifies transaction rollback, retry-once and replay rejection.
 - `world.test_services.KnownWaterSourceCompositionTests.test_phase_action_rollback_retry_and_post_commit_replay_are_single_application` covers the corresponding action-phase rollback/replay contract.
-- `world.test_services.StaffWorkOpportunityTests.test_room_visit_boundary_failure_rolls_back_earlier_responses_and_events` verifies late failure rolls back prior room-visit response/event and private experience writes.
+- `world.housekeeping.tests.test_room_visit_lifecycle.HousekeepingRoomVisitLifecycleTests.test_room_visit_boundary_failure_rolls_back_earlier_responses_and_events` verifies late failure rolls back prior room-visit response/event and private experience writes.
 - `world.test_api.RunResolveAdmissionConcurrencyTests.test_inflight_resolve_and_admission_serialize_on_run_before_boundary` protects the Run-before-Boundary lock order.
 - Domain suites for party meals, reception, notice distribution, staff offers, staff-room consent/time-sharing and capability interaction exercise varied Activity changes and their history effects.
 
