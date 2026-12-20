@@ -1091,6 +1091,21 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertIsNotNone(service_request.service_task_id)
         queue_boundary = Boundary.objects.filter(run=run).order_by('-sequence').first()
         self.answer_boundary(queue_boundary, guest_action=ReceptionServiceWaitActionName.WAIT.value)
+        wait_decision = queue_boundary.decisions.get(person=guest)
+        wait_event = run.events.get(
+            kind=ReceptionServiceEventName.WAIT_SELECTED.value,
+            payload__request_id=service_request.code,
+        )
+        self.assertEqual(wait_event.actors, [guest.code])
+        self.assertEqual(wait_event.causal_event_sequence, service_request.causal_event.sequence)
+        self.assertEqual(wait_event.causal_decision_id, wait_decision.pk)
+        self.assertEqual(wait_event.payload, {
+            'request_id': service_request.code,
+            'action': ReceptionServiceWaitActionName.WAIT.value,
+            'deadline_at': service_request.deadline_at,
+        })
+        applied_wait = run.events.get(causal_decision=wait_decision, kind='decision_applied')
+        self.assertLess(wait_event.sequence, applied_wait.sequence)
 
         run.refresh_from_db()
         for _ in range(12):
@@ -1968,6 +1983,7 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
         )
 
         leave_boundary = Boundary.objects.filter(run=run).order_by('-sequence').first()
+        leave_decision = leave_boundary.decisions.get(person=guest)
         self.answer_boundary(leave_boundary,
                              guest_action=ReceptionServiceWaitActionName.LEAVE.value)
         leave_followup = Boundary.objects.filter(run=run).order_by('-sequence').first()
@@ -1979,6 +1995,29 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(first_request.status, ReceptionServiceRequest.Status.ABANDONED)
         self.assertEqual(inquiry.status, ReceptionInquiryNeed.Status.OPEN)
         self.assertEqual(blocker_request.status, ReceptionServiceRequest.Status.QUEUED)
+        leave_event = run.events.get(
+            kind=ReceptionServiceEventName.REQUEST_ABANDONED.value,
+            payload__request_id=first_request.code,
+        )
+        self.assertEqual(leave_event.actors, [guest.code])
+        self.assertEqual(leave_event.causal_event_sequence, first_request.causal_event.sequence)
+        self.assertEqual(leave_event.causal_decision_id, leave_decision.pk)
+        self.assertEqual(leave_event.payload, {
+            'request_id': first_request.code,
+            'action': ReceptionServiceWaitActionName.LEAVE.value,
+            'deadline_at': first_request.deadline_at,
+        })
+        leave_evidence = Evidence.objects.get(
+            run=run, owner=guest, event=leave_event,
+            subject_kind='event', subject_code=first_request.code,
+            predicate='reception_service_outcome',
+        )
+        self.assertEqual(leave_evidence.value,
+                         {'request_id': first_request.code, 'outcome': 'abandoned'})
+        evidence_owners = list(Evidence.objects.filter(
+            run=run, event=leave_event, predicate='reception_service_outcome',
+        ).order_by('owner__code').values_list('owner__code', flat=True))
+        self.assertEqual(evidence_owners, [guest.code])
         self.assertIsNotNone(blocker_request.service_task_id)
         blocker_request.service_task.refresh_from_db()
         self.assertIn(blocker_request.service_task.status,
