@@ -30,6 +30,12 @@ REQUIRED_COMMANDS = {
         "python -m pytest tools -q",
     ),
 }
+REQUIRED_TOOL_ASSET_SETUP = (
+    "SYSTEM_ONE_TOKENIZER_PATH: ${{ runner.temp }}/systemone/d1-tokenizer.json",
+    "https://huggingface.co/LiquidAI/d1-3B/resolve/da1fe36a861f24690f27f622dca1d8688503d113/tokenizer.json",
+    "8096ecb9f54599d756c8de728a598a340bc1e43c0deb77ddd62456c38349fcee",
+    'sha256sum --check',
+)
 
 
 def job_condition(workflow: str, job_name: str) -> str:
@@ -241,6 +247,13 @@ class PullRequestWorkflowFilterTests(unittest.TestCase):
                 for command in commands:
                     with self.subTest(command=command):
                         self.assertIn(f"run: {command}", block)
+
+    def test_tools_job_installs_only_the_pinned_tokenizer_asset_for_tests(self) -> None:
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        block = job_block(workflow, "tools-pytest")
+        for expected in REQUIRED_TOOL_ASSET_SETUP:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, block)
 
     def test_metadata_edit_cannot_cancel_active_test_concurrency_group(self) -> None:
         normal = _event("synchronize", run_id=1001)

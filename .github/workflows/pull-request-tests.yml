@@ -184,5 +184,17 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-test.txt
 
+      - name: Download pinned System One tokenizer for token-cost tests
+        env:
+          SYSTEM_ONE_TOKENIZER_PATH: ${{ runner.temp }}/systemone/d1-tokenizer.json
+          TOKENIZER_URL: https://huggingface.co/LiquidAI/d1-3B/resolve/da1fe36a861f24690f27f622dca1d8688503d113/tokenizer.json
+          TOKENIZER_SHA256: 8096ecb9f54599d756c8de728a598a340bc1e43c0deb77ddd62456c38349fcee
+        run: |
+          mkdir -p "$(dirname "$SYSTEM_ONE_TOKENIZER_PATH")"
+          curl --fail --location --retry 3 --output "$SYSTEM_ONE_TOKENIZER_PATH" "$TOKENIZER_URL"
+          echo "$TOKENIZER_SHA256  $SYSTEM_ONE_TOKENIZER_PATH" | sha256sum --check
+
       - name: Run full tools pytest suite
+        env:
+          SYSTEM_ONE_TOKENIZER_PATH: ${{ runner.temp }}/systemone/d1-tokenizer.json
         run: python -m pytest tools -q
