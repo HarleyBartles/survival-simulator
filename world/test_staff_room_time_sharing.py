@@ -7,7 +7,7 @@ from django.test import TestCase
 from world.codex import (ActivityKindName, ActivityStageName, DecisionPacket,
                          ReceptionQuestionName, ReceptionServiceEventName,
                          StaffJobName, StaffScheduleName, StaffWorkName)
-from world.models import (Activity, Boundary, DecisionRequest, Evidence, Location, Person,
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Evidence, Location, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest, Run,
                           StaffRoomAllocation, StaffRoomSleepingPlace,
                           StaffRoomTimeShareConsent, StaffRoomTimeShareRequest,
@@ -231,6 +231,57 @@ class StaffRoomTimeSharingLifecycleTests(LegacyJointChoiceServiceTests, TestCase
             request=proposal, person=self.holder, role=StaffRoomTimeShareConsent.Role.HOLDER,
             status=StaffRoomTimeShareConsent.Status.PENDING,
         ).exists())
+
+    def test_time_sharing_request_choice_persists_inquiry_and_travel_before_delivery(self):
+        origin = Location.objects.create(
+            run=self.run, code="staff-lobby", name="Staff lobby", x=5, y=0,
+            access_roles=[Person.Role.STAFF], known_to_roles=[Person.Role.STAFF],
+        )
+        Connection.objects.create(
+            run=self.run, origin=origin, destination=self.reception, travel_seconds=45,
+        )
+        self.requester.location = origin
+        self.requester.save(update_fields=["location"])
+
+        boundary = freeze_decisions(self.run, person_codes=[self.requester.code])
+        decision = boundary.decisions.get(person=self.requester)
+        option = next(item for item in decision.packet["options"]
+                      if item.get("kind") == "staff_room_time_sharing_request")
+        decision.answer = {"option_id": option["id"], "provider": "scripted",
+                           "model": "time-share-request-test"}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        event_before = self.run.events.aggregate(value=Max("sequence"))["value"] or 0
+        activity_before = self.run.activities.aggregate(value=Max("created_sequence"))["value"] or 0
+
+        _apply_boundary(boundary.pk)
+
+        inquiry = ReceptionInquiryNeed.objects.get(
+            run=self.run, requester=self.requester,
+            code=f"staff-time-share-inquiry:{self.requester.code}:{event_before + 1}",
+        )
+        event = inquiry.trigger_event
+        self.assertEqual(inquiry.question_code, ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value)
+        self.assertEqual(event.sequence, event_before + 1)
+        self.assertEqual(event.kind, ReceptionServiceEventName.INQUIRY_CREATED.value)
+        self.assertEqual(event.actors, [self.requester.code])
+        self.assertEqual(event.location_id, origin.pk)
+        self.assertEqual(event.causal_decision_id, decision.pk)
+        self.assertEqual(event.payload, {
+            "question_code": ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value,
+            "source": "staff_choice", "target_location_id": self.reception.code,
+        })
+        activity = Activity.objects.get(run=self.run, person=self.requester, reception_inquiry=inquiry)
+        self.assertEqual(activity.created_sequence, activity_before + 1)
+        self.assertEqual(activity.causal_decision_id, decision.pk)
+        self.assertEqual(activity.origin_id, origin.pk)
+        self.assertEqual(activity.target_id, self.reception.pk)
+        self.assertEqual(activity.route, [{"to": self.reception.code, "seconds": 45}])
+        self.assertEqual(activity.stage, ActivityStageName.TRAVEL.value)
+        self.assertEqual(activity.due_at, self.start + 45)
+        self.assertFalse(StaffRoomTimeShareRequest.objects.exists())
+        self.assertFalse(StaffRoomTimeShareConsent.objects.exists())
+        self.assertFalse(StaffRoomTimeShareReservation.objects.exists())
 
     def test_reception_reports_not_completed_when_no_place_can_be_proposed(self):
         _inquiry, service_request = self.create_in_service_request()

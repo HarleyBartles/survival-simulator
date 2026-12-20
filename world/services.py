@@ -2976,121 +2976,26 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 next_event_sequence = party_meal_result.next_event_sequence
                 event_kind = party_meal_result.event_kind
                 option_payload = party_meal_result.option_payload
-            elif isinstance(selected, StaffAccommodationRequestOption):
-                reception = Location.objects.filter(run=run, code="reception").first()
-                route = route_between(graph, person.location.code, "reception")
-                allocation_exists = StaffRoomAllocation.objects.filter(run=run, person=person).exists()
-                policy_known = Evidence.objects.filter(
-                    run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
-                    subject_code="hotel", predicate=EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
-                    learned_at__lte=run.simulation_time,
-                ).exists()
-                pending_room_offer = StaffRoomOffer.objects.filter(
-                    run=run, owner=person, status=StaffRoomOffer.Status.PENDING,
-                ).exists()
-                if (person.role != Person.Role.STAFF or person.staff_schedule_code is None
-                        or staff_duty_context(person.staff_schedule_code, run.simulation_time,
-                                              staff_break_windows)[1]
-                        != StaffDutyStateName.OFF_SHIFT
-                        or float(person.fatigue) < PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at
-                        or allocation_exists or pending_room_offer or not policy_known
-                        or reception is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or Person.Role.STAFF not in reception.access_roles):
-                    raise DecisionError("stale_staff_accommodation_request",
-                                        "The staff accommodation request is no longer eligible")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                trigger_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=ReceptionServiceEventName.INQUIRY_CREATED.value,
-                    actors=[person.code], location=person.location, causal_decision=request,
-                    payload={"question_code": ReceptionQuestionName.STAFF_ACCOMMODATION.value,
-                             "source": "staff_choice", "target_location_id": reception.code},
+            elif isinstance(selected, (StaffAccommodationRequestOption,
+                                       StaffRoomTimeSharingRequestOption,
+                                       ReceptionInquiryOption)):
+                from world.reception.inquiry_choices import apply_reception_inquiry_choice
+
+                choice = apply_reception_inquiry_choice(
+                    run=run, person=person, request=request, selected=selected, graph=graph,
+                    staff_break_windows=staff_break_windows,
+                    next_event_sequence=next_event_sequence,
+                    next_activity_sequence=next_activity_sequence,
+                    option_payload=option_payload, route_between=route_between,
+                    staff_duty_context=staff_duty_context,
+                    next_staff_shift_start=next_staff_shift_start,
+                    interrupt_for_decision=_interrupt_for_decision,
+                    fatigue_offer_at=PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at,
                 )
-                next_event_sequence += 1
-                inquiry = ReceptionInquiryNeed.objects.create(
-                    run=run, requester=person,
-                    code=f"staff-accommodation:{person.code}:{trigger_event.sequence}",
-                    question_code=ReceptionQuestionName.STAFF_ACCOMMODATION.value,
-                    trigger_event=trigger_event, created_at=run.simulation_time,
-                )
-                remaining = route[0]["seconds"] if route else 0
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
-                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
-                    origin=person.location, target=reception, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=0,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"inquiry_id": inquiry.code,
-                                       "question_code": inquiry.question_code,
-                                       "activity_id": str(activity.pk)})
-            elif isinstance(selected, StaffRoomTimeSharingRequestOption):
-                reception = Location.objects.filter(run=run, code="reception").first()
-                route = route_between(graph, person.location.code, "reception")
-                policy_known = Evidence.objects.filter(
-                    run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
-                    subject_code="hotel", predicate=EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
-                    learned_at__lte=run.simulation_time,
-                ).exists()
-                expected_end = (next_staff_shift_start(person.staff_schedule_code, run.simulation_time)
-                                if person.staff_schedule_code else None)
-                if (not run.staff_room_time_sharing_enabled
-                        or person.role != Person.Role.STAFF or person.staff_schedule_code is None
-                        or staff_duty_context(person.staff_schedule_code, run.simulation_time,
-                                              staff_break_windows)[1] != StaffDutyStateName.OFF_SHIFT
-                        or pressure_decimal(person.fatigue)
-                        < pressure_decimal(PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at)
-                        or StaffRoomAllocation.objects.filter(run=run, person=person).exists()
-                        or not policy_known or reception is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or Person.Role.STAFF not in reception.access_roles
-                        or selected.interval_start_at != run.simulation_time
-                        or selected.interval_end_at != expected_end):
-                    raise DecisionError("stale_staff_room_time_share_request",
-                                        "The time-sharing request is no longer eligible")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                trigger_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=ReceptionServiceEventName.INQUIRY_CREATED.value,
-                    actors=[person.code], location=person.location, causal_decision=request,
-                    payload={"question_code": ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value,
-                             "source": "staff_choice", "target_location_id": reception.code},
-                )
-                next_event_sequence += 1
-                inquiry = ReceptionInquiryNeed.objects.create(
-                    run=run, requester=person,
-                    code=f"staff-time-share-inquiry:{person.code}:{trigger_event.sequence}",
-                    question_code=ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value,
-                    trigger_event=trigger_event, created_at=run.simulation_time,
-                )
-                remaining = route[0]["seconds"] if route else 0
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
-                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
-                    origin=person.location, target=reception, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=0,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"inquiry_id": inquiry.code,
-                                       "question_code": inquiry.question_code,
-                                       "activity_id": str(activity.pk)})
+                next_event_sequence = choice.next_event_sequence
+                next_activity_sequence = choice.next_activity_sequence
+                created += choice.created_activity_count
+                option_payload = choice.option_payload
             elif isinstance(selected, StaffRoomOfferOption):
                 offer = StaffRoomOffer.objects.select_for_update().select_related(
                     "owner", "room", "causal_event", "request__inquiry",
@@ -3410,44 +3315,6 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     slot.generation += 1
                     slot.save(update_fields=["generation"])
                 grant.delete()
-            elif isinstance(selected, ReceptionInquiryOption):
-                inquiry = ReceptionInquiryNeed.objects.select_for_update().select_related(
-                    "requester", "trigger_event",
-                ).filter(run=run, code=selected.inquiry_id).first()
-                board = Location.objects.filter(run=run, code="reception").first()
-                route = route_between(graph, person.location.code, "reception")
-                active_attempt = (inquiry.service_requests.filter(status__in=(
-                    ReceptionServiceRequest.Status.QUEUED,
-                    ReceptionServiceRequest.Status.IN_SERVICE,
-                )).exists() if inquiry else False)
-                if (inquiry is None or inquiry.requester_id != person.pk
-                        or inquiry.status != ReceptionInquiryNeed.Status.OPEN or active_attempt
-                        or selected.question_code.value != inquiry.question_code
-                        or person.role != Person.Role.GUEST or board is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or Person.Role.GUEST not in board.access_roles):
-                    raise DecisionError("stale_reception_inquiry",
-                                        "The frozen reception inquiry is no longer available")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                remaining = route[0]["seconds"] if route else 0
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
-                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
-                    origin=person.location, target=board, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=0,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"inquiry_id": inquiry.code,
-                                       "question_code": inquiry.question_code,
-                                       "activity_id": str(activity.pk)})
             elif isinstance(selected, ReceptionServiceWaitOption):
                 choice_result = apply_service_wait_choice(
                     run=run, person=person, decision=request, packet=packet, selected=selected,
