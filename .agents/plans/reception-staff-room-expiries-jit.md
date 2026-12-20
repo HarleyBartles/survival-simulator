@@ -1,6 +1,6 @@
 # Reception staff-room expiry application JIT
 
-Status: fresh exact-plan review PASS at integration base `67955ed16c1ad086e808522d75f29b9ab28a5e38` / JIT candidate `d5067c73`. Owner implementation is refreshed at `46adebd5`; the three focused suites pass 81/81 on this base. Django check, migration drift check, Ruff on the new module, compileall and diff-check pass. Fresh final exact-diff review is pending on owner head `527e9521`.
+Status: fresh exact-plan review PASS at integration base `67955ed16c1ad086e808522d75f29b9ab28a5e38` / JIT candidate `d5067c73`. Owner implementation is refreshed at `46adebd5`; the three focused suites pass 81/81 on this base. Django check, migration drift check, Ruff on the new module, compileall and diff-check pass. Fresh final exact-diff review PASS on owner head `c6aa373eed242f393fa906c14e0ba6676796ec41`.
 Exact integration base: `67955ed16c1ad086e808522d75f29b9ab28a5e38` (manager-owned PR #363 candidate).
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
