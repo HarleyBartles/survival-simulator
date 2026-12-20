@@ -45,15 +45,15 @@ Use existing behavior coverage rather than testing module names or imports:
 - `world.test_bootstrap.HotelBootstrapKnowledgeTests.test_overnight_hydration_does_not_cross_the_six_am_handoff` patches `world.bootstrap._initial_history`, then proves the altered initial thirst crosses into the expected two hydration intervals and completions before handoff. This is the compatibility/late-bound collaborator proof.
 - `test_carried_in_overnight_staff_do_not_receive_sleep_recovery_while_on_shift` and `test_overnight_prior_shift_water_history_is_at_the_assigned_post` cover overnight versus day initial history and its location semantics.
 - `test_seed_reproduces_bootstrap_while_a_different_seed_changes_it`, `test_display_name_changes_do_not_perturb_bootstrap_choices_or_history`, and `test_same_seed_replays_bootstrap_events_and_state` protect seed isolation and end-to-end persisted state/history.
-- Add one focused behavior assertion to the bootstrap test group that the complete pre-live prior-history event prefix precedes the time-zero check-in/shift-scheduled records in the returned bootstrap event sequence, with unique stable keys. The assertion must inspect `simulate_bootstrap_day` output, not the new module or helper return shape. Demonstrate it fails first by temporarily ordering the scheduled records before prior history, restore, then implement the extraction and rerun.
+- Do not add an event-list-order assertion: `simulate_bootstrap_day` sorts returned events by logical time and key, so append order is not an observable returned-list contract. Existing behavior assertions cover the moved state/history and its downstream effects. Prove the overnight-history test is sensitive by temporarily making prior water use the day/guest location instead of the overnight assigned post; confirm `test_overnight_prior_shift_water_history_is_at_the_assigned_post` fails, then restore before the extraction. Keep the patch-target test as the integration proof that late-bound `world.bootstrap._initial_history` still flows through the new initialization phase.
 
-Do not snapshot an entire generated population or persist a test-time baseline receipt. The focused tests should state the meaningful event/history and seed behavior directly.
+Do not snapshot an entire generated population or persist a test-time baseline receipt. Keep tests on the meaningful history, causal and seed behavior instead of module/import shape.
 
 ## Validation and acceptance
 
 1. The new modules have one-way dependencies into codex/scenario-time contracts and standard-library/pressure functions. `world.bootstrap` is a compatibility facade for the moved names.
 2. `simulate_bootstrap_day` delegates only its pre-SimPy startup phase; environment creation and every later process/event remain at their current call site and in current order.
-3. The test-first event-prefix assertion fails under the described reversed-order mutation and passes after restoration.
+3. The existing overnight prior-water behavior assertion fails under the described location mutation and passes after restoration.
 4. The focused bootstrap group passes, including the exact patch-target, prior-history, overnight/day, seed-isolation and replay tests above.
 5. The full serial Django suite passes on the exact candidate; no API server, live Run or provider/model call is used.
 6. `git diff --check` and Ruff for changed Python files pass. A fresh independent exact-diff review checks RNG consumption, event/payload order, compatibility aliases, dependency direction and unchanged SimPy ownership.
