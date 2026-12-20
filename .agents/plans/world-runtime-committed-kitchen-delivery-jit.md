@@ -12,6 +12,10 @@ The remaining owner change is `06327e93ba172449b7e0d6dbb9f175c337635c0e`, refres
 
 The narrow fix marks the runtime closed for any exception from advancement/state-copy work, attempts to close the generator, suppresses cleanup exceptions so the original failure remains visible, and always releases the advance lock. Existing `advance_run` recovery then sees the closed engine and invalidates its RunRuntime. This is recovery of a partially advanced cache, not a product or event-order change.
 
+## Reconstruction boundary disposition
+
+The exact-main audit at `24f22bd1` found no separate reconstruction extraction to make: `RunRuntimeWorker` acquires the Run lease and serializes durable commands before lazy runtime construction from SQL, while the profiler's direct rebuild mode also uses a fenced lease and intentionally retains no environment. Existing takeover, receipt, acknowledgment, warm/rebuild, and preparation reconstruction cases cover observable recovery. Keep the multi-query snapshot builder in its current lifecycle owner; reopen only for a reproducible mixed snapshot under current fencing, a writer that bypasses revision/fence checks, or a missing persisted fact that causes warm/rebuilt divergence.
+
 Keep SQL authoritative, one Run-owned EngineRuntime, existing Run transaction/revision/fence/command ownership, and post-commit kitchen delivery unchanged. Do not change preparation policy, event order, provider work, personal choice, schema, API, or runtime invalidation coverage. Do not weaken the safe invalidation/rebuild fallback for uncovered transitions.
 
 ## Observable acceptance
