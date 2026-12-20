@@ -24,11 +24,10 @@ from world.models import (
     Activity,
     Boundary,
     Person,
-    RoomVisitRequest,
-    RoomVisitResponse,
     Run,
     StaffTask,
 )
+from world.housekeeping.visit_projections import room_visit_projections_for_run
 from world.reception.projections import reception_service_projection
 from world.run_schedule import run_schedule_for
 from world.scenario_manifest import scenario_manifest_payload
@@ -110,28 +109,9 @@ def serialize_run(run):
     offers_by_recipient = staff_work_offers_by_recipient(
         run, staff_tasks, as_of=run.simulation_time
     )
-    room_visits_by_requester = {}
-    for visit in (
-        run.room_visit_requests.filter(
-            status__in=(
-                RoomVisitRequest.Status.PENDING,
-                RoomVisitRequest.Status.EXPIRED,
-            ),
-        )
-        .select_related("requester", "target", "causal_event")
-        .order_by("requested_at", "id")
-    ):
-        room_visits_by_requester[visit.requester_id] = visit
-    room_responses_by_occupant = {}
-    for response in (
-        RoomVisitResponse.objects.filter(
-            request__run=run,
-            request__status=RoomVisitRequest.Status.PENDING,
-        )
-        .select_related("request", "request__target", "request__requester")
-        .order_by("request__requested_at", "request_id")
-    ):
-        room_responses_by_occupant[response.person_id] = response
+    room_visits_by_requester, room_responses_by_occupant = (
+        room_visit_projections_for_run(run)
+    )
     latest_boundary = run.boundaries.order_by("-sequence").first()
     pending = []
     decision_input_signals = []

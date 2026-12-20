@@ -19,10 +19,7 @@ from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
 )
-from world.housekeeping.visit_projections import (
-    _room_visit_occupant_payload,
-    _room_visit_requester_payload,
-)
+from world.housekeeping.visit_projections import room_visit_history_for_person
 from world.people.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
@@ -63,25 +60,7 @@ def serialize_person(run, code, *, bounded_history=False):
     received_offers = received_staff_work_offers_for_person(
         run, person, as_of=run.simulation_time
     )
-    sent_room_visits = list(
-        person.sent_room_visit_requests.select_related(
-            "target",
-            "requester",
-            "causal_event",
-        ).order_by("-requested_at", "-id")[:8]
-    )
-    received_room_visits = list(
-        person.room_visit_responses.select_related(
-            "request",
-            "request__target",
-            "request__requester",
-        ).order_by("-request__requested_at", "-id")[:8]
-    )
-    room_visit_history = [
-        _room_visit_requester_payload(visit) | {"requested_at": visit.requested_at}
-        for visit in sent_room_visits
-    ] + [_room_visit_occupant_payload(response) for response in received_room_visits]
-    room_visit_history.sort(key=lambda item: (item["requested_at"], item["id"]))
+    room_visit_history = room_visit_history_for_person(person)
     meal_history = person_meal_history_projection(person)
     meal_seat_wait = meal_seat_wait_for_person(run, person)
     reception_history = reception_service_history_for_person(run, person)
