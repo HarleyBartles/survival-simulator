@@ -112,6 +112,7 @@ from world.notices.exposure_candidates import (
     record_notice_exposure_candidates as _record_notice_exposure_candidates_impl,
 )
 from world.notices.distributions import (
+    pending_manager_notice_distribution_requests as _pending_notice_distribution_requests_impl,
     persist_manager_notice_distributions as _persist_manager_notice_distributions_impl,
 )
 from world.notices.generation import (
@@ -2979,66 +2980,15 @@ def resolve_decisions(run, domain_catalog=None, *, runtime_owner_id=None,
 
 
 def _pending_notice_distribution_requests(run):
-    pending = []
-    requests = DecisionRequest.objects.filter(
-        boundary__run=run, status=DecisionRequest.Status.APPLIED,
-    ).select_related("person", "boundary").order_by("boundary__sequence", "id")
-    for request in requests:
-        packet = DecisionPacket.model_validate(request.packet)
-        selected = next((option for option in packet.options
-                         if option.id == (request.answer or {}).get("option_id")), None)
-        if not isinstance(selected, NoticeDistributionOption):
-            continue
-        if selected.mode == NoticeDistributionMode.NONE:
-            continue
-        expected = {item.board_id.value: item for item in selected.board_assignments}
-        existing = list(NoticeBoardPost.objects.filter(
-            run=run, decision_request=request,
-        ).select_related("source_report_event", "posted_event").order_by("board_id"))
-        if existing:
-            if ({item.board_id for item in existing} != set(expected)
-                    or any(item.source_report_event.sequence != selected.source_report_event_sequence
-                           or item.mode != selected.mode.value
-                           or item.claim_bundle_id != expected[item.board_id].claim_bundle_id.value
-                           or item.claim_ids != [claim.value for claim in
-                                                 NOTICE_CLAIM_BUNDLES[expected[item.board_id].claim_bundle_id]]
-                           for item in existing)):
-                raise DecisionError("notice_post_conflict",
-                                    "A prior notice distribution is incomplete or conflicts with its frozen choice")
-            continue
-        applied_event = WorldEvent.objects.filter(
-            run=run, causal_decision=request, kind=DecisionEventName.APPLIED.value,
-        ).order_by("sequence").first()
-        saved = (applied_event.payload.get("notice_distribution") if applied_event else None)
-        expected_payload = {
-            "source_report_event_sequence": selected.source_report_event_sequence,
-            "mode": selected.mode.value,
-            "board_assignments": [
-                {"board_id": item.board_id.value,
-                 "claim_bundle_id": item.claim_bundle_id.value,
-                 "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]]}
-                for item in selected.board_assignments
-            ],
-        }
-        if (request.person.job_code != StaffJobName.HOTEL_MANAGER.value
-                or saved != expected_payload):
-            raise DecisionError("notice_distribution_conflict",
-                                "The applied manager distribution does not match its frozen option")
-        source = WorldEvent.objects.filter(
-            run=run, sequence=selected.source_report_event_sequence,
-            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-        ).first()
-        report_evidence = Evidence.objects.filter(
-            run=run, owner=request.person, event=source,
-            subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",
-            predicate="restaurant_meal_service_report",
-        ).first() if source else None
-        if (source is None or request.person.code not in source.actors or report_evidence is None
-                or report_evidence.value != source.payload.get("claims")):
-            raise DecisionError("notice_source_evidence_missing",
-                                "The accepted notice distribution lost its exact report source")
-        pending.append((request, selected, source))
-    return pending
+    return _pending_notice_distribution_requests_impl(
+        run, decision_packet_cls=DecisionPacket, decision_error_cls=DecisionError,
+        decision_request_model=DecisionRequest, notice_post_model=NoticeBoardPost,
+        world_event_model=WorldEvent, evidence_model=Evidence,
+        distribution_option_cls=NoticeDistributionOption,
+        distribution_mode_cls=NoticeDistributionMode, claim_bundles=NOTICE_CLAIM_BUNDLES,
+        staff_job_name=StaffJobName, decision_event_name=DecisionEventName,
+        scenario_event_name=ScenarioEventName, evidence_subject_kind=EvidenceSubjectKind,
+    )
 
 
 def _current_typed_notice_posts(run, watermark):
