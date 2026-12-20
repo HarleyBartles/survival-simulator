@@ -1,7 +1,7 @@
 # Notice distribution choice application JIT
 
-Status: exact-plan and exact-diff review PASS; implementation and owner validation complete.
-Exact integrated source base: `13e0596082a50ec6709bb4af745fd2d8575648d4` (manager-owned PR #362 head, based on main `55b8645a014811a9a1be46b76c33f938f7ee53e7`).
+Status: prior exact-plan and exact-diff review PASS at 13e; current-main refresh to 24f is implemented and revalidated, refreshed exact-plan and exact-diff review pending.
+Exact current main source base: `24f22bd1ce7190bb258e6068c2951d96e681beec` (PR #362 merge; the intervening `advance_run` runtime reconciliation and kitchen projection changes do not touch the selected notice-choice branch).
 
 ## Objective and boundary
 
@@ -26,7 +26,7 @@ Use the existing `world.notices.distributions` package; do not add a generic cho
 
 `world.test_notice_distribution.ManagerNoticeDistributionTests.test_manager_distribution_persists_exact_board_set_and_private_text` reaches the real `_apply_boundary` choice branch and then the existing `advance_run` publication path. The class also covers maximum packet configurations, partial-existing-post rejection, and publication when advance has no future work. Keep this behavior suite unchanged unless exact source review reveals a demonstrated gap; this extraction does not introduce a new assertion and requires no mutation proof.
 
-Run the relevant `ManagerNoticeDistributionTests` class, Django checks, migration drift, compileall and diff validation on this exact candidate. The slice makes no model, schema or migration change. Compare source callsites, patch targets, event ordering and transaction behavior before and after the move. Obtain fresh exact-plan review before source edits, then fresh exact-diff review after implementation.
+The original exact-plan PASS at 13e preceded source edits. After rebasing to current main 24f, source audit confirmed the merged runtime changes are disjoint from this branch and call path. The implementation was revalidated on 24f with the relevant `ManagerNoticeDistributionTests` class, Django checks, migration drift, compileall and diff validation. The slice makes no model, schema or migration change. Compare source callsites, patch targets, event ordering and transaction behavior before and after the move. Obtain fresh exact-plan and exact-diff review for this current-main candidate before handoff; the implementation already proceeded under the prior exact-plan PASS.
 
 ## Scope exclusions and handoff
 
