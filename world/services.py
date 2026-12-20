@@ -2598,7 +2598,7 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                               "prior_intention": previous_intention,
                               "decision_phase": (packet.decision_envelope.phase.value
                                                  if packet.decision_envelope else "joint")}
-            pending_coallocation_approval = None
+            coallocation_choice_result = None
             time_share_choice_result = None
             if not isinstance(selected, MealSeatWaitOption):
                 option_payload["reason"] = selected.reason
@@ -2756,73 +2756,15 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                        "staff_room_action": selected.action.value,
                                        "outcome": outcome})
             elif isinstance(selected, StaffRoomCoallocationOption):
-                recipient = StaffRoomCoallocationRecipient.objects.select_for_update().select_related(
-                    "request__requester", "request__room", "holder",
-                ).filter(run=run, request__code=selected.request_id, holder=person).first()
-                if (recipient is None
-                        or recipient.status != StaffRoomCoallocationRecipient.Status.DELIVERED
-                        or recipient.request.status != StaffRoomCoallocationRequest.Status.PENDING
-                        or recipient.delivered_at is None
-                        or recipient.response_deadline_at is None
-                        or recipient.response_deadline_at <= run.simulation_time):
-                    raise DecisionError("stale_staff_room_coallocation_response",
-                                        "This private room proposal is no longer awaiting your response")
-                proposal = StaffRoomCoallocationRequest.objects.select_for_update().select_related(
-                    "requester", "room",
-                ).get(pk=recipient.request_id)
-                # Keep the standard applied-decision event for causality, but do not write
-                # the private response, request ID, or selected action into its payload.
-                option_payload = {
-                    "option_id": "private-staff-room-response",
-                    "label": "Private accommodation response",
-                    "reason": "Your response was recorded privately.",
-                }
-                if not _coallocation_holders_match(proposal):
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.CANCELLED,
-                        run.simulation_time, stale=True,
-                    )
-                elif not _coallocation_requester_is_eligible(proposal):
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
-                        run.simulation_time,
-                    )
-                elif selected.action == "decline":
-                    recipient.status = StaffRoomCoallocationRecipient.Status.DECLINED
-                    recipient.responded_at = run.simulation_time
-                    recipient.save(update_fields=["status", "responded_at"])
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.NOT_APPROVED,
-                        run.simulation_time,
-                    )
-                else:
-                    recipient.status = StaffRoomCoallocationRecipient.Status.ACCEPTED
-                    recipient.responded_at = run.simulation_time
-                    recipient.save(update_fields=["status", "responded_at"])
-                    all_recipients = list(proposal.recipients.select_for_update().order_by("id"))
-                    if all(item.status == StaffRoomCoallocationRecipient.Status.ACCEPTED
-                           for item in all_recipients):
-                        requester_eligible = _coallocation_requester_is_eligible(proposal)
-                        room = Location.objects.select_for_update().filter(
-                            pk=proposal.room_id, run=run, designated_staff_bedroom=True,
-                            sleeping_capacity__gte=1,
-                        ).first()
-                        active_grants = (StaffRoomAllocation.objects.select_for_update().filter(
-                            run=run, room=proposal.room,
-                        ).count() if room is not None else 0)
-                        room_limit = min(2, room.sleeping_capacity) if room is not None else 0
-                        if not requester_eligible or room is None or active_grants >= room_limit:
-                            _finish_staff_room_coallocation(
-                                proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
-                                run.simulation_time,
-                            )
-                        elif not _coallocation_holders_match(proposal):
-                            _finish_staff_room_coallocation(
-                                proposal, StaffRoomCoallocationRequest.Status.CANCELLED,
-                                run.simulation_time, stale=True,
-                            )
-                        else:
-                            pending_coallocation_approval = (proposal, room)
+                from world.reception.coallocation_choices import apply_staff_room_coallocation_choice
+
+                coallocation_choice_result = apply_staff_room_coallocation_choice(
+                    run=run, person=person, selected=selected,
+                    finish_staff_room_coallocation=_finish_staff_room_coallocation,
+                    coallocation_holders_match=_coallocation_holders_match,
+                    coallocation_requester_is_eligible=_coallocation_requester_is_eligible,
+                )
+                option_payload = coallocation_choice_result.option_payload
             elif isinstance(selected, StaffRoomTimeSharingOption):
                 from world.reception.time_sharing_choices import apply_staff_room_time_sharing_choice
 
@@ -3185,16 +3127,15 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     causal_decision=request, payload=option_payload,
                 )
                 next_event_sequence += 1
-                if pending_coallocation_approval is not None:
-                    proposal, room = pending_coallocation_approval
-                    StaffRoomAllocation.objects.create(
-                        run=run, person=proposal.requester, room=room,
-                        allocated_at=run.simulation_time, causal_event=applied_event,
-                        sleeping_place=_assign_staff_room_sleeping_place(run, room),
+                if coallocation_choice_result is not None:
+                    from world.reception.coallocation_choices import (
+                        finalize_staff_room_coallocation_choice,
                     )
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.APPROVED,
-                        run.simulation_time, room=room,
+
+                    finalize_staff_room_coallocation_choice(
+                        run=run, result=coallocation_choice_result, applied_event=applied_event,
+                        finish_staff_room_coallocation=_finish_staff_room_coallocation,
+                        assign_staff_room_sleeping_place=_assign_staff_room_sleeping_place,
                     )
                 if time_share_choice_result is not None:
                     from world.reception.time_sharing_choices import finalize_staff_room_time_sharing_choice
