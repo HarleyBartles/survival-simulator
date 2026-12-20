@@ -61,9 +61,9 @@ Plentiful tap water is a brief, local action, not a trip or staffed service queu
 
 ## Reaching ordinary water
 
-The user-directed candidate is to offer travel to a reachable, known water source when thirst makes it relevant, while retaining `drink_water` as a brief local action at the source. Declare sources as scenario offerings and expose only sources the person knows, can access and can reach. Do not make the drink action itself remote. The Stage1 bounded check found all seven thirsty lobby guests selected room-local bedroom water after resting; it established the local action chain, not a preference or routing policy for the lobby.
+The implemented flow offers travel to a reachable, personally known water source when thirst makes it relevant, while retaining `drink_water` as a brief local action at the source. Scenario offerings and owner-linked completed-drink evidence establish which sources a person knows; access and route feasibility are checked separately. Travel itself does not reduce thirst. Arrival opens a fresh local action choice, and only a completed local drink applies the existing effect. This is implemented by the typed intention/action flow in PR #249 and the registered local drink provider in PR #265 under [ADR-0049](../decisions/0049-composable-intention-and-action-decisions.md).
 
-A fresh Stage5 JIT must decide whether action and destination are one joint option or a typed travel-to-source goal followed by a local drink decision, how arrival is validated, and what happens if access or source availability changes en route. Preserve typed causes, person-specific knowledge, replay and the current threshold semantics. No implementation or water-supply scarcity behavior is approved by this design note.
+The Stage 1 bounded check found seven thirsty lobby guests choosing room-local bedroom water after resting. It established that local action chain only; it is not evidence of preference for travel, general demand, or calibrated routing. Do not make the drink action itself remote. Water-supply scarcity, outages, service queues and inventory remain separate unimplemented mechanics.
 
 ## Failure, interruption, restart and replay
 
