@@ -5,7 +5,8 @@ from django.urls import reverse
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
                          DecisionPhaseName, IntentionName,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         RoomVisitEventName, StaffWorkEventName, StaffWorkName,
+                         RoomVisitEventName, StaffWorkEventName, StaffWorkName, TraitName,
+                         meal_seat_wait_seconds,
                          StaffWorkOfferStatusName)
 from world.models import (Activity, DecisionRequest, Evidence, MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
@@ -315,7 +316,7 @@ class HotelRunApiTests(TestCase):
         restaurant = run.locations.get(code="restaurant")
         person.location = restaurant
         person.save(update_fields=["location"])
-        requested_at = run.simulation_time - 100
+        requested_at = run.simulation_time - 5_000
         activity = Activity.objects.create(
             run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
             activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
@@ -341,6 +342,14 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(owner_detail["meal_seat_wait"]["activity_id"], str(activity.pk))
         self.assertEqual(owner_detail["meal_seat_wait"]["people_ahead"], 2)
         self.assertEqual(owner_detail["meal_seat_wait"]["requested_at"], requested_at)
+        expected_deadline = requested_at + meal_seat_wait_seconds(
+            person.traits[TraitName.PATIENCE.value]
+        )
+        self.assertEqual(owner_detail["meal_seat_wait"]["deadline_at"], expected_deadline)
+        self.assertEqual(
+            owner_detail["meal_seat_wait"]["remaining_seconds"],
+            max(0, expected_deadline - run.simulation_time),
+        )
         self.assertEqual(owner_detail["meal_seat_wait"]["source_event_sequence"], event.sequence)
         self.assertIsNone(other_detail["meal_seat_wait"])
         public_event = next(item for item in run_detail["events"] if item["sequence"] == event.sequence)
