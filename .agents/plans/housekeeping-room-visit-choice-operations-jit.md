@@ -1,6 +1,6 @@
 # Housekeeping room-visit choice operations JIT
 
-Status: Draft for fresh exact-plan review; no source edits for this slice have begun.
+Status: fresh exact-plan review PASS at base `4b8a78f4e632c24d98079b0bc12aeb7de7b054dd` / plan candidate `8e41b6fe`. Owner implementation and validation pass: room-visit lifecycle suite 14/14, Django check, migration drift, Ruff, compileall and diff-check. Fresh exact-diff review is pending.
 Exact integration base: `4b8a78f4e632c24d98079b0bc12aeb7de7b054dd` (manager-owned PR #363 candidate).
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
