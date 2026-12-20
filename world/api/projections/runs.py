@@ -2,9 +2,7 @@
 
 from collections import Counter
 
-from django.db.models import Count, F, Prefetch, Window
-from django.db.models.functions import RowNumber
-from django.utils import timezone
+from django.db.models import Count, Prefetch
 
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
@@ -20,14 +18,16 @@ from world.codex import (
     StaffWorkOfferStatusName,
 )
 from world.connection_projections import _connection_state_snapshot
-from world.decision_claims import _decision_claim_state
-from world.decision_packet_fingerprint import _decision_packet_fingerprint
+from world.api.projections.pending_decisions import (
+    _decision_input_signals as _decision_input_signals,
+    _latest_applied_decisions as _latest_applied_decisions,
+    _pending_decisions_projection,
+)
 from world.location_projections import _location_state
 from world.map_layout import marker_grid_for
 from world.models import (
     Activity,
     Boundary,
-    DecisionRequest,
     Person,
     ReceptionServiceRequest,
     RoomVisitRequest,
@@ -111,69 +111,6 @@ def _run_event_history_page(*, run_id, limit, before_sequence):
     }
 
 
-def _latest_applied_decisions(latest_boundary, person_ids):
-    if not person_ids:
-        return []
-    return list(
-        DecisionRequest.objects.filter(
-            person_id__in=person_ids,
-            boundary__run_id=latest_boundary.run_id,
-            boundary__simulation_time=latest_boundary.simulation_time,
-            boundary__sequence__lt=latest_boundary.sequence,
-            status=DecisionRequest.Status.APPLIED,
-        )
-        .annotate(
-            _prior_rank=Window(
-                expression=RowNumber(),
-                partition_by=[F("person_id")],
-                order_by=[F("boundary__sequence").desc(), F("pk").desc()],
-            ),
-        )
-        .filter(
-            _prior_rank=1,
-        )
-        .select_related("person", "boundary")
-        .order_by("person_id")
-    )
-
-
-def _decision_input_signals(latest_boundary, current_decisions):
-    """Return fixed, read-only signals for exact repeated input after an applied choice."""
-    current = [
-        decision
-        for decision in current_decisions
-        if decision.status != DecisionRequest.Status.APPLIED
-    ]
-    if not current:
-        return []
-
-    prior_decisions = _latest_applied_decisions(
-        latest_boundary,
-        [decision.person_id for decision in current],
-    )
-    prior_by_person = {decision.person_id: decision for decision in prior_decisions}
-
-    signals = []
-    for decision in current:
-        previous = prior_by_person.get(decision.person_id)
-        if previous is None or _decision_packet_fingerprint(
-            previous.packet
-        ) != _decision_packet_fingerprint(decision.packet):
-            continue
-        signals.append(
-            {
-                "signal_code": "repeated_input_after_applied_choice",
-                "simulation_time": latest_boundary.simulation_time,
-                "boundary_sequence": latest_boundary.sequence,
-                "owner_code": decision.person.code,
-                "owner_name": decision.person.name,
-                "current_decision_id": decision.pk,
-                "previous_applied_decision_id": previous.pk,
-            }
-        )
-    return signals
-
-
 def serialize_run(run):
     run_schedule = run_schedule_for(run)
     people = list(
@@ -254,32 +191,7 @@ def serialize_run(run):
     pending = []
     decision_input_signals = []
     if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
-        now = timezone.now()
-        latest_decisions = list(
-            latest_boundary.decisions.select_related("person").order_by("id")
-        )
-        decision_input_signals = _decision_input_signals(
-            latest_boundary, latest_decisions
-        )
-        for item in latest_decisions:
-            claim_age_seconds, claim_is_stale = _decision_claim_state(item, now)
-            pending.append(
-                {
-                    "id": item.id,
-                    "person_id": item.person.code,
-                    "person_name": item.person.name,
-                    "status": item.status,
-                    "reasons": item.reasons,
-                    "packet": item.packet,
-                    "attempt_count": item.attempt_count,
-                    "error_code": item.error_code,
-                    "claimed_at": item.claimed_at.isoformat()
-                    if item.claimed_at
-                    else None,
-                    "claim_age_seconds": claim_age_seconds,
-                    "claim_is_stale": claim_is_stale,
-                }
-            )
+        pending, decision_input_signals = _pending_decisions_projection(latest_boundary)
     events = [
         _event_payload(event)
         for event in run.events.select_related("location").order_by("-sequence")[:150]
