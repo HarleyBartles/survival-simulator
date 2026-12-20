@@ -96,6 +96,11 @@ describe('frontend dependency install integrity', () => {
         expect(options.cwd).toBe(state.root)
         mkdirSync(path.join(state.root, state.packagePath), { recursive: true })
         state.installedLock.packages[state.packagePath] = state.packageEntry
+        const linuxX64PackagePath = 'node_modules/@esbuild/linux-x64'
+        if (process.platform === 'linux' && process.arch === 'x64') {
+          mkdirSync(path.join(state.root, linuxX64PackagePath), { recursive: true })
+          state.installedLock.packages[linuxX64PackagePath] = state.lock.packages[linuxX64PackagePath]
+        }
         writeState(state.root, state.manifest, state.lock, state.installedLock)
         return { status: 0 }
       },
