@@ -10,28 +10,17 @@ from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
                          StaffWorkOfferStatusName)
 from world.models import (Activity, DecisionRequest, Evidence, MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
-                          RoomVisitRequest, RoomVisitResponse, Run, StaffTask, StaffWorkOffer, WorldEvent)
+                          RoomVisitRequest, RoomVisitResponse, StaffTask, StaffWorkOffer, WorldEvent)
 from world.knowledge import EvidencePredicate
-from world.services import (_apply_boundary, create_room_visit_request, create_run as _create_run,
-                            freeze_decisions,
+from world.services import (_apply_boundary, create_room_visit_request, freeze_decisions,
                             resolve_decisions)
 from world.scenario import (create_storm_hotel_run)
 from world.test_staff_fixtures import add_kitchen_work_fixture
 from world.scenario_contract import (ROOM_VISIT_RESPONSE_WINDOW_SECONDS)
 
 
-def create_run(*args, **kwargs):
-    """Use legacy Runs for direct-service fixtures in this API test module.
 
-    HTTP-created Runs and provider-attempt tests cover the version-1 contract.
-    These fixtures predate runtime ownership and exercise unrelated API/service
-    behavior through direct calls.
-    """
-    run = _create_run(*args, **kwargs)
-    Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
-    run.provider_attempt_contract_version = None
-    return run
-
+from .support import create_run
 
 class HotelRunApiTests(TestCase):
 
