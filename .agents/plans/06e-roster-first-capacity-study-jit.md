@@ -2,7 +2,7 @@
 
 Status: study design, planning only; no arm or Run is authorized. The last interface audit was `main@c415d90ff4b82966b23c4aad3a9808089649f01b`; merged main `5b5073f0bb10468a47caaa887c6f0dc1d7960b09` adds the ADR-0055 matched guest/staff bootstrap implementation and additional domain-package organization. Refresh all exact source, ADR, invariant, roadmap, profiler and aggregate contracts before any implementation or study execution. This plan does not authorize implementation or simulation execution. Execution requires a separately assigned and reviewed goal, current-main refresh, all applicable study gates, and an exact bounded resource plan. Routine owner-isolated resources within that goal follow the canonical BAU policy; escalate unusual shared-resource pressure or cross-session impact.
 
-An earlier fixed-ratio proposal is superseded. Staff-derived guest ratios and 80/20 assumptions are not current policy. The completed profiler-selection artifact `.agents/plans/06e1-profiler-scenario-selection.md` is retired in this successor slice: PR #195's implementation and boundary tests are present in this base, and this plan promotes the relevant current profiler contract and its remaining limits below.
+An earlier fixed-ratio proposal is superseded. Staff-derived guest ratios and 80/20 assumptions are not current policy. The profiler-selection artifact `.agents/plans/06e1-profiler-scenario-selection.md` was retired in PR #299 and remains historical Git provenance, not a live plan. PR #195's implementation and boundary tests are present in this base; this plan records the relevant current profiler contract and its remaining limits below.
 
 ## Decision and study question
 
