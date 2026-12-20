@@ -1,80 +1,30 @@
 """Seeded, no-Jev hotel prehistory simulation ending at 18:00 on day one."""
 
-from copy import deepcopy
-from enum import StrEnum
-from hashlib import sha256
-import random
-
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityName,
                          SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         MealServiceEventName, StaffJobName, StaffProfile, StaffScheduleEventName, StaffScheduleName, StaffSupervisor,
+                         MealServiceEventName, StaffJobName, StaffProfile, StaffScheduleName, StaffSupervisor,
                          STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          staff_duty_context)
 from world.meal_capacity import normalize_meal_preparation_seconds, normalize_meal_slot_capacity
 from world.movement import route_between as _route
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.rules import build_options
-from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START, SECONDS_PER_DAY,
+from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START,
+                                    SECONDS_PER_DAY,
                                     STORM_START, STORM_START_EVENT_KEY)
+from world.scenarios.bootstrap_contract import (EVENT, BootstrapChoiceBasisName,
+                                                BootstrapMealEventName as BootstrapMealEventName,
+                                                BootstrapMealWindowName,
+                                                BootstrapOpportunityName)
+from world.scenarios.bootstrap_initial_state import (DAY_SECONDS as DAY_SECONDS, OUTSIDE,
+                                                     SLEEP_FATIGUE_EFFECT_PER_HOUR,
+                                                     _initial_history, _person_rng as _person_rng,
+                                                     initialize_bootstrap_state)
 
-
-DAY_SECONDS = SECONDS_PER_DAY
-OUTSIDE = "offsite"
-SLEEP_FATIGUE_EFFECT_PER_HOUR = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].ongoing_effects_per_hour[
-    PressureName.FATIGUE]
-
-
-class BootstrapOpportunityName(StrEnum):
-    DAY_OUTING = "day_outing"
-    PRE_SHIFT_MEAL = "pre_shift_meal"
-    OFFSITE_MEAL = "offsite_meal"
-    SKIP_OFFSITE_MEAL = "skip_offsite_meal"
-
-
-class BootstrapMealWindowName(StrEnum):
-    PRE_SHIFT = "pre_shift"
-
-
-class BootstrapMealEventName(StrEnum):
-    REQUESTED = "bootstrap_meal_requested"
-
-
-class BootstrapChoiceBasisName(StrEnum):
-    PRE_SHIFT_HUNGER = "seeded_pre_shift_hunger_choice"
-
-EVENT = {
-    "STAY_STARTED": "guest_stay_started",
-    "PRIOR_ROUTINE": "prior_day_activity_recorded",
-    "CHOICE": "bootstrap_choice_made",
-    "ACTIVITY_STARTED": "bootstrap_activity_started",
-    "ACTIVITY_COMPLETED": "bootstrap_activity_completed",
-    "ACTIVITY_SKIPPED": "bootstrap_activity_skipped",
-    "INTENTION_COMPLETED": "bootstrap_intention_completed",
-    "INTENTION_UNSUPPORTED": "bootstrap_intention_no_longer_supported",
-    "OUTING_STARTED": "guest_day_outing_started",
-    "OUTING_RETURNED": "guest_day_outing_returned",
-    "CHECKIN_STARTED": "guest_travel_to_hotel_started",
-    "CHECKIN_SCHEDULED": "guest_checkin_scheduled",
-    "HOTEL_ARRIVAL": "guest_arrived_at_hotel",
-    "CHECKIN_COMPLETED": "guest_checkin_completed",
-    "STAFF_COMMUTE_STARTED": "staff_commute_started",
-    "STAFF_SHIFT_SCHEDULED": "staff_shift_scheduled",
-    "STAFF_SHIFT_IN_PROGRESS": "staff_shift_in_progress_at_bootstrap_start",
-    "STAFF_HOTEL_ARRIVAL": "staff_arrived_at_hotel",
-    "STAFF_OFFSITE_ARRIVAL": "staff_arrived_offsite_after_shift",
-    "WEATHER_EXPOSURE": "person_exposed_to_storm_rain",
-    "STORM_STARTED": "storm_shelter_started",
-    "STAFF_ARRIVED": "staff_arrived_for_shift",
-    "STAFF_SHIFT_STARTED": StaffScheduleEventName.SHIFT_STARTED.value,
-    "STAFF_SHIFT_ENDED": StaffScheduleEventName.SHIFT_ENDED.value,
-    "MEAL_REQUESTED": BootstrapMealEventName.REQUESTED.value,
-    "WOKE": "person_woke_for_day",
-    "MOVED": "person_moved_during_bootstrap",
-}
 
 _RATES_PER_HOUR = {name.value: definition.growth_per_hour
           for name, definition in PRESSURE_DEFINITIONS.items()}
@@ -86,90 +36,6 @@ _ONGOING_EFFECTS_PER_HOUR = {
 }
 _THRESHOLDS = {name.value: definition.offers_at for name, definition in PRESSURE_DEFINITIONS.items()
                if name != PressureName.DANGER}
-
-
-def _person_rng(seed, code):
-    digest = sha256(f"{seed}:hotel-bootstrap:{code}".encode("utf-8")).digest()
-    return random.Random(int.from_bytes(digest[:8], "big"))
-
-
-def _initial_history(profile, rng, stay_days, events):
-    """Create compact prior-day events; needs below are derived from their times."""
-    code = profile["code"]
-    room = profile.get("room_code", profile.get("post_code", "offsite"))
-    public_locations = profile["bootstrap_public_locations"]
-    last_at = {}
-    last_reference = {}
-    stay_started_at = None
-    if stay_days:
-        stay_started_at = -stay_days * DAY_SECONDS + rng.randint(8 * 3_600, 16 * 3_600)
-        stay_key = f"stay:{code}"
-        events.append({"key": stay_key, "time": stay_started_at, "kind": EVENT["STAY_STARTED"],
-                       "actors": [code], "location": room,
-                       "payload": {"nights_before_day_one": stay_days}})
-    for day in range(-max(stay_days, 1), 0):
-        if stay_days and day < -stay_days:
-            continue
-        # A compact daily routine records only state-relevant completed activities.
-        overnight_staff = False
-        if profile["role"] == "staff":
-            shift = STAFF_SHIFT_DEFINITIONS[STAFF_SCHEDULE_DEFINITIONS[
-                StaffScheduleName(profile["schedule_code"])].shift]
-            overnight_staff = shift.start_seconds > shift.end_seconds
-        if overnight_staff:
-            meal_time = day * DAY_SECONDS + rng.randint(16 * 3_600, 17 * 3_600)
-            water_time = day * DAY_SECONDS + rng.randint(22 * 3_600, 23 * 3_600)
-            wake_time = day * DAY_SECONDS + rng.randint(11 * 3_600, 14 * 3_600)
-            leisure_time = day * DAY_SECONDS + rng.randint(14 * 3_600, 16 * 3_600)
-        else:
-            meal_time = day * DAY_SECONDS + rng.randint(17 * 3_600, 20 * 3_600)
-            water_time = day * DAY_SECONDS + rng.randint(19 * 3_600, 22 * 3_600)
-            wake_time = day * DAY_SECONDS + rng.randint(6 * 3_600, 9 * 3_600)
-            leisure_time = day * DAY_SECONDS + rng.randint(18 * 3_600, 22 * 3_600)
-        if overnight_staff:
-            routine_locations = {"food": ["staff-room"], "recreation": [OUTSIDE]}
-            water_location = profile["post_code"]
-        else:
-            routine_locations = (public_locations if stay_days else
-                                 {name: [OUTSIDE] for name in ("food", "recreation")})
-            water_location = room if stay_days else OUTSIDE
-        routine = [
-            (meal_time, "meal", rng.choice(routine_locations["food"])),
-            (water_time, "water", water_location),
-            (wake_time, "wake", room if stay_days else OUTSIDE),
-            (leisure_time, "leisure", rng.choice(routine_locations["recreation"])),
-        ]
-        for at, action, location in sorted(routine):
-            if stay_started_at is not None and at < stay_started_at:
-                location = OUTSIDE
-            key = f"prior:{code}:{day}:{action}"
-            events.append({"key": key, "time": at, "kind": EVENT["PRIOR_ROUTINE"],
-                           "actors": [code], "location": location,
-                           "payload": {"activity": action, "day_offset": day,
-                                       "source": "compressed_seeded_daily_routine"}})
-            if action in ("meal", "water", "wake", "leisure"):
-                last_at[action] = at
-                last_reference[action] = key
-    if not last_at:
-        raise ValueError("bootstrap must generate at least one prior routine day")
-    needs = {
-        "hunger": integrate_pressure(0, _RATES_PER_HOUR["hunger"],
-                                      max(0, BOOTSTRAP_START - last_at["meal"])),
-        "thirst": integrate_pressure(0, _RATES_PER_HOUR["thirst"],
-                                     max(0, BOOTSTRAP_START - last_at["water"])),
-        "fatigue": integrate_pressure(0, _RATES_PER_HOUR["fatigue"],
-                                      max(0, BOOTSTRAP_START - last_at["wake"])),
-        "recreation": integrate_pressure(0, _RATES_PER_HOUR["recreation"],
-                                         max(0, BOOTSTRAP_START - last_at["leisure"])),
-        "danger": 0,
-    }
-    if profile["role"] != "staff" or not overnight_staff:
-        # Guests and day staff are asleep at the midnight bootstrap boundary.
-        # Overnight staff are already on duty, so their fatigue does not recover.
-        needs["fatigue"] = integrate_pressure(needs["fatigue"], SLEEP_FATIGUE_EFFECT_PER_HOUR, 2 * 3_600)
-    profile["_last_meal_reference"] = last_reference.get("meal")
-    profile["_last_water_reference"] = last_reference.get("water")
-    return needs
 
 
 def simulate_bootstrap_day(profiles, locations, connections, seed,
@@ -187,42 +53,21 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
     bootstrap_meal_windows = (BOOTSTRAP_MEAL_WINDOWS if meal_windows is None else tuple(
         (name, window) for name, window in meal_windows if window[1] < LIVE_START
     ))
-    people = {profile["code"]: deepcopy(profile) for profile in profiles}
     location_by_code = {item["code"]: item for item in locations}
     graph = {}
     for edge in connections:
         graph.setdefault(edge["origin"], []).append((edge["destination"], edge["travel_seconds"]))
-    events = []
-    rngs = {code: _person_rng(seed, code) for code in people}
-    last_updated = {code: BOOTSTRAP_START for code in people}
-    outside_cause = {}
+    initial_state = initialize_bootstrap_state(
+        profiles, seed, initial_history_builder=_initial_history)
+    people = initial_state.people
+    events = initial_state.events
+    rngs = initial_state.rngs
+    last_updated = initial_state.last_updated
+    outside_cause = initial_state.outside_cause
     storm_event = None
     storm_start_key = None
     resources = {}
     meal_orders = None
-
-    for profile in people.values():
-        rng = rngs[profile["code"]]
-        if profile["role"] == "guest":
-            stay_days = rng.choices([0, 1, 2, 3], weights=[28, 34, 25, 13], k=1)[0]
-            profile["stay_days"] = stay_days
-            profile["bootstrap_mode"] = "resident" if stay_days else "same_day_checkin"
-            profile["location_code"] = profile["room_code"] if stay_days else OUTSIDE
-            profile["day_outing_available"] = bool(stay_days and rng.random() < 0.48)
-        else:
-            profile["stay_days"] = 0
-            profile["bootstrap_mode"] = "staff_shift"
-            profile["day_outing_available"] = False
-            shift = STAFF_SHIFT_DEFINITIONS[STAFF_SCHEDULE_DEFINITIONS[
-                StaffScheduleName(profile["schedule_code"])].shift]
-            profile["location_code"] = (profile["post_code"] if shift.start_seconds > shift.end_seconds
-                                         else OUTSIDE)
-        profile["conditions"] = {"wet": False}
-        profile["intention"] = None
-        profile["intention_cause_key"] = None
-        profile["needs"] = _initial_history(profile, rng, profile["stay_days"], events)
-        profile["_traits"] = profile.get("traits", {})
-        profile["_returning"] = False
 
     def emit(time_at, kind, actors, location_code=None, *, key=None, causal_key=None, payload=None):
         event_key = key or f"bootstrap:{len(events) + 1:08}"
@@ -231,18 +76,6 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                        "causal_key": causal_key,
                        "payload": payload or {"location_code": location_code}})
         return event_key
-
-    for profile in people.values():
-        if profile["bootstrap_mode"] == "same_day_checkin":
-            outside_cause[profile["code"]] = emit(
-                BOOTSTRAP_START, EVENT["CHECKIN_SCHEDULED"], [profile["code"]], None,
-                payload={"reason": "booked_to_arrive_on_day_one"})
-        elif profile["role"] == "staff":
-            outside_cause[profile["code"]] = emit(
-                BOOTSTRAP_START, EVENT["STAFF_SHIFT_SCHEDULED"], [profile["code"]], None,
-                payload={"schedule_code": profile["schedule_code"],
-                         "shift_code": STAFF_SCHEDULE_DEFINITIONS[
-                             StaffScheduleName(profile["schedule_code"])].shift.value})
 
     def accrue(code, at, ongoing_effects_per_hour=None):
         profile = people[code]

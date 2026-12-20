@@ -2,7 +2,7 @@
 
 ## Status and authority
 
-This is a behavior-preserving structural slice of the setup bootstrap. It is based on exact shared integration head `1bc49ce7b8e0eb92d427316be7e9596b1cdb5f04`. It follows the completed hotel-layout and initial-world-facts slices in the same owner workstream. The [repository decomposition plan](repository-source-decomposition-plan.md) routes this as a named pre-SimPy phase, not as a move of the SimPy process graph.
+This is a behavior-preserving structural slice of the setup bootstrap. It is based on exact shared integration head `6e09ec4dee51e38591afb8b26733b178cddff4c9`. It follows the completed hotel-layout and initial-world-facts slices in the same owner workstream. The [repository decomposition plan](repository-source-decomposition-plan.md) routes this as a named pre-SimPy phase, not as a move of the SimPy process graph.
 
 This JIT authorizes only the pure initial-state materialization described below. It does not authorize scenario-selection or population-policy changes, bootstrap behavior changes, a new Run, provider/model work, schema/API changes, or changes to engine/runtime ownership. Keep the parent decomposition plan and existing scenario child plans under [Completed Artifact Custody](../contracts/standards-certification.md#completed-artifact-custody); they remain mixed-scope or in flight through PR #356.
 
