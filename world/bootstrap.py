@@ -3,16 +3,20 @@
 import simpy
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
-                         ActivityName,
-                         SETTING_DEFINITIONS, IntentionName, PersonState, PressureName, SettingName,
+                         ActivityName, IntentionName, PressureName,
                          DEFAULT_MEAL_PREPARATION_SECONDS, DEFAULT_MEAL_SLOT_CAPACITY,
-                         MealServiceEventName, StaffJobName, StaffProfile, StaffScheduleName, StaffSupervisor,
-                         STAFF_JOB_DEFINITIONS, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
-                         staff_duty_context)
+                         MealServiceEventName, StaffScheduleName,
+                         STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         PersonState as PersonState, SettingName as SettingName,
+                         StaffJobName as StaffJobName, StaffProfile as StaffProfile,
+                         StaffSupervisor as StaffSupervisor,
+                         STAFF_JOB_DEFINITIONS as STAFF_JOB_DEFINITIONS,
+                         SETTING_DEFINITIONS as SETTING_DEFINITIONS,
+                         staff_duty_context as staff_duty_context)
 from world.meal_capacity import normalize_meal_preparation_seconds, normalize_meal_slot_capacity
 from world.movement import route_between as _route
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
-from world.rules import build_options
+from world.rules import build_options as build_options
 from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_START, LIVE_START,
                                     SECONDS_PER_DAY,
                                     STORM_START, STORM_START_EVENT_KEY)
@@ -20,6 +24,9 @@ from world.scenarios.bootstrap_contract import (EVENT, BootstrapChoiceBasisName,
                                                 BootstrapMealEventName as BootstrapMealEventName,
                                                 BootstrapMealWindowName,
                                                 BootstrapOpportunityName)
+from world.scenarios.bootstrap_choices import (bootstrap_pair_evidence,
+                                               build_bootstrap_activity_options,
+                                               choose_bootstrap_option)
 from world.scenarios.bootstrap_initial_state import (DAY_SECONDS as DAY_SECONDS, OUTSIDE,
                                                      SLEEP_FATIGUE_EFFECT_PER_HOUR,
                                                      _initial_history, _person_rng as _person_rng,
@@ -124,68 +131,13 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                                   "known_to_roles": item.get("known_to_roles", []),
                                   "party_code": item.get("party_code"), "setting": item.get("setting"),
                                   "sleeping_capacity": item.get("sleeping_capacity")})
-        staff_profile = None
-        if profile["role"] == "staff":
-            job_code = StaffJobName(profile["job_code"])
-            job = STAFF_JOB_DEFINITIONS[job_code]
-            supervisor_profile = people.get(profile.get("supervisor_code"))
-            supervisor = None
-            if supervisor_profile:
-                supervisor_job_code = StaffJobName(supervisor_profile["job_code"])
-                supervisor = StaffSupervisor(id=supervisor_profile["code"],
-                                             name=supervisor_profile["name"],
-                                             job_code=supervisor_job_code)
-            schedule_code = StaffScheduleName(profile["schedule_code"])
-            schedule, duty_state, remaining_shift_seconds = staff_duty_context(schedule_code, int(env.now))
-            staff_profile = StaffProfile(job_code=job_code, title=job.title,
-                                         department=job.department, reports_to=supervisor,
-                                         schedule_code=schedule_code, shift_code=schedule.shift,
-                                         duty_state=duty_state,
-                                         remaining_shift_seconds=remaining_shift_seconds)
-        state = PersonState(
-            id=profile["code"], name=profile["name"], role=profile["role"],
-            staff_profile=staff_profile, party_code=profile.get("party_code") or None,
-            age=profile["age"], gender=profile["gender"],
-            conditions=profile["conditions"], location_id=profile["location_code"],
-            known_location_codes=profile.get("known_location_codes", []),
-            needs=profile["needs"], traits=profile["traits"],
-        )
-        return build_options(state, reachable, simulation_time=int(env.now),
-                             reachable_location_codes={item["id"] for item in reachable},
-                             include_pressure_deferral=False)
+        return build_bootstrap_activity_options(profile, reachable, people, int(env.now))
 
     def choose_option(profile, options, *, extra=None):
-        rng = rngs[profile["code"]]
-        weighted = []
-        for option in options:
-            pressure_name = INTENTION_DEFINITIONS[option.intention_code].pressure.value
-            pressure = profile["needs"].get(pressure_name, 0)
-            weight = max(0.02, pressure)
-            social_opportunity = SETTING_DEFINITIONS[SettingName(option.setting)].social_opportunity
-            social_preference = float(profile["traits"].get("social_preference", 0.5))
-            weight *= 1 + (social_preference - 0.5) * 2 * social_opportunity
-            weight *= rng.uniform(0.8, 1.2)
-            weighted.append((option.id, weight, option))
-        if extra:
-            weighted.extend(extra)
-        if not weighted:
-            return None, []
-        total = sum(weight for _, weight, _ in weighted)
-        pick = rng.random() * total
-        selected = weighted[-1]
-        for candidate in weighted:
-            pick -= candidate[1]
-            if pick <= 0:
-                selected = candidate
-                break
-        return selected, [{"id": item[0], "weight": round(item[1], 4)} for item in weighted]
+        return choose_bootstrap_option(profile, options, rngs[profile["code"]], extra=extra)
 
     def pair_evidence(options):
-        return [{"id": option.id, "intention_code": option.intention_code.value,
-                 "activity_code": option.activity_code,
-                 "target_location_id": option.target_location_id,
-                 "reason": option.reason}
-                for option in options]
+        return bootstrap_pair_evidence(options)
 
     def local_hydration(profile, decision_parent, basis, *, finish_before=None):
         """Complete one due local-water choice using the shared activity catalog."""
