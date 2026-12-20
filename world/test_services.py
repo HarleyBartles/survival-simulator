@@ -3970,7 +3970,8 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(run.events.filter(kind=StaffWorkEventName.ACCEPTED.value).count(),
                          accepted_event_count)
 
-    def _expired_room_visit(self, *, guest_remains_in_room, partial_response=False):
+    def _expired_room_visit(self, *, guest_remains_in_room, partial_response=False,
+                            reconstruct_runtime=False):
         run = create_storm_hotel_run(person_count=20, seed=20261239, provider="scripted")
         housekeeper = run.people.get(job_code="housekeeper")
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2 if partial_response else 1])
@@ -4020,15 +4021,62 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
             guest.location = other_room
             guest.save(update_fields=["location"])
         run.refresh_from_db()
-        advance_run(run)
+        runtime = create_run_runtime(run) if reconstruct_runtime else None
+        advance_run(run, runtime=runtime)
         run.refresh_from_db()
         visit.refresh_from_db()
         task.refresh_from_db()
         activity.refresh_from_db()
         boundary = run.boundaries.order_by("-sequence").first()
+        if boundary is None:
+            return run, housekeeper, guest, task, activity, visit, None, None, None
         decision = boundary.decisions.get(person=housekeeper)
         packet = DecisionPacket.model_validate(decision.packet)
         return run, housekeeper, guest, task, activity, visit, boundary, decision, packet
+
+    def test_reconstructed_runtime_expires_pending_room_visit_once(self):
+        run, housekeeper, guest, task, activity, visit, boundary, _, _ = self._expired_room_visit(
+            guest_remains_in_room=True, reconstruct_runtime=True,
+        )
+        self.assertIsNotNone(boundary, "reconstructed pending room visit must reach its deadline boundary")
+
+        deadline, = run.events.filter(
+            kind=RoomVisitEventName.DEADLINE_REACHED.value,
+            payload__request_id=visit.code,
+        )
+        interrupted, = run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.INTERRUPTED.value,
+        )
+        visit.refresh_from_db()
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(run.simulation_time, visit.deadline_at)
+        self.assertEqual(visit.status, RoomVisitRequest.Status.EXPIRED)
+        self.assertIsNone(visit.active_task_id)
+        self.assertEqual(task.status, StaffTask.Status.PAUSED)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(deadline.simulation_time, visit.deadline_at)
+        self.assertEqual(interrupted.person_id, housekeeper.pk)
+        self.assertEqual(interrupted.causal_event_sequence, deadline.sequence)
+        self.assertEqual(run.events.filter(
+            kind=RoomVisitEventName.DEADLINE_REACHED.value,
+            payload__request_id=visit.code,
+        ).count(), 1)
+        self.assertEqual(run.events.filter(
+            activity_pk=activity.pk, kind=ActivityEventName.INTERRUPTED.value,
+        ).count(), 1)
+        result = Evidence.objects.get(
+            event=deadline, owner=housekeeper,
+            predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        )
+        self.assertEqual(result.value, {
+            "request_id": visit.code,
+            "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value,
+        })
+        self.assertFalse(Evidence.objects.filter(
+            event=deadline, owner=guest,
+            predicate=EvidencePredicate.ROOM_VISIT_RESULT.value,
+        ).exists())
 
     def test_expired_shared_room_packet_says_permission_was_not_granted_without_revealing_answers(self):
         _, housekeeper, guest, _, _, visit, _, _, packet = self._expired_room_visit(
@@ -4857,7 +4905,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertFalse(Evidence.objects.filter(owner=activity.person, subject_code=task.target.code,
                                                  predicate="occupancy").exists())
 
-    def test_all_room_occupants_allow_then_cleaning_completes_once(self):
+    def test_all_room_occupants_allow_then_reconstructed_cleaning_completes_once(self):
         run = create_storm_hotel_run(person_count=20, seed=20261241, provider="scripted")
         run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
         housekeeper = run.people.get(job_code="housekeeper")
@@ -4912,7 +4960,8 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(activity.stage, ActivityStageName.SERVICE.value)
         started_at = run.simulation_time
 
-        result = advance_run(run)
+        runtime = create_run_runtime(run)
+        result = advance_run(run, runtime=runtime)
 
         run.refresh_from_db()
         activity.refresh_from_db()
