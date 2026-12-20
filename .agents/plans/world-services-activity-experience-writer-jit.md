@@ -1,6 +1,6 @@
 # Activity-experience evidence writer extraction JIT
 
-Status: plan candidate; no source edits started. Exact source base: `baf389d2d9527bc52a4fa6d3c2a8b7e47b4e7fe1`. Owner branch: `codex/world-services-activity-experiences-20261220`.
+Status: implementation is in the working tree and fresh exact-diff review passed against exact source base `baf389d2d9527bc52a4fa6d3c2a8b7e47b4e7fe1`. Existing `PersonalActivityExperienceTests` passed 8/8; Django checks, `py_compile`, `git diff --check`, and Ruff on the new module passed. Full-file Ruff reports 19 findings already present on the exact base, with none in the changed lines. Owner branch: `codex/world-services-activity-experiences-20261220`.
 
 ## Bounded responsibility
 
