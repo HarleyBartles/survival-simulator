@@ -29,14 +29,14 @@ from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             RATIO_STAFFED_HOTEL_SCENARIO, STORM_HOTEL_SCENARIO,
                             validate_scenario_population)
-from world.roster_validation import StaffRosterValidationRequest, analyze_staff_roster
+from world.people.roster_validation import StaffRosterValidationRequest, analyze_staff_roster
 from world.run_schedule import resolve_run_schedule
 
 
 
 from world.api.http import _body, _error
 from world.runs.projections import run_list_summaries
-from world.roster_validation import _staff_roster_analysis_payload
+from world.people.roster_validation import _staff_roster_analysis_payload
 
 @csrf_exempt
 @require_http_methods(["GET", "POST"])

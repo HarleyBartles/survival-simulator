@@ -16,7 +16,8 @@ from world.history.person_history import (
     PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT,
     _person_detail_history_projection,
 )
-from world.models import Activity, ReceptionServiceRequest, StaffTask
+from world.models import Activity, StaffTask
+from world.reception.projections import reception_service_history_for_person
 from world.history.person_payloads import (
     _person_meal_history_payload,
 )
@@ -28,11 +29,11 @@ from world.housekeeping.visit_projections import (
     _room_visit_occupant_payload,
     _room_visit_requester_payload,
 )
-from world.service_domains.staff_profile_projections import (
+from world.people.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
 )
-from world.staff_work_payloads import _staff_task_payload, _staff_work_offer_payload
+from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
 
 def serialize_person(run, code, *, bounded_history=False):
     person = (
@@ -145,49 +146,7 @@ def serialize_person(run, code, *, bounded_history=False):
                 "remaining_seconds": max(0, deadline_at - run.simulation_time),
                 "source_event_sequence": queue_event.sequence,
             }
-    reception_requests = list(
-        ReceptionServiceRequest.objects.filter(
-            run=run,
-            inquiry__requester=person,
-        )
-        .select_related(
-            "inquiry", "causal_event", "source_evidence__event", "response_event"
-        )
-        .order_by("-sequence")[:12]
-    )
-    reception_requests.reverse()
-    reception_history = [
-        {
-            "id": item.code,
-            "question_code": item.inquiry.question_code,
-            "status": item.status,
-            "queued_at": item.queued_at,
-            "deadline_at": item.deadline_at,
-            "remaining_seconds": (
-                max(0, item.deadline_at - run.simulation_time)
-                if item.status == ReceptionServiceRequest.Status.QUEUED
-                else None
-            ),
-            "observed_busy": item.observed_busy,
-            "observed_queue_ahead": item.observed_queue_ahead,
-            "service_started_at": item.service_started_at,
-            "response_delivered_at": item.response_delivered_at,
-            "closed_at": item.closed_at,
-            "response": item.response
-            if item.status == ReceptionServiceRequest.Status.DELIVERED
-            else None,
-            "source_event_sequence": (
-                item.source_evidence.event.sequence
-                if item.source_evidence_id and item.source_evidence.event_id
-                else None
-            ),
-            "causal_event_sequence": item.causal_event.sequence,
-            "response_event_sequence": item.response_event.sequence
-            if item.response_event_id
-            else None,
-        }
-        for item in reception_requests
-    ]
+    reception_history = reception_service_history_for_person(run, person)
     history_projection = _person_detail_history_projection(
         run=run,
         person=person,

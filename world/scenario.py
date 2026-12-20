@@ -35,7 +35,7 @@ from world.scenario_contract import (BOOTSTRAP_RULESET_ID, CAPACITY_STUDY_BOOTST
 from world.run_schedule import resolve_run_schedule
 from world.scenario_catalog import SCENARIO_NAMES, resolve_scenario
 from world.scenario_manifest import scenario_manifest_for_preset
-from world.roster_validation import StaffRosterEntry, analyze_staff_roster
+from world.people.roster_validation import StaffRosterEntry, analyze_staff_roster
 from world.scenario_bootstrap_events import (
     _BOOTSTRAP_EVENT_REFERENCE_FIELDS as _BOOTSTRAP_EVENT_REFERENCE_FIELDS,
     _event,

@@ -787,7 +787,7 @@ class CapacityStudyBootstrapReferenceRemappingTests(SimpleTestCase):
 class CapacityStudyRosterValidationTests(SimpleTestCase):
     def test_supported_role_comparison_rosters_are_accepted(self):
         from world.capacity_study import validate_capacity_study_roster
-        from world.roster_validation import StaffRosterValidationRequest
+        from world.people.roster_validation import StaffRosterValidationRequest
         from world.run_schedule import resolve_run_schedule
 
         for case, roster in enumerate((

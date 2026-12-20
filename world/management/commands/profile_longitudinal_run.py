@@ -34,7 +34,7 @@ from world.models import Boundary, DecisionRequest, Run, WorldEvent
 from world.run_runtime_worker import RunRuntimeWorker
 from world.run_runtime_commands import acquire_run_lease, release_run_lease, renew_run_lease
 from world.restaurant_tables import restaurant_table_definitions
-from world.roster_validation import StaffRosterValidationRequest
+from world.people.roster_validation import StaffRosterValidationRequest
 from world.run_schedule import resolve_run_schedule
 from world.scenario import (MAX_SUPPORTED_PERSON_COUNT, MINIMUM_PERSON_COUNT,
                             SCENARIO_NAMES, STORM_HOTEL_SCENARIO,

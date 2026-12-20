@@ -33,7 +33,7 @@ from world.models import (
 )
 from world.run_schedule import run_schedule_for
 from world.scenario_manifest import scenario_manifest_payload
-from world.staff_work_payloads import _staff_task_payload, _staff_work_offer_payload
+from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
 from world.time_format import clock_label
 
 
