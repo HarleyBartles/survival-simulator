@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from django.db.models import Max
 
 from world.codex import (
-    ActivityEventName, ActivityFailureReason, MealServiceEventName, NoticeAudience,
-    NoticeBoardId, NoticeEventName, PersonHistoryEventName, PressureDeferralEventName,
+    ActivityEventName, ActivityFailureReason, MealServiceEventName, NoticeEventName,
+    PersonHistoryEventName, PressureDeferralEventName,
     ReceptionServiceEventName, RoomVisitEventName, ScenarioEventName,
     StaffAccommodationEventName, StaffScheduleEventName, StaffTaskOfferExpiryOutcomeName,
     StaffWorkEventName, StaffWorkName, STAFF_WORK_DEFINITIONS,
@@ -16,6 +16,7 @@ from world.engine import (
     PHYSICAL_EXPOSURE_CONTRACT_VERSION, PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY,
     PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
 )
+from world.restaurant.entrance_information import restaurant_entrance_sign_transition
 
 
 @dataclass(frozen=True)
@@ -216,29 +217,21 @@ def materialize_advance_events(
         event_rows.append(primary_event_row)
         if item.get("event_key"):
             scenario_event_sequences[item["event_key"]] = primary_sequence
-        if item["kind"] in (
-                ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value,
-                ScenarioEventName.RESTAURANT_ENTRANCE_REOPENED.value):
-            closed = item["kind"] == ScenarioEventName.RESTAURANT_ENTRANCE_SECURED.value
+        sign_transition = restaurant_entrance_sign_transition(
+            source_kind=item["kind"], source_event_key=item.get("event_key"),
+            sign_version=entrance_sign_version + 1,
+            has_prior_sign=prior_entrance_sign is not None,
+        )
+        if sign_transition is not None:
+            sign_kind, sign_payload = sign_transition
             entrance_sign_version += 1
             event_rows.append(event_model(
                 run=current_run, sequence=primary_sequence + 1,
                 simulation_time=item["time"],
-                kind=(NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value
-                      if prior_entrance_sign is None
-                      else NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value),
+                kind=sign_kind,
                 actors=[], location=locations_by_code["corridor-f0"],
                 causal_event_sequence=primary_sequence,
-                payload={
-                    "semantic_operation_key": f"restaurant-entrance-sign:{item['event_key']}",
-                    "board_id": NoticeBoardId.RESTAURANT_ENTRANCE.value,
-                    "audience": NoticeAudience.PUBLIC.value,
-                    "sign_id": "restaurant-entrance-sign",
-                    "sign_version": entrance_sign_version,
-                    "door_state": "closed" if closed else "open",
-                    "text": ("Restaurant entrance closed" if closed
-                             else "Restaurant entrance open"),
-                },
+                payload=sign_payload,
             ))
             next_event_sequence += 1
             prior_entrance_sign = True
