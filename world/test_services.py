@@ -3568,6 +3568,42 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
 
         self.assertIsNone(selected)
 
+    def test_overdue_room_cleaning_is_selected_before_recently_cleaned_room(self):
+        run = create_storm_hotel_run(person_count=100, seed=202612182, provider="scripted")
+        self._rewind_fixture_run(run, 2 * 86_400 + 12 * 3_600)
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        recent_room, overdue_room = list(
+            run.locations.filter(party_code__gt="").order_by("code")[:2]
+        )
+        housekeeper.known_location_codes = sorted(
+            set(housekeeper.known_location_codes) | {recent_room.code, overdue_room.code}
+        )
+        housekeeper.save(update_fields=["known_location_codes"])
+        now = run.simulation_time
+        for room, completed_at in ((recent_room, now - 86_399), (overdue_room, now - 86_401)):
+            StaffTask.objects.create(
+                run=run, code=f"prior-clean:{room.code}",
+                template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                status=StaffTask.Status.COMPLETE, target=room,
+                available_at=0, expires_at=1, completed_at=completed_at,
+            )
+        recent_task, overdue_task = [
+            StaffTask.objects.create(
+                run=run, code=f"fixture-clean:{room.code}",
+                template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                status=StaffTask.Status.AVAILABLE, target=room,
+                available_at=run.simulation_time, expires_at=run.simulation_time + 86_400,
+            )
+            for room in (recent_room, overdue_room)
+        ]
+
+        selected, _route = _select_room_cleaning_task(
+            run, housekeeper, [recent_task.code, overdue_task.code], _adjacency(run),
+            StaffWorkCommitmentName.SHIFT_DUTY,
+        )
+
+        self.assertEqual(selected.pk, overdue_task.pk)
+
     def _pending_category_offer(self, *, offer_lifetime=60, task_lifetime=3_600):
         run = create_storm_hotel_run(person_count=20, seed=202612134, provider="scripted")
         self._rewind_fixture_run(run, 13 * 3_600)
