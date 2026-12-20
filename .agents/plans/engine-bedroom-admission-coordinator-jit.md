@@ -2,7 +2,7 @@
 
 ## Status and exact source
 
-Source base: manager PR #358 head `eb2ccfb53b06c0f9b0746501de5fb92d51a04afa`, based on main `7e30c03e1e3d757a15df103131e4acf73b0486d8`. Since `5e08ec1d`, PR #358 added the decision-orchestration/service refresh and parent-plan updates; it did not change `world/engine.py` or `world/test_bedroom_occupancy.py`. The current owner candidate carries the coordinator developed and validated against `d42fa41b`, then refreshed onto `eb2ccfb5`; prior review/validation is historical. Obtain fresh exact-plan review against this PR head, then rerun focused and full validation before handoff.
+Source base: manager PR #358 head `45da6f46640c26a43c120515c1ccb2f0a8cd9b29`, based on main `7e30c03e1e3d757a15df103131e4acf73b0486d8`. Since `eb2ccfb5`, PR #358 moved additional HTTP endpoint, URL and test files into the accepted domain packages; it did not change `world/engine.py` or `world/test_bedroom_occupancy.py`. The current owner candidate carries the coordinator developed and validated through `eb2ccfb5`, then refreshed onto `45da6f46`; prior review/validation is historical. Obtain fresh exact-plan review against this PR head, then rerun the bedroom occupancy and engine behavior groups before handoff. The full serial suite passed 999/999 on `eb2ccfb5`; this PR delta has no engine/bedroom overlap.
 
 The existing `world/test_bedroom_occupancy.py` behavior group already tests room capacity, stable same-time ordering, departures, zero-duration route closure, mixed-route deadlock avoidance, exposure order, staff-room access, and persisted owner-scoped failure evidence. This is a structural move of one engine responsibility; it does not alter room-access or occupancy policy.
 
@@ -43,10 +43,10 @@ Do not add import-shape or snapshot-only tests. Before extraction, run the focus
 
 ## Validation and handoff
 
-1. Fresh exact-plan review of this JIT and parent-plan route against PR #358 head `eb2ccfb53b06c0f9b0746501de5fb92d51a04afa` passed on owner HEAD `0183884cb89582ab9f1aae88d37fea59d2cbd766`. Previous plan review and validation at d42/5e08 are historical for this refresh.
-2. The reversed-priority mutation failed on the intended winner/rejection assertion against the source-identical `7e30c03e` engine; focused bedroom tests passed 12/12 and full serial Django passed 999/999 on 5e08. Re-run focused and full validation on `eb2ccfb5` before handoff.
+1. Obtain fresh exact-plan review of this JIT and parent-plan route against PR #358 head `45da6f46640c26a43c120515c1ccb2f0a8cd9b29`. Previous plan review and full validation at eb2cc are historical for this refresh.
+2. The reversed-priority mutation failed on the intended winner/rejection assertion against the source-identical `7e30c03e` engine; focused bedroom tests passed 12/12 and full serial Django passed 999/999 on `eb2ccfb5`. Re-run the focused bedroom occupancy and engine behavior groups on `45da6f46` before handoff.
 3. Move only the coordinator and its private same-time travel predicate. Keep the engine call site and compatibility surfaces unchanged; use a named failure callback rather than duplicating activity transition/event code.
-4. Run the focused `world.test_bedroom_occupancy` module, relevant `world.test_engine` behavior group if its fixtures are affected, and the full serial Django suite required by the active rolling goal. Run Ruff and `git diff --check` on the exact candidate. Do not persist baseline receipts or mutation artifacts.
+4. Run `world.test_bedroom_occupancy` and the relevant `world.test_engine` behavior group on the exact current candidate. The full serial Django suite has already passed 999/999 at `eb2ccfb5`; the newer `45da6f46` integration delta is confined to endpoint/URL/test packaging and does not touch engine or bedroom behavior files. Run Ruff and `git diff --check` on the exact candidate. Do not persist baseline receipts or mutation artifacts.
 5. Obtain a fresh-context read-only exact-diff review. Fix findings and repeat the exact review in this goal.
 6. Hand the reviewed commit, exact base/head, validation and scope to the manager for serialized integration into PR #358. Do not edit or push to the shared integration branch.
 
