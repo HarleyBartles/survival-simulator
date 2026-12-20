@@ -1,7 +1,7 @@
 # Housekeeping room-visit choice operations JIT
 
 Status: Draft for fresh exact-plan review; no source edits for this slice have begun.
-Exact integration base: `b73087a5b5137de529dead7687191b1c584973db` (manager-owned PR #363 candidate).
+Exact integration base: `4b8a78f4e632c24d98079b0bc12aeb7de7b054dd` (manager-owned PR #363 candidate).
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
 ## Objective and boundary
@@ -19,7 +19,7 @@ This is a domain-internal operation split: room-visit owner choices and their to
 
 ## Exact current source map
 
-At `b73087a5`:
+At `4b8a78f4`:
 
 - `world.housekeeping.visits` is a 598-line module with four result dataclasses and separate functions for engine boundary events, owner access choice, private guest response choice, touched-visit resolution, request/experience persistence, and cleaning-task release. Its choice functions have no direct call from tests; `world.services` imports their names through the flat `world.housekeeping_visits` compatibility facade. The service globals and `_apply_boundary` branches are the production call/patch surface.
 - `apply_room_visit_access_choice` owns the selected housekeeper `USE_KEY`/`LEAVE` transition. It locks and validates the expired request/task/activity, calls the passed task-release callback, records the event and optional occupancy observation, and returns event/payload/retry/history-cause data.
