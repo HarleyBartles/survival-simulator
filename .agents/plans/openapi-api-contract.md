@@ -91,7 +91,7 @@ No DB migration, schema change, Run creation/advance/resolve, provider/model cal
 
 - [ADR index](../../docs/decisions/README.md) and [ADR-0001](../../docs/decisions/0001-use-a-django-react-and-mysql-stack.md).
 - [OpenAPI roadmap item](../roadmaps/version-two/roadmap.md#future-work).
-- [Django routes](../../config/urls.py), [Django API views](../../world/views.py), [history views](../../world/history_views.py), [dashboard view](../../world/dashboard_views.py), and [settings](../../config/settings.py).
+- [Django routes](../../config/urls.py), [Django API views](../../world/runs/views.py), [history views](../../world/history/views.py), [dashboard view](../../world/management/views.py), and [settings](../../config/settings.py).
 - [React simulation client](../../frontend/src/app/simulationApi.ts), [simulation types](../../frontend/src/app/simulationTypes.ts), [dashboard client](../../frontend/src/dashboard/dashboardApi.ts), and [dashboard types](../../frontend/src/dashboard/dashboardTypes.ts).
 - [Developer setup and safety boundary](../../README.md#local-development).
 - [PR #293, merged at `1760e1c2`](https://github.com/HarleyBartles/survival-simulator/pull/293).

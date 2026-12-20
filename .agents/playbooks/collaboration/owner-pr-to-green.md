@@ -2,7 +2,7 @@
 
 ## Use when
 
-A worker has an authorized source or documentation change that should be published and handed to the manager for serialized integration.
+A worker has an authorized source or documentation change that should be published as a standalone owner PR. For an explicitly assigned rolling batch, use the batch route in [PR testing and integration](../../docs/collaboration/pr-testing-and-integration.md#rolling-batch-owner-handoff).
 
 ## Compose
 
