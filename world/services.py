@@ -115,6 +115,9 @@ from world.notices.generation import (
     prepare_completed_notice_generation as _prepare_completed_notice_generation_impl,
     prepare_manager_notice_distributions as _prepare_manager_notice_distributions_impl,
 )
+from world.notices.interpretations import (
+    prepare_completed_notice_interpretations as _prepare_completed_notice_interpretations_impl,
+)
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -4040,68 +4043,28 @@ def _prepare_completed_notice_generation(run, result, *, before_provider_call=No
 
 def _prepare_completed_notice_interpretations(run, result, *, before_provider_call=None,
                                               provider_attempt_recorder=None):
-    """Read the board state persisted when this advance began, before same-time posts."""
-    for event in result.get("events", []):
-        if event.get("kind") != ActivityEventName.COMPLETED.value:
-            continue
-        activity = run.activities.select_related("causal_decision", "person").filter(
-            pk=event.get("activity_id"), activity_code=ActivityName.READ.value,
-            target__code="reception",
-        ).first()
-        if activity is None or activity.person.role != Person.Role.GUEST:
-            continue
-        request = activity.causal_decision
-        if request is None:
-            continue
-        packet = DecisionPacket.model_validate(request.packet)
-        selected = next((option for option in packet.options
-                         if option.id == (request.answer or {}).get("option_id")), None)
-        if not isinstance(selected, NoticeReadOption):
-            continue
-        notice = _reception_notice_event(run, selected.posted_event_sequence)
-        typed_post = (NoticeBoardPost.objects.select_related("posted_event").filter(
-            run=run, posted_event__sequence=selected.posted_event_sequence,
-            board_id=NoticeBoardId.RECEPTION.value, audience=NoticeAudience.PUBLIC.value,
-        ).first() if notice is not None and notice.kind == NoticeEventName.BOARD_POSTED.value else None)
-        notice_text = (typed_post.text if typed_post is not None else
-                       notice.payload.get("text") if notice is not None
-                       and notice.kind == NoticeEventName.POSTED.value else None)
-        if notice is None or notice_text is None:
-            event["notice_read_result"] = {"reader_code": activity.person.code,
-                                           "notice_event_sequence": selected.posted_event_sequence,
-                                           "text": None, "interpretation": None,
-                                           "failure": {"code": "notice_source_missing"}}
-            continue
-        relevant = Evidence.objects.filter(
-            run=run, owner=activity.person,
-            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
-        ).order_by("-learned_at", "-id").values_list("value", flat=True)
-        meal_windows = request.packet.get("meal_service_windows", {})
-        breakfast = meal_windows.get("breakfast", {})
-        reader_context = ([breakfast["meaning"]]
-                          if selected.reason_code == NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN
-                          and isinstance(breakfast, dict) and breakfast.get("meaning") else [])
-        if any(
-            isinstance(value, dict) and value.get("reason_code") == "meal_service_unavailable"
-            for value in relevant
-        ):
-            reader_context.append("You tried to obtain a meal and service was unavailable.")
-        try:
-            if before_provider_call is not None:
-                before_provider_call()
-            with bind_provider_attempt_recorder(
-                    provider_attempt_recorder, task=ProviderSubmission.Task.NOTICE_INTERPRETATION):
-                interpretation = interpret_notice(notice_text, reader_context)
-            value = {"reader_code": activity.person.code,
-                     "notice_event_sequence": notice.sequence, "text": notice_text,
-                     "interpretation": interpretation.as_payload(), "failure": None}
-        except NoticeGenerationError as error:
-            if error.ambiguous:
-                raise
-            value = {"reader_code": activity.person.code,
-                     "notice_event_sequence": notice.sequence, "text": notice_text,
-                     "interpretation": None, "failure": error.as_payload()}
-        event["notice_read_result"] = value
+    return _prepare_completed_notice_interpretations_impl(
+        run, result, before_provider_call=before_provider_call,
+        provider_attempt_recorder=provider_attempt_recorder,
+        reception_notice_event=_reception_notice_event,
+        activity_event_name=ActivityEventName,
+        activity_name=ActivityName,
+        guest_role=Person.Role.GUEST,
+        decision_packet_cls=DecisionPacket,
+        notice_read_option_cls=NoticeReadOption,
+        notice_board_post_model=NoticeBoardPost,
+        notice_board_id=NOTICE_BOARD_ID,
+        notice_audience=NoticeAudience,
+        notice_event_name=NoticeEventName,
+        notice_board_enum=NoticeBoardId,
+        evidence_model=Evidence,
+        activity_outcome_predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        breakfast_reason_code=NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN,
+        notice_generation_error_cls=NoticeGenerationError,
+        interpret_notice=interpret_notice,
+        provider_task=ProviderSubmission.Task.NOTICE_INTERPRETATION,
+        bind_attempt_recorder=bind_provider_attempt_recorder,
+    )
 
 
 def _advance_has_notice_provider_work(run, result):
