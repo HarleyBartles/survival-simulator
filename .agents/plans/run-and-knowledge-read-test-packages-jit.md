@@ -2,11 +2,11 @@
 
 ## Authority and exact base
 
-This is a behavior-preserving test ownership move in the existing `world` Django app. Exact PR #358 base: `96c3074b16867afb180bd6b8b31c085d4602f5ee`, based on main `7e30c03e1e3d757a15df103131e4acf73b0486d8`. The remaining endpoint-domain package batch is integrated at this base, so the Run/People/History and other endpoint namespaces are current. Since 45da, Session 1 integrated the bedroom admission coordinator in `world/engine_bedroom_admission.py`, updated `world/engine.py`, and refreshed the related JIT and parent plan. The intervening diff does not change `world/test_api.py`, the selected Run/People/History/service-domain test modules, endpoint views, projections or route callers. The API test ownership map below remains valid at 96c. PR #358 remains the sole delivery target; do not create a per-batch PR. No production source or test behavior changes are in scope.
+This is a behavior-preserving test ownership move in the existing `world` Django app. Exact source base is current main `4b83707ab7ea82aa2d5c74c0dc407ba42ddfa271`, immediately after PR #358 merged. The Run/People/History and other endpoint namespaces are current at this base. The owner test-move commit was rebased cleanly onto 4b; the bedroom-admission coordinator and all PR #358 endpoint changes are now part of main. The source audit below remains valid. The manager's next rolling accumulation target is branch `codex/repo-decomposition-accumulation-3`; its PR has not yet been opened. Hand off the owner commit for that target; do not create a per-batch PR. No production source or test behavior changes are in scope.
 
 ## Exact source and test audit
 
-At exact base 96c, `world/test_api.py` contains 999 lines, two `TestCase` classes and 14 test methods. It has no production consumers or cross-module test imports. The grouped tests exercise two different existing read boundaries:
+At exact base 4b, `world/test_api.py` contains 999 lines, two `TestCase` classes and 14 test methods. It has no production consumers or cross-module test imports. The grouped tests exercise two different existing read boundaries:
 
 | Current test group | Exact behavior under test | Owning package destination |
 | --- | --- | --- |
@@ -30,9 +30,9 @@ The current notice implementation boundary is intentionally not moved: the read 
 1. Keep the complete notice-read class and only its required imports in the service-domain read test module.
 2. Keep the complete Run projection class and only its required imports plus `create_run()` in the Run API projection test module.
 3. Delete `world/test_api.py` after both classes and the used helper are accounted for. Remove only the three unreferenced duplicate helper/constant definitions called out above.
-4. Update the parent decomposition plan's test inventory: record the two history test files as already package-local at base 45da, and replace the stale `world/test_api.py` disposition with this exact class/helper map.
+4. Update the parent decomposition plan's test inventory: record the two history test files as already package-local after PR #358, and replace the stale `world/test_api.py` disposition with this exact class/helper map.
 5. Run both moved test modules by their new dotted labels (including `world.service_domains.tests.test_person_knowledge_reads`) plus relevant Run/People history API contract tests. Run Ruff, compile and `git diff --check`; include an exact search for old `world.test_api` references.
-6. Obtain a fresh exact-plan review before the test move and fresh exact-diff review after it. Hand off a reviewed owner commit for sequential integration into PR #358, refreshed to the then-current head.
+6. Obtain a fresh exact-plan review for the refreshed current-main JIT and a fresh exact-diff review after the test move. Hand off a reviewed owner commit for sequential integration into the manager-owned accumulation branch, refreshed to its then-current head.
 
 ## Stop boundary
 
