@@ -504,7 +504,7 @@ def validate_score_context_admission(batches: list[dict[str, Any]],
 
     ceiling = manifest.get("limits", {}).get("per_request_tokens")
     expected_ceiling = profile["context_tokens"] - profile["output_reserve_tokens"]
-    if (ceiling != expected_ceiling or ceiling != MAX_REQUEST_TOKENS
+    if (ceiling != min(MAX_REQUEST_TOKENS, expected_ceiling)
             or receipt_profile.get("per_request_input_ceiling") != expected_ceiling
             or receipt.get("per_request_token_ceiling") != ceiling
             or receipt.get("supported_set_sizes") != list(_SUPPORTED_SET_SIZES)):
