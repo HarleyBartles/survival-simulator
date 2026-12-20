@@ -1,6 +1,11 @@
 """Staff task and category-offer payload mapping for Run projections."""
 
-from world.codex import STAFF_WORK_DEFINITIONS, StaffWorkName
+from world.codex import (
+    STAFF_WORK_DEFINITIONS,
+    StaffWorkName,
+    StaffWorkOfferStatusName,
+)
+from world.models import StaffTask
 
 
 def _staff_task_payload(task):
@@ -32,3 +37,52 @@ def _staff_work_offer_payload(offer):
             "offered_to_id": offer.offered_to.code, "offered_to_name": offer.offered_to.name,
             "offer_expires_at": offer.expires_at, "available_at": offer.created_at,
             "expires_at": offer.expires_at}
+
+
+def staff_work_offers_by_recipient(run, offered_tasks, *, as_of):
+    """Project the Run detail's offered tasks and pending category offers by recipient."""
+    offers_by_recipient = {}
+    for task in offered_tasks:
+        if task.status == StaffTask.Status.OFFERED and task.offered_to_id:
+            offers_by_recipient.setdefault(task.offered_to_id, []).append(
+                _staff_task_payload(task)
+            )
+    for offer in (
+        run.staff_work_offers.filter(
+            status=StaffWorkOfferStatusName.PENDING.value,
+            expires_at__gt=as_of,
+        )
+        .select_related("offered_by", "offered_to")
+        .order_by("expires_at", "code")
+    ):
+        offers_by_recipient.setdefault(offer.offered_to_id, []).append(
+            _staff_work_offer_payload(offer)
+        )
+    return offers_by_recipient
+
+
+def received_staff_work_offers_for_person(run, person, *, as_of):
+    """Project one person's unexpired task and category offers in response order."""
+    received_offers = [
+        _staff_task_payload(task)
+        for task in run.staff_tasks.filter(
+            status=StaffTask.Status.OFFERED,
+            offered_to=person,
+            offer_expires_at__gt=as_of,
+        )
+        .select_related(
+            "target", "meal_service_location", "owner", "offered_by", "offered_to"
+        )
+        .order_by("offer_expires_at", "code")
+    ]
+    received_offers.extend(
+        _staff_work_offer_payload(offer)
+        for offer in run.staff_work_offers.filter(
+            status=StaffWorkOfferStatusName.PENDING.value,
+            offered_to=person,
+            expires_at__gt=as_of,
+        )
+        .select_related("offered_by", "offered_to")
+        .order_by("expires_at", "code")
+    )
+    return received_offers

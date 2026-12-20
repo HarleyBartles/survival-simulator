@@ -815,6 +815,21 @@ class HotelRunApiTests(TestCase):
         self.assertFalse(any(item["is_staff_task_offer_event"] for item in other_detail["events"]))
         self.assertEqual(other_detail["staff_task_offers"], [])
 
+        task.offer_expires_at = run.simulation_time - 1
+        task.save(update_fields=["offer_expires_at"])
+        expired_run_detail = self.client.get(reverse("runs:detail", args=[run.pk])).json()
+        expired_person_detail = self.client.get(
+            reverse("people:detail", args=[run.pk, recipient.code]),
+        ).json()
+        expired_run_people = {
+            person["id"]: person for person in expired_run_detail["people"]
+        }
+        self.assertEqual(
+            [item["id"] for item in expired_run_people[recipient.code]["staff_task_offers"]],
+            [task.code],
+        )
+        self.assertEqual(expired_person_detail["staff_task_offers"], [])
+
     def test_category_staff_work_offer_projection_preserves_payload_and_recipient_scope(self):
         run = create_storm_hotel_run(person_count=20, seed=20261243, provider="scripted")
         manager = run.people.get(code="staff-manager")
@@ -871,3 +886,23 @@ class HotelRunApiTests(TestCase):
         ).json()
         self.assertIn(expected_offer, recipient_detail["staff_task_offers"])
         self.assertFalse(any(item["id"] == offer.code for item in other_detail["staff_task_offers"]))
+
+        offer.created_at = run.simulation_time - 600
+        offer.expires_at = run.simulation_time - 1
+        offer.save(update_fields=["created_at", "expires_at"])
+        expired_run_detail = self.client.get(reverse("runs:detail", args=[run.pk])).json()
+        expired_people = {
+            person["id"]: person for person in expired_run_detail["people"]
+        }
+        expired_person_detail = self.client.get(
+            reverse("people:detail", args=[run.pk, recipient.code]),
+        ).json()
+        self.assertFalse(
+            any(
+                item["id"] == offer.code
+                for item in expired_people[recipient.code]["staff_task_offers"]
+            )
+        )
+        self.assertFalse(
+            any(item["id"] == offer.code for item in expired_person_detail["staff_task_offers"])
+        )

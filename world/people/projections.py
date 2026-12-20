@@ -5,7 +5,6 @@ from django.db.models import Prefetch
 from world.codex import (
     INTENTION_DEFINITIONS,
     NEED_MODEL_FIELDS,
-    StaffWorkOfferStatusName,
 )
 from world.knowledge_projection import project_understanding
 from world.history.person_history import (
@@ -28,7 +27,10 @@ from world.people.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
 )
-from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
+from world.staff_work.projections import (
+    _staff_task_payload,
+    received_staff_work_offers_for_person,
+)
 
 def serialize_person(run, code, *, bounded_history=False):
     person = (
@@ -58,27 +60,8 @@ def serialize_person(run, code, *, bounded_history=False):
         owned_task = _staff_task_payload(person.owned_staff_task)
     except StaffTask.DoesNotExist:
         owned_task = None
-    received_offers = [
-        _staff_task_payload(task)
-        for task in run.staff_tasks.filter(
-            status=StaffTask.Status.OFFERED,
-            offered_to=person,
-            offer_expires_at__gt=run.simulation_time,
-        )
-        .select_related(
-            "target", "meal_service_location", "owner", "offered_by", "offered_to"
-        )
-        .order_by("offer_expires_at", "code")
-    ]
-    received_offers.extend(
-        _staff_work_offer_payload(offer)
-        for offer in run.staff_work_offers.filter(
-            status=StaffWorkOfferStatusName.PENDING.value,
-            offered_to=person,
-            expires_at__gt=run.simulation_time,
-        )
-        .select_related("offered_by", "offered_to")
-        .order_by("expires_at", "code")
+    received_offers = received_staff_work_offers_for_person(
+        run, person, as_of=run.simulation_time
     )
     sent_room_visits = list(
         person.sent_room_visit_requests.select_related(

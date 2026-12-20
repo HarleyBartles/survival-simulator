@@ -9,7 +9,6 @@ from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.history.event_history import _event_payload
 from world.codex import (
     SECONDS_PER_DAY,
-    StaffWorkOfferStatusName,
 )
 from world.connection_projections import _connection_state_snapshot
 from world.runs.meal_service import _meal_service_projection
@@ -33,7 +32,10 @@ from world.models import (
 from world.reception.projections import reception_service_projection
 from world.run_schedule import run_schedule_for
 from world.scenario_manifest import scenario_manifest_payload
-from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
+from world.staff_work.projections import (
+    _staff_task_payload,
+    staff_work_offers_by_recipient,
+)
 from world.time_format import clock_label
 
 
@@ -105,23 +107,9 @@ def serialize_run(run):
         .order_by("available_at", "code")
     )
     owned_tasks = {task.owner_id: task for task in staff_tasks if task.owner_id}
-    offers_by_recipient = {}
-    for task in staff_tasks:
-        if task.status == StaffTask.Status.OFFERED and task.offered_to_id:
-            offers_by_recipient.setdefault(task.offered_to_id, []).append(
-                _staff_task_payload(task)
-            )
-    for offer in (
-        run.staff_work_offers.filter(
-            status=StaffWorkOfferStatusName.PENDING.value,
-            expires_at__gt=run.simulation_time,
-        )
-        .select_related("offered_by", "offered_to")
-        .order_by("expires_at", "code")
-    ):
-        offers_by_recipient.setdefault(offer.offered_to_id, []).append(
-            _staff_work_offer_payload(offer)
-        )
+    offers_by_recipient = staff_work_offers_by_recipient(
+        run, staff_tasks, as_of=run.simulation_time
+    )
     room_visits_by_requester = {}
     for visit in (
         run.room_visit_requests.filter(
