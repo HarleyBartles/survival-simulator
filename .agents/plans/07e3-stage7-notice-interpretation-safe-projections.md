@@ -40,7 +40,7 @@ Confirm these locations against the exact implementation branch before editing:
 
 - `world/services.py`: event and run-detail serialization (`serialize_run`), pending decision packet projection, and person-detail evidence serialization (`serialize_person`).
 - `world/history_views.py`: cursor-paged run-event response assembly. Person event-history remains payload-free and must not gain interpretation fields.
-- `world/test_api.py`, `world/test_history_api.py`, and `world/test_person_history_api.py`: endpoint-level projection coverage using the actual JSON response paths.
+- Historical endpoint-test layout at this trace's source base: `world/test_api.py`, `world/test_history_api.py`, and `world/test_person_history_api.py`. After PR #358, the history suites are package-local at `world/history/tests/test_history_api.py` and `world/history/tests/test_person_history_api.py`; the remaining composite Run/People cases are mapped by the candidate JIT for the planned PR #359. The Stage 7 source trace itself remains historical pending a current-base refresh.
 
 No schema/migration or frontend change is expected. If the UI currently relies on event interpretation text, revise it to follow the source event and person evidence response; do not re-add private interpretation fields to run events.
 

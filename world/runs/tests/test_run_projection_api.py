@@ -1,24 +1,20 @@
 
-from django.db import connection
 from django.test import TestCase
-from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from world.codex import (ActivityEventName, ActivityKindName, ActivityName, ActivityStageName,
+from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
                          DecisionPhaseName, IntentionName,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         NoticeEventName, RoomVisitEventName, StaffWorkEventName, StaffWorkName,
+                         RoomVisitEventName, StaffWorkEventName, StaffWorkName,
                          StaffWorkOfferStatusName)
 from world.models import (Activity, DecisionRequest, Evidence, MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
                           RoomVisitRequest, RoomVisitResponse, Run, StaffTask, StaffWorkOffer, WorldEvent)
 from world.knowledge import EvidencePredicate
-from world.services import _snapshot
-from world.services import (_apply_boundary, _notice_interpretations_for_people,
-                            advance_run, create_room_visit_request, create_run as _create_run,
+from world.services import (_apply_boundary, create_room_visit_request, create_run as _create_run,
                             freeze_decisions,
                             resolve_decisions)
-from world.scenario import (INJECTED_BREAKFAST_REPORT_SCENARIO, create_storm_hotel_run)
+from world.scenario import (create_storm_hotel_run)
 from world.test_staff_fixtures import add_kitchen_work_fixture
 from world.scenario_contract import (ROOM_VISIT_RESPONSE_WINDOW_SECONDS)
 
@@ -34,247 +30,6 @@ def create_run(*args, **kwargs):
     Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
     run.provider_attempt_contract_version = None
     return run
-
-
-MINIMUM_MARKER_CLEARANCE = 2
-
-
-def guest_notice_read_fixture(*, seed, notice_text):
-    run = create_storm_hotel_run(person_count=12, seed=seed, provider="scripted",
-                                 scenario=INJECTED_BREAKFAST_REPORT_SCENARIO)
-    guest = run.people.get(code="guest-001")
-    guest.hunger = 0.9
-    guest.location = run.locations.get(code="reception")
-    guest.intention = ""
-    guest.save(update_fields=["hunger", "location", "intention"])
-    notice = None
-    if notice_text is not None:
-        notice = WorldEvent.objects.create(
-            run=run, sequence=run.events.order_by("-sequence").first().sequence + 1,
-            simulation_time=run.simulation_time, kind=NoticeEventName.POSTED.value,
-            actors=["staff-manager"], location=run.locations.get(code="reception"),
-            payload={"board_id": "reception-information-board", "audience": "guests",
-                     "notice_id": "test-notice", "text": notice_text},
-        )
-    boundary = freeze_decisions(run, person_codes=[guest.code])
-    decision = boundary.decisions.get(person=guest)
-    if notice is None:
-        return run, guest, None, decision, None, _snapshot(run), run.simulation_time
-    envelope = decision.packet.get("decision_envelope") or {}
-    if envelope.get("phase") != DecisionPhaseName.INTENTION.value:
-        raise AssertionError("notice fixture must start with an intention decision")
-    intention_option = next(
-        option for option in decision.packet["options"]
-        if option["kind"] == "intention"
-        and option["intention_code"] == IntentionName.HANDLE_NOTICE.value
-    )
-    decision.answer = {"option_id": intention_option["id"]}
-    decision.status = DecisionRequest.Status.ANSWERED
-    decision.save(update_fields=["answer", "status"])
-    _apply_boundary(boundary.pk)
-    result = advance_run(run)
-    if result.get("decision_phase") != DecisionPhaseName.ACTION.value:
-        raise AssertionError("selected notice intention must open its action phase")
-    boundary = run.boundaries.order_by("-sequence").first()
-    decision = boundary.decisions.get(person=guest)
-    read_option = next(option for option in decision.packet["options"]
-                       if option["kind"] == "notice_read")
-    decision.answer = {"option_id": read_option["id"]}
-    decision.status = DecisionRequest.Status.ANSWERED
-    decision.save(update_fields=["answer", "status"])
-    _apply_boundary(boundary.pk)
-    activity = Activity.objects.get(run=run, person=guest, activity_code=ActivityName.READ.value)
-    result = _snapshot(run)
-    completed_at = run.simulation_time + 60
-    guest_state = next(item for item in result["people"] if item["id"] == guest.code)
-    guest_state["location_id"] = "reception"
-    activity_state = next(item for item in result["activities"] if item["id"] == activity.pk)
-    activity_state.update({"status": Activity.Status.COMPLETE, "stage": "service",
-                           "route_index": len(activity_state["route"]),
-                           "remaining_seconds": 0, "due_at": completed_at})
-    result.update({"simulation_time": completed_at,
-                   "events": [{"kind": ActivityEventName.COMPLETED.value,
-                               "time": completed_at, "person_id": guest.code,
-                               "activity_id": activity.pk, "activity_code": ActivityName.READ.value,
-                               "location_id": "reception", "outcome": "read"}]})
-    return run, guest, notice, decision, activity, result, completed_at
-
-
-def action_decision_for_intention(run, person, intention_code):
-    boundary = freeze_decisions(run, person_codes=[person.code])
-    decision = boundary.decisions.get(person=person)
-    envelope = decision.packet.get("decision_envelope") or {}
-    if envelope.get("phase") == DecisionPhaseName.INTENTION.value:
-        option = next((option for option in decision.packet["options"]
-                       if option["kind"] == "intention"
-                       and option["intention_code"] == intention_code), None)
-        if option is None:
-            raise AssertionError(
-                f"expected intention {intention_code}; candidates="
-                f"{[item.get('intention_code') for item in decision.packet['options']]}"
-            )
-        decision.answer = {"option_id": option["id"]}
-        decision.status = DecisionRequest.Status.ANSWERED
-        decision.save(update_fields=["answer", "status"])
-        resolved = resolve_decisions(run)
-        if not resolved["applied"]:
-            raise AssertionError("selected intention boundary must apply")
-        result = advance_run(run)
-        if result.get("decision_phase") != DecisionPhaseName.ACTION.value:
-            raise AssertionError("selected intention must open its action phase")
-        boundary = run.boundaries.order_by("-sequence").first()
-        decision = boundary.decisions.get(person=person)
-    elif (envelope.get("phase") == DecisionPhaseName.ACTION.value
-          and envelope.get("active_intention") != intention_code):
-        raise AssertionError(
-            f"expected active intention {intention_code}; got {envelope.get('active_intention')}"
-        )
-    return boundary, decision
-
-
-class NoticeInterpretationProjectionTests(TestCase):
-    def setUp(self):
-        self.run = create_storm_hotel_run(person_count=20, seed=2300, provider="scripted")
-        self.guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("id"))
-        self.reception = self.run.locations.get(code="reception")
-        self.board = WorldEvent.objects.create(
-            run=self.run, sequence=self.run.events.order_by("-sequence").first().sequence + 1,
-            simulation_time=self.run.simulation_time, kind=NoticeEventName.POSTED.value,
-            actors=["staff-manager"], location=self.reception,
-            payload={"board_id": "reception-information-board", "audience": "guests",
-                     "text": "Breakfast service is unavailable."},
-        )
-        self.next_sequence = self.board.sequence + 1
-
-    def _read_with_evidence(self, person, *, sequence, learned_at, source="notice_read_interpretation",
-                            text="Breakfast service is unavailable.", understood="Breakfast is unavailable.",
-                            uncertainty=0.2, board_id="reception-information-board",
-                            notice_sequence=None, kind=NoticeEventName.READ.value, actors=None,
-                            reader_code=None, failure=None, event_run=None):
-        payload = {"board_id": board_id,
-                   "reader_code": reader_code if reader_code is not None else person.code,
-                   "notice_event_sequence": (self.board.sequence if notice_sequence is None
-                                             else notice_sequence)}
-        if failure is not None:
-            payload["failure"] = failure
-        event = WorldEvent.objects.create(
-            run=event_run or self.run, sequence=sequence, simulation_time=learned_at,
-            kind=kind, actors=actors if actors is not None else [person.code], location=self.reception,
-            payload=payload,
-        )
-        evidence = Evidence.objects.create(
-            run=self.run, owner=person, subject_kind="event",
-            subject_code=f"notice:{self.board.sequence if notice_sequence is None else notice_sequence}",
-            predicate="notice_interpretation",
-            value={"text": text, "best_understanding": understood, "uncertainty": uncertainty},
-            kind="observed", source=source, learned_at=learned_at, effective_at=learned_at, event=event,
-        )
-        return event, evidence
-
-    def test_invalid_newer_candidates_do_not_crowd_out_owner_beliefs_and_queries_batch_owners(self):
-        selected = self.guests[:8]
-        sequence = self.next_sequence
-        for person in selected:
-            self._read_with_evidence(person, sequence=sequence,
-                                     learned_at=self.run.simulation_time + 1)
-            sequence += 1
-        for ordinal in range(30):
-            for person in selected:
-                self._read_with_evidence(
-                    person, sequence=sequence, learned_at=self.run.simulation_time + 100 + ordinal,
-                    source="untrusted_source",
-                )
-                sequence += 1
-
-        with CaptureQueriesContext(connection) as two_owner_queries:
-            two_owner = _notice_interpretations_for_people(
-                self.run, selected[:2], self.run.simulation_time + 1_000,
-            )
-        with CaptureQueriesContext(connection) as eight_owner_queries:
-            eight_owner = _notice_interpretations_for_people(
-                self.run, selected, self.run.simulation_time + 1_000,
-            )
-        self.assertLessEqual(len(eight_owner_queries), len(two_owner_queries) + 2)
-
-        for people, projection in ((selected[:2], two_owner), (selected, eight_owner)):
-            for person in people:
-                with self.subTest(person=person.code):
-                    self.assertEqual(len(projection[person.code].beliefs), 1)
-                    self.assertEqual(projection[person.code].beliefs[0].notice_event_sequence,
-                                     self.board.sequence)
-                    self.assertFalse(projection[person.code].has_older_interpretations)
-        self.assertEqual(eight_owner[selected[0].code], two_owner[selected[0].code])
-
-    def test_projection_caps_valid_beliefs_and_excludes_other_owners_and_staff(self):
-        owner, other = self.guests[:2]
-        sequence = self.next_sequence
-        for ordinal in range(31):
-            self._read_with_evidence(
-                owner, sequence=sequence, learned_at=self.run.simulation_time + ordinal + 1,
-            )
-            sequence += 1
-        projection = _notice_interpretations_for_people(
-            self.run, [owner, other, self.run.people.get(code="staff-manager")],
-            self.run.simulation_time + 100,
-        )
-
-        beliefs = projection[owner.code].beliefs
-        self.assertEqual(len(beliefs), 30)
-        self.assertEqual([belief.read_event_sequence for belief in beliefs],
-                         sorted((belief.read_event_sequence for belief in beliefs), reverse=True))
-        self.assertTrue(projection[owner.code].has_older_interpretations)
-        self.assertEqual(projection[other.code].beliefs, [])
-        self.assertFalse(projection[other.code].has_older_interpretations)
-        self.assertEqual(projection["staff-manager"].beliefs, [])
-        self.assertFalse(projection["staff-manager"].has_older_interpretations)
-
-    def test_wrong_reader_source_failed_read_and_malformed_uncertainty_are_excluded(self):
-        owner, other = self.guests[:2]
-        sequence = self.next_sequence
-        invalid = [
-            {"actors": [other.code]},
-            {"reader_code": other.code},
-            {"source": "provider_diagnostics"},
-            {"failure": "interpretation_failed"},
-            {"uncertainty": True},
-            {"board_id": "other-board"},
-            {"notice_sequence": sequence + 100},
-        ]
-        for changes in invalid:
-            self._read_with_evidence(owner, sequence=sequence, learned_at=self.run.simulation_time + 10,
-                                     **changes)
-            sequence += 1
-        self._read_with_evidence(owner, sequence=sequence,
-                                 learned_at=self.run.simulation_time + 1, source="notice_read_interpretation")
-
-        projection = _notice_interpretations_for_people(
-            self.run, [owner], self.run.simulation_time + 100,
-        )[owner.code]
-        self.assertEqual([belief.read_event_sequence for belief in projection.beliefs], [sequence])
-
-    def test_read_text_must_match_the_source_post(self):
-        owner = self.guests[0]
-        self._read_with_evidence(owner, sequence=self.next_sequence,
-                                 learned_at=self.run.simulation_time + 1)
-        self.board.payload = {**self.board.payload, "text": "A different notice was posted."}
-        self.board.save(update_fields=["payload"])
-
-        projection = _notice_interpretations_for_people(
-            self.run, [owner], self.run.simulation_time + 10,
-        )[owner.code]
-
-        self.assertEqual(projection.beliefs, [])
-
-    def test_staff_freeze_receives_empty_notice_projection(self):
-        run = create_storm_hotel_run(person_count=12, seed=2302, provider="scripted")
-        staff = run.people.get(code="staff-manager")
-
-        boundary = freeze_decisions(run, person_codes=[staff.code])
-
-        packet = boundary.decisions.get(person=staff).packet
-        self.assertEqual(packet["notice_interpretations"], {
-            "beliefs": [], "has_older_interpretations": False,
-        })
 
 
 class HotelRunApiTests(TestCase):
