@@ -1,6 +1,6 @@
 # `advance_run` paired connection-door state reconciliation JIT
 
-Status: implementation candidate in the active Run lifecycle workstream. Exact source base: shared integration head `73778cff1d2c5f22031a28b65a0bea4608a53680`. Owner branch: `codex/world-services-next-lifecycle-20261220`.
+Status: implementation candidate in the active Run lifecycle workstream. Exact refreshed source base: shared integration head `ec4d7e1eeeaf1035f41102be000ae586bee99cc6`. Owner branch: `codex/world-services-next-lifecycle-20261220`.
 
 ## Bounded responsibility
 
@@ -10,7 +10,7 @@ Keep `advance_run` responsible for the outer atomic transaction, Run-first lock/
 
 ## Exact source map and behavior
 
-At exact base `73778cff1d2c5f22031a28b65a0bea4608a53680`, `advance_run` starts at `world/services.py:5867`; its main `transaction.atomic` begins at 5957. The source block is `world/services.py:6094-6174`; it is now implemented in the working tree as `world/runtime/advance_connections.py` and called at the same position. It locks every `current_run.connections` row with `select_for_update().select_related("origin", "destination")`, builds both direction lookups, then processes only the four restaurant/connection door transition kinds sorted by `(simulation_time, sequence)`.
+At exact base `ec4d7e1eeeaf1035f41102be000ae586bee99cc6`, `advance_run` starts at `world/services.py:5867`; its main `transaction.atomic` begins at 5957. The source block is `world/services.py:6094-6174`; it is now implemented in the working tree as `world/runtime/advance_connections.py` and called at the same position. The `73778cff..ec4d7e1` integration delta is limited to the repository decomposition plan, a JIT, and Run-list API projection files; `world/services.py` and this source hunk are unchanged. The block locks every `current_run.connections` row with `select_for_update().select_related("origin", "destination")`, builds both direction lookups, then processes only the four restaurant/connection door transition kinds sorted by `(simulation_time, sequence)`.
 
 Preserve the existing validation order and errors: require two distinct string endpoints; require restaurant transitions to identify the restaurant entrance; derive canonical door identity and static geometry; require both same-Run reciprocal connection rows with identical expected geometry and the expected prior locked/unlocked state; validate each engine result has a reciprocal direction and matching boolean state; then apply the state and bulk-update all locked rows. Keep the current `connection_states` initialization and transition sequence behavior, including multiple ordered transitions. Preserve the existing behavior when there are no door transitions, including the connection-row lock/query and bulk-update call.
 
