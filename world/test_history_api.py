@@ -281,3 +281,28 @@ class PersonStateAtApiTests(TestCase):
         self.assertEqual(outside.status_code, 200)
         self.assertFalse(outside.json()["known"])
         self.assertEqual(outside.json()["reason"], "outside_declared_coverage")
+
+    def test_cursor_after_declared_coverage_is_unknown(self):
+        self.add_event(
+            7, 300, ActivityEventName.COMPLETED.value, self.kitchen,
+            {"activity_id": 17, "activity_code": "eat"}, activity_pk=17,
+        )
+
+        response = self.get_state(at=300, through_sequence=7)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["known"])
+        self.assertEqual(response.json()["reason"], "cursor_beyond_declared_coverage")
+
+    def test_missing_run_and_run_scoped_person_preserve_not_found_response(self):
+        missing_run = self.client.get(
+            reverse("person-state-at", args=[999999, self.person.code]), {"at": 250},
+        )
+        missing_person = self.client.get(
+            reverse("person-state-at", args=[self.run.pk, "missing-person"]), {"at": 250},
+        )
+
+        self.assertEqual(missing_run.status_code, 404)
+        self.assertEqual(missing_run.json(), {"error": "not_found"})
+        self.assertEqual(missing_person.status_code, 404)
+        self.assertEqual(missing_person.json(), {"error": "not_found"})

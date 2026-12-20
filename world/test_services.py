@@ -39,6 +39,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           MealPreparation, MealRequest, Person, ReceptionInquiryNeed, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           PhysicalExposureCandidate, Run, StaffRoomAllocation, StaffTask,
+                          StaffRoomCoallocationRequest, StaffRoomCoallocationUpdate,
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
@@ -48,6 +49,7 @@ from world.services import (_apply_boundary, _apply_meal_preparation_started,
                              create_run as _create_run,
                              create_run_runtime,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
+                             _finish_staff_room_coallocation,
                              _suppress_persisted_restaurant_passage_replays,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency, _knowledge_for_people,
@@ -623,6 +625,91 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
         self.assertFalse(MealPreparation.objects.filter(request=request).exists())
         self.assertEqual(task.owner_id, cook.id)
+
+    def test_meal_assignment_failure_rolls_back_advance_and_can_retry_once(self):
+        run = self.run
+        Activity.objects.filter(
+            run=run, person__role=Person.Role.GUEST, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        task = add_kitchen_work_fixture(run, code="atomic-meal-assignment")
+        request = run.meal_requests.get(status=MealRequestStatusName.PENDING.value)
+        cook = run.people.filter(
+            code__in=task.causal_event.actors,
+            role=Person.Role.STAFF,
+            job_code__in=[StaffJobName.COOK.value, StaffJobName.HEAD_CHEF.value],
+        ).order_by("code").first()
+        self.assertIsNotNone(cook)
+        Activity.objects.filter(
+            run=run, person=cook, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        cook.location = run.locations.get(code="kitchen")
+        cook.save(update_fields=["location"])
+
+        boundary = freeze_legacy_decisions(run, person_codes=[cook.code])
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        accept = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption)
+                      and option.task_id == task.code
+                      and option.action == StaffWorkActionName.ACCEPT)
+        decision.answer = {"option_id": accept.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+        original_save = MealPreparation.save
+
+        def save_then_fail(preparation, *args, **kwargs):
+            original_save(preparation, *args, **kwargs)
+            raise RuntimeError("injected preparation persistence failure")
+
+        failed_at = None
+        with patch.object(MealPreparation, "save", new=save_then_fail):
+            for _ in range(8):
+                run.refresh_from_db()
+                before = (run.simulation_time, run.revision)
+                try:
+                    advance_run(run)
+                except RuntimeError as error:
+                    self.assertEqual(str(error), "injected preparation persistence failure")
+                    failed_at = before
+                    break
+        self.assertIsNotNone(failed_at, "the real engine never reached meal preparation persistence")
+
+        request.refresh_from_db()
+        task.refresh_from_db()
+        run.refresh_from_db()
+        slot = run.meal_cook_slots.filter(cook=cook).order_by("slot_number").first()
+        slot.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.PENDING.value)
+        self.assertFalse(MealPreparation.objects.filter(request=request).exists())
+        self.assertIsNone(slot.current_preparation_id)
+        self.assertFalse(run.events.filter(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value, payload__request_id=request.pk,
+        ).exists())
+        self.assertEqual((run.simulation_time, run.revision), failed_at)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, cook.id)
+
+        advance_run(run)
+        self.assertTrue(run.events.filter(
+            kind=MealServiceEventName.PREPARATION_STARTED.value,
+            payload__task_id=task.code,
+        ).exists())
+
+        request.refresh_from_db()
+        task.refresh_from_db()
+        run.refresh_from_db()
+        slot.refresh_from_db()
+        self.assertEqual(request.status, MealRequestStatusName.PREPARING.value)
+        self.assertEqual(MealPreparation.objects.filter(request=request).count(), 1)
+        self.assertIsNotNone(slot.current_preparation_id)
+        self.assertEqual(run.events.filter(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value, payload__request_id=request.pk,
+        ).count(), 1)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, cook.id)
+        self.assertGreater(run.revision, failed_at[1])
 
     def test_new_cook_start_assigns_pending_orders_through_advance_run(self):
         from world.services import _eligible_staff_codes, _ensure_meal_work
@@ -3692,6 +3779,47 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         )
         return run, manager, housekeeper, task, offer
 
+    def test_declining_category_offer_resolves_offer_and_records_bounded_cooldown(self):
+        run, manager, housekeeper, task, offer = self._pending_category_offer()
+        source_event_sequence = offer.causal_event.sequence
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
+        request = boundary.decisions.get(person=housekeeper)
+        packet = DecisionPacket.model_validate(request.packet)
+        decline = next(option for option in packet.options
+                       if isinstance(option, StaffTaskOfferOption)
+                       and option.offer_id == offer.code
+                       and option.action == StaffTaskOfferActionName.DECLINE)
+        request.answer = {"option_id": decline.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        offer.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.DECLINED.value)
+        self.assertIsNone(offer.active_key)
+        self.assertEqual(offer.resolved_by_decision_id, request.pk)
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        declined = run.events.get(
+            kind=StaffWorkEventName.OFFER_DECLINED.value,
+            causal_decision=request,
+            payload__category_offer_id=offer.code,
+        )
+        self.assertEqual(declined.actors, sorted([manager.code, housekeeper.code]))
+        self.assertEqual(declined.causal_event_sequence, source_event_sequence)
+        self.assertEqual(declined.payload["outcome"], StaffWorkOfferStatusName.DECLINED.value)
+        cooldowns = list(StaffWorkOfferCooldown.objects.filter(source_offer=offer).order_by("person__code"))
+        expected_until = min(
+            run.simulation_time + STAFF_WORK_DEFINITIONS[
+                StaffWorkName.GUEST_ROOM_CLEANING].review_interval_seconds,
+            task.expires_at,
+        )
+        self.assertEqual(sorted(cooldown.person_id for cooldown in cooldowns),
+                         sorted([manager.pk, housekeeper.pk]))
+        self.assertTrue(all(cooldown.deferred_until == expected_until for cooldown in cooldowns))
+
     def test_expired_category_offer_rolls_back_then_recovers_once_with_bounded_cooldown(self):
         run, manager, housekeeper, task, offer = self._pending_category_offer()
         initial_time = run.simulation_time
@@ -4342,6 +4470,142 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(current_for_room[0].available_at, tick + SECONDS_PER_DAY)
         self.assertTrue(run.events.filter(kind="housekeeping_clean_missed",
                                           payload__task_id=target_task.code).exists())
+
+    def test_housekeeping_replacement_cancels_pending_offer_and_room_visit(self):
+        run = create_run(person_count=20, seed=202612311, provider="scripted")
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        guest_party_codes = run.people.filter(role=Person.Role.GUEST).order_by(
+            "party_code").values_list("party_code", flat=True).distinct()
+        occupied_rooms = list(run.locations.filter(
+            code__startswith="room-", party_code__in=guest_party_codes,
+        ).order_by("code")[:2])
+        self.assertEqual(len(occupied_rooms), 2)
+        guests = [run.people.filter(role=Person.Role.GUEST, party_code=room.party_code).order_by("code").first()
+                  for room in occupied_rooms]
+        for guest, room in zip(guests, occupied_rooms):
+            guest.location = room
+            guest.save(update_fields=["location"])
+
+        def emit_tick(at):
+            run.simulation_time = at
+            run.history_coverage_through = at
+            run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+            run.save(update_fields=["simulation_time", "history_coverage_through",
+                                    "history_coverage_through_sequence"])
+            WorldEvent.objects.create(
+                run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                simulation_time=at, kind="housekeeping_demand_generation_due",
+            )
+
+        emit_tick(tick)
+        first, _ = _ensure_housekeeping_work(run)
+        target_task = next(task for task in first if task.target_id == occupied_rooms[0].pk)
+        offered_task = next(task for task in first if task.target_id == occupied_rooms[1].pk)
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        manager = housekeeper.supervisor
+        guest = guests[0]
+        review_boundary = freeze_legacy_decisions(run, person_codes=[manager.code])
+        review_decision = review_boundary.decisions.get(person=manager)
+        offer = StaffWorkOffer.objects.create(
+            run=run, code=f"category-offer:{offered_task.code}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            offered_by=manager, offered_to=housekeeper,
+            candidate_task_codes=[offered_task.code], created_at=tick, expires_at=tick + 600,
+            status=StaffWorkOfferStatusName.PENDING.value, active_key=f"pending:{offered_task.code}",
+        )
+        offered_task.status = StaffTask.Status.OFFERED
+        offered_task.offered_by = manager
+        offered_task.offered_to = housekeeper
+        offered_task.offer_expires_at = tick + 600
+        offered_task.review_at = tick + 60
+        offered_task.review_decision = review_decision
+        offered_task.save(update_fields=["status", "offered_by", "offered_to", "offer_expires_at",
+                                         "review_at", "review_decision"])
+        target_task.status = StaffTask.Status.CLAIMED
+        target_task.owner = housekeeper
+        target_task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=target_task.template_code, status=Activity.Status.WAITING_ACCESS,
+            origin=housekeeper.location, target=target_task.target, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=tick, due_at=tick + 600, duration_seconds=600,
+            remaining_seconds=600, open_token=housekeeper.code, staff_task=target_task,
+        )
+        arrival = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=tick, kind=RoomVisitEventName.ARRIVED.value,
+            actors=[housekeeper.code], location=target_task.target,
+            payload={"activity_id": str(activity.pk), "task_id": target_task.code},
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=target_task, activity=activity,
+            requested_at=tick, arrival_event=arrival,
+        )
+        response = visit.responses.get(person=guest)
+
+        replacement_tick = tick + SECONDS_PER_DAY
+        emit_tick(replacement_tick)
+        _ensure_housekeeping_work(run)
+
+        target_task.refresh_from_db()
+        offered_task.refresh_from_db()
+        offer.refresh_from_db()
+        visit.refresh_from_db()
+        response.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(target_task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(target_task.owner_id)
+        self.assertEqual(offered_task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(offered_task.offered_by_id)
+        self.assertIsNone(offered_task.offered_to_id)
+        self.assertIsNone(offered_task.offer_expires_at)
+        self.assertIsNone(offered_task.review_at)
+        self.assertIsNone(offered_task.review_decision_id)
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.EXPIRED.value)
+        self.assertIsNone(offer.active_key)
+        self.assertEqual(visit.status, RoomVisitRequest.Status.CANCELLED)
+        self.assertIsNone(visit.active_task_id)
+        self.assertEqual(response.status, RoomVisitResponse.Status.IGNORED)
+        self.assertEqual(response.responded_at, replacement_tick)
+        self.assertEqual(activity.status, Activity.Status.CANCELLED)
+        self.assertIsNone(activity.open_token)
+
+        missed = run.events.get(kind="housekeeping_clean_missed",
+                                payload__task_id=target_task.code)
+        self.assertEqual(missed.actors, [housekeeper.code])
+        self.assertEqual(missed.payload, {
+            "task_id": target_task.code,
+            "replacement_task_id": f"guest_room_cleaning:{target_task.target.code}:{replacement_tick:010d}",
+            "reason": "daily_demand_replaced",
+        })
+        cancelled = run.events.get(activity_pk=activity.pk, kind=ActivityEventName.CANCELLED.value)
+        self.assertEqual(cancelled.causal_event_sequence, missed.sequence)
+        self.assertEqual(cancelled.payload, {
+            "activity_id": str(activity.pk), "reason": "housekeeping_task_replaced",
+        })
+        replacement = run.staff_tasks.get(
+            run=run, target=target_task.target,
+            code=f"guest_room_cleaning:{target_task.target.code}:{replacement_tick:010d}",
+        )
+        available = replacement.causal_event
+        self.assertEqual(available.payload, {
+            "task_id": replacement.code,
+            "task_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+            "available_at": replacement_tick,
+        })
+        self.assertEqual(available.causal_event_sequence, missed.sequence)
+        self.assertLess(missed.sequence, cancelled.sequence)
+        self.assertLess(cancelled.sequence, available.sequence)
+        self.assertEqual(available.actors, sorted(set(available.actors)))
+        housekeeping_codes = set(run.people.filter(
+            role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
+        ).values_list("code", flat=True))
+        direct_supervisor_codes = set(run.people.filter(
+            code__in=housekeeping_codes, supervisor__isnull=False,
+        ).values_list("supervisor__code", flat=True))
+        self.assertLessEqual(set(available.actors), housekeeping_codes | direct_supervisor_codes)
+        self.assertNotIn(guest.code, available.actors)
 
     def test_simpy_room_arrival_freezes_only_the_present_guests_before_cleaning(self):
         run = create_storm_hotel_run(person_count=20, seed=20261232, provider="scripted")
@@ -5261,6 +5525,57 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(activity.remaining_seconds, 1_200)
         self.assertEqual(activity.open_token, "staff-cook-3")
 
+    def test_paused_task_choice_defers_with_a_generated_review_option(self):
+        run = create_staff_work_run(person_count=12, seed=20261224, provider="scripted")
+        first_boundary = run.boundaries.get(sequence=1)
+        self._answer_boundary(first_boundary, {"staff-cook-3"})
+        _apply_boundary(first_boundary.pk)
+        task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
+        owner = task.owner
+        activity = task.activities.get(status=Activity.Status.RUNNING)
+        activity.status = Activity.Status.INTERRUPTED
+        activity.remaining_seconds = 1_200
+        activity.interrupted_at = run.simulation_time + 600
+        activity.open_token = None
+        activity.save(update_fields=["status", "remaining_seconds", "interrupted_at", "open_token"])
+        task.status = StaffTask.Status.PAUSED
+        task.save(update_fields=["status"])
+        owner.hunger = owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger"])
+
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code])
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        task_options = [option for option in packet.options if isinstance(option, StaffWorkOption)]
+        self.assertEqual({option.action for option in task_options}, {
+            StaffWorkActionName.RESUME,
+            StaffWorkActionName.RELEASE,
+            StaffWorkActionName.DEFER,
+        })
+        self.assertTrue(all(option.task_id == task.code for option in task_options))
+        defer = next(option for option in task_options if option.action == StaffWorkActionName.DEFER)
+        request.answer = {"option_id": defer.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.PAUSED)
+        self.assertEqual(task.owner_id, owner.pk)
+        self.assertEqual(task.review_at, run.simulation_time + STAFF_WORK_DEFINITIONS[
+            StaffWorkName.KITCHEN_PREPARATION].review_interval_seconds)
+        self.assertEqual(task.review_decision_id, request.pk)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(activity.remaining_seconds, 1_200)
+        self.assertIsNone(activity.open_token)
+        deferred = run.events.get(kind=StaffWorkEventName.DEFERRED.value,
+                                  causal_decision=request, payload__task_id=task.code)
+        self.assertEqual(deferred.actors, [owner.code])
+        self.assertEqual(deferred.payload["task_action"], StaffWorkActionName.DEFER.value)
+        self.assertEqual(deferred.payload["task_status"], StaffTask.Status.PAUSED)
+
     def test_releasing_paused_work_respects_personal_review_times_before_reoffering(self):
         run = create_storm_hotel_run(person_count=12, seed=20261225, provider="scripted")
         add_kitchen_work_fixture(run)
@@ -5485,6 +5800,60 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         api_meals = {item["code"]: item for item in serialize_run(run)["meal_service"]["active_preparations"]}
         self.assertEqual(api_meals[preparation.code]["cook_name"], replacement_cook.name)
         self.assertEqual(api_meals[preparation.code]["slot_number"], new_slot.slot_number)
+
+    def test_run_meal_service_projection_includes_paused_preparation_and_all_status_counts(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612209, provider="scripted")
+        task = add_kitchen_work_fixture(run)
+        request = run.meal_requests.get()
+        request.status = MealRequestStatusName.PREPARING.value
+        request.save(update_fields=["status"])
+        task.status = StaffTask.Status.PAUSED
+        task.owner = run.people.get(code="staff-cook-3")
+        task.save(update_fields=["status", "owner"])
+        slot = run.meal_cook_slots.order_by("id").first()
+        preparation = MealPreparation.objects.create(
+            run=run,
+            code="paused-api-projection-preparation",
+            sequence=1,
+            request=request,
+            active_request=request,
+            task=task,
+            slot=slot,
+            status=MealPreparation.Status.PAUSED,
+            started_at=run.simulation_time,
+            due_at=run.simulation_time + 900,
+            duration_seconds=900,
+            remaining_seconds=300,
+            causal_event=request.causal_event,
+        )
+
+        meal_service = serialize_run(run)["meal_service"]
+
+        self.assertEqual(
+            meal_service["orders"],
+            {
+                status.value: int(status.value == MealRequestStatusName.PREPARING.value)
+                for status in MealRequestStatusName
+            },
+        )
+        self.assertEqual(meal_service["unresolved_orders"], 1)
+        self.assertEqual(
+            meal_service["preparations"],
+            {
+                status.value: int(status == MealPreparation.Status.PAUSED)
+                for status in MealPreparation.Status
+            },
+        )
+        self.assertEqual(meal_service["active_preparations"], [{
+            "code": preparation.code,
+            "status": MealPreparation.Status.PAUSED,
+            "location": request.service_location.name,
+            "task_status": StaffTask.Status.PAUSED,
+            "cook_name": None,
+            "cook_person_id": None,
+            "slot_number": None,
+            "remaining_seconds": preparation.remaining_seconds,
+        }])
 
     def test_rostered_post_shift_cook_accepts_d1_takeover_without_resetting_deadline(self):
         run = create_storm_hotel_run(person_count=12, seed=202612116, provider="scripted")
@@ -5883,6 +6252,66 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run.refresh_from_db()
         self.assertTrue(result["no_future_work"])
         self.assertEqual(run.status, run.Status.COMPLETE)
+
+    def test_new_pending_boundary_prevents_no_future_work_completion(self):
+        run = create_run(person_count=12, seed=202612091, provider="scripted")
+        resolve_decisions(run)
+
+        def discover_boundary_during_advance(_snapshot, **_kwargs):
+            previous_sequence = run.boundaries.aggregate(value=Max("sequence"))["value"] or 0
+            Boundary.objects.create(
+                run=run,
+                sequence=previous_sequence + 1,
+                simulation_time=run.simulation_time,
+                base_revision=run.revision,
+            )
+            return {"no_future_work": True}
+
+        with patch("world.services.advance_to_next_boundary",
+                   side_effect=discover_boundary_during_advance), \
+                patch("world.run_runtime_commands.complete_run_command_locked") as complete_command:
+            result = advance_run(run, command_id=421)
+
+        run.refresh_from_db()
+        boundary = run.boundaries.latest("sequence")
+        self.assertTrue(result["no_future_work"])
+        self.assertEqual(boundary.status, Boundary.Status.FROZEN)
+        self.assertNotEqual(run.status, Run.Status.COMPLETE)
+        complete_command.assert_called_once_with(
+            run, 421, None, None,
+            {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True},
+        )
+
+    def test_terminal_completion_rolls_back_coallocation_updates_on_failure(self):
+        run = create_run(person_count=12, seed=202612092, provider="scripted")
+        resolve_decisions(run)
+        requester = run.people.filter(role=Person.Role.STAFF).order_by("id").first()
+        room = run.locations.order_by("code").first()
+        request = StaffRoomCoallocationRequest.objects.create(
+            run=run,
+            code="terminal-rollback-fixture",
+            requester=requester,
+            room=room,
+            requested_at=run.simulation_time,
+            source_event_sequence=run.events.aggregate(value=Max("sequence"))["value"] or 0,
+        )
+        original_finish = _finish_staff_room_coallocation
+
+        def finish_then_fail(*args, **kwargs):
+            original_finish(*args, **kwargs)
+            raise RuntimeError("injected terminalization failure")
+
+        with patch("world.services.advance_to_next_boundary", return_value={"no_future_work": True}), \
+                patch("world.services._finish_staff_room_coallocation", side_effect=finish_then_fail):
+            with self.assertRaisesRegex(RuntimeError, "injected terminalization failure"):
+                advance_run(run)
+
+        request.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(request.status, StaffRoomCoallocationRequest.Status.PENDING)
+        self.assertIsNone(request.resolved_at)
+        self.assertFalse(StaffRoomCoallocationUpdate.objects.filter(request=request).exists())
+        self.assertNotEqual(run.status, Run.Status.COMPLETE)
 
     def test_same_time_pressure_events_freeze_one_decision_per_eligible_person(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")

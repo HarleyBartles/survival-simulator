@@ -19,7 +19,8 @@ from world.codex import (ActivityEventName, ActivityKindName, ActivityName, Acti
                          CONTRACT_ID, CONTRACT_VERSION,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
                          NoticeEventName, RoomVisitEventName, ScenarioEventName,
-                         StaffJobName, StaffWorkEventName, StaffWorkName, NoticeIntentName)
+                         StaffJobName, StaffWorkEventName, StaffWorkName,
+                         StaffWorkOfferStatusName, NoticeIntentName)
 from world.communication import (NOTICE_CLAIM_PHRASES, NoticeCompositionResult, NoticeGenerationAttempt,
                                  NoticeGenerationError, NoticeGenerationResult,
                                  NoticeInterpretationResult)
@@ -28,8 +29,8 @@ from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capac
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
                           MealRequest, Person,
                           ProviderInvocation, ProviderSubmission, ReceptionInquiryNeed, ReceptionServiceRequest,
-                          RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
-                          StaffTask, WorldEvent)
+                          RestaurantTable, RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
+                          StaffTask, StaffWorkOffer, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
 from world.run_runtime_commands import (RunRuntimeOwnershipError, acquire_run_lease,
                                         release_run_lease)
@@ -312,6 +313,57 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 
 class HotelRunApiTests(TestCase):
+    def test_run_list_is_newest_first_capped_and_orders_tables_by_code(self):
+        created_runs = [
+            Run.objects.create(seed=seed, scenario=f"summary-{seed}")
+            for seed in range(51)
+        ]
+        selected = created_runs[-1]
+        selected.scenario = "management_coverage_control"
+        selected.status = Run.Status.PAUSED
+        selected.simulation_time = 36_123
+        selected.provider = "scripted"
+        selected.seed = 12_345
+        selected.meal_slot_capacity = 4
+        selected.meal_preparation_seconds = 900
+        selected.guest_room_cleaning_seconds = 900
+        selected.schedule = {"summary-test": "preserved"}
+        selected.observation_end_seconds = 40_000
+        selected.staff_room_offer_response_seconds = 2_400
+        selected.staff_room_count = 6
+        selected.staff_room_time_sharing_enabled = True
+        selected.save()
+        RestaurantTable.objects.create(run=selected, code="a-table", seat_capacity=8)
+        RestaurantTable.objects.create(run=selected, code="b-table", seat_capacity=2)
+
+        response = self.client.get(reverse("run-list"))
+
+        self.assertEqual(response.status_code, 200, response.json())
+        rows = response.json()["runs"]
+        self.assertEqual(len(rows), 50)
+        self.assertEqual([row["id"] for row in rows], sorted(
+            (run.pk for run in created_runs), reverse=True
+        )[0:50])
+        self.assertNotIn(created_runs[0].pk, [row["id"] for row in rows])
+        self.assertEqual(rows[0], {
+            "id": selected.pk,
+            "scenario": "management_coverage_control",
+            "status": Run.Status.PAUSED,
+            "simulation_time": 36_123,
+            "clock": "10:02:03",
+            "provider": "scripted",
+            "seed": 12_345,
+            "meal_slot_capacity": 4,
+            "meal_preparation_seconds": 900,
+            "guest_room_cleaning_seconds": 900,
+            "schedule": {"summary-test": "preserved"},
+            "observation_end_seconds": 40_000,
+            "staff_room_offer_response_seconds": 2_400,
+            "staff_room_count": 6,
+            "staff_room_time_sharing_enabled": True,
+            "restaurant_table_capacities": [8, 2],
+        })
+
     def test_reception_capacity_is_persisted_and_ready_settings_are_partial_and_frozen(self):
         default_response = self.client.post(
             reverse("run-list"), data=json.dumps({"provider": "scripted", "seed": 22061}),
@@ -1159,6 +1211,7 @@ class HotelRunApiTests(TestCase):
 
     def test_reception_projection_shows_capacity_and_delivered_answer_only_to_requester(self):
         run = create_run(person_count=12, seed=202612121, provider="scripted")
+        simulation_start = run.simulation_time
         guest = run.people.get(code="guest-001")
         reception = run.locations.get(code="reception")
         trigger = WorldEvent.objects.create(
@@ -1192,10 +1245,10 @@ class HotelRunApiTests(TestCase):
                                   "effective_at": run.simulation_time - 60, "source": "road_report"}},
         )
         request = ReceptionServiceRequest.objects.create(
-            run=run, inquiry=need, code="reception-api-0001", sequence=1,
-            queued_at=run.simulation_time, deadline_at=run.simulation_time + 300,
+            run=run, inquiry=need, code="reception-api-delivered", sequence=3,
+            queued_at=simulation_start, deadline_at=simulation_start + 600,
             status=ReceptionServiceRequest.Status.DELIVERED,
-            service_started_at=run.simulation_time + 30,
+            service_started_at=simulation_start + 30,
             response_delivered_at=response_event.simulation_time,
             closed_at=response_event.simulation_time,
             source_evidence=source_evidence,
@@ -1217,14 +1270,140 @@ class HotelRunApiTests(TestCase):
             effective_at=source_evidence.effective_at,
         )
 
+        service_task = StaffTask.objects.create(
+            run=run, code="fixture:reception-in-service-history",
+            template_code=StaffWorkName.RECEPTION_SERVICE.value,
+            status=StaffTask.Status.AVAILABLE, target=reception,
+            available_at=simulation_start, expires_at=simulation_start + 3_600,
+        )
+        history_requests = []
+        for offset, (status, sequence, code, started_at, closed_at, response_value) in enumerate((
+                (ReceptionServiceRequest.Status.QUEUED, 1, "reception-api-queued", None, None,
+                 {"hidden": "queued response"}),
+                (ReceptionServiceRequest.Status.IN_SERVICE, 2, "reception-api-in-service",
+                 simulation_start + 240, None, {"hidden": "in-service response"}),
+                (ReceptionServiceRequest.Status.ABANDONED, 4, "reception-api-abandoned",
+                 simulation_start + 60, simulation_start + 270, {"hidden": "abandoned response"}),
+                (ReceptionServiceRequest.Status.TIMED_OUT, 5, "reception-api-timed-out",
+                 None, response_event.simulation_time, {"hidden": "timed-out response"}),
+        ), start=1):
+            trigger_event = WorldEvent.objects.create(
+                run=run, sequence=response_event.sequence + offset,
+                simulation_time=simulation_start, kind="reception_inquiry_prompt_injected",
+                actors=[guest.code], location=reception,
+            )
+            inquiry = ReceptionInquiryNeed.objects.create(
+                run=run, requester=guest, code=f"road-question-{code}",
+                question_code="road_status", trigger_event=trigger_event,
+                created_at=simulation_start,
+            )
+            history_requests.append(ReceptionServiceRequest.objects.create(
+                run=run, inquiry=inquiry, code=code, sequence=sequence,
+                queued_at=simulation_start, deadline_at=simulation_start + 600,
+                status=status,
+                observed_busy=(status != ReceptionServiceRequest.Status.DELIVERED),
+                observed_queue_ahead=offset,
+                service_task=(service_task
+                              if status == ReceptionServiceRequest.Status.IN_SERVICE else None),
+                service_started_at=started_at,
+                closed_at=closed_at,
+                causal_event=trigger_event,
+                response=response_value,
+            ))
+
         run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
         guest_detail = self.client.get(reverse("person-detail", args=[run.pk, guest.code])).json()
         other_detail = self.client.get(reverse("person-detail", args=[run.pk, other_person.code])).json()
 
         self.assertEqual(run_detail["reception_service"]["capacity"], 1)
         self.assertEqual(run_detail["reception_service"]["requests"]["delivered"], 1)
-        self.assertEqual(guest_detail["reception_service_history"][0]["response"]["status"], "closed")
-        self.assertEqual(guest_detail["reception_service_history"][0]["source_event_sequence"], report_event.sequence)
+        self.assertEqual(guest_detail["reception_service_history"], [
+            {
+                "id": history_requests[0].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.QUEUED,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": 300,
+                "observed_busy": True,
+                "observed_queue_ahead": 1,
+                "service_started_at": None,
+                "response_delivered_at": None,
+                "closed_at": None,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[0].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+            {
+                "id": history_requests[1].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.IN_SERVICE,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": True,
+                "observed_queue_ahead": 2,
+                "service_started_at": simulation_start + 240,
+                "response_delivered_at": None,
+                "closed_at": None,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[1].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+            {
+                "id": request.code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.DELIVERED,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": False,
+                "observed_queue_ahead": 0,
+                "service_started_at": simulation_start + 30,
+                "response_delivered_at": response_event.simulation_time,
+                "closed_at": response_event.simulation_time,
+                "response": request.response,
+                "source_event_sequence": report_event.sequence,
+                "causal_event_sequence": trigger.sequence,
+                "response_event_sequence": response_event.sequence,
+            },
+            {
+                "id": history_requests[2].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.ABANDONED,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": True,
+                "observed_queue_ahead": 3,
+                "service_started_at": simulation_start + 60,
+                "response_delivered_at": None,
+                "closed_at": simulation_start + 270,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[2].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+            {
+                "id": history_requests[3].code,
+                "question_code": "road_status",
+                "status": ReceptionServiceRequest.Status.TIMED_OUT,
+                "queued_at": simulation_start,
+                "deadline_at": simulation_start + 600,
+                "remaining_seconds": None,
+                "observed_busy": True,
+                "observed_queue_ahead": 4,
+                "service_started_at": None,
+                "response_delivered_at": None,
+                "closed_at": response_event.simulation_time,
+                "response": None,
+                "source_event_sequence": None,
+                "causal_event_sequence": history_requests[3].causal_event.sequence,
+                "response_event_sequence": None,
+            },
+        ])
         self.assertEqual(other_detail["reception_service_history"], [])
         self.assertTrue(any(item["predicate"] == "reception_service_response"
                             for item in guest_detail["known_evidence"]))
@@ -1415,9 +1594,17 @@ class HotelRunApiTests(TestCase):
         run_person = next(item for item in run_detail["people"] if item["id"] == person.code)
         self.assertEqual(run_person["activity"]["wait_reason"],
                          ActivityWaitReasonName.MEAL_PREPARATION.value)
-        self.assertEqual(len(person_detail["meal_history"]), 1)
-        self.assertEqual(person_detail["meal_history"][0]["status"], MealRequestStatusName.PENDING.value)
-        self.assertEqual(person_detail["meal_history"][0]["causal_event_sequence"], event.sequence)
+        self.assertEqual(person_detail["meal_history"], [{
+            "status": MealRequestStatusName.PENDING.value,
+            "service_window": MealWindowName.DINNER.value,
+            "service_location": restaurant.name,
+            "requested_at": run.simulation_time,
+            "ready_at": None,
+            "served_at": None,
+            "activity_status": Activity.Status.WAITING_RESOURCE.value,
+            "causal_event_sequence": event.sequence,
+            "causal_decision_id": None,
+        }])
         self.assertEqual(other_detail["meal_history"], [])
 
     def test_run_detail_explains_fresh_and_expired_decision_claims(self):
@@ -1543,6 +1730,24 @@ class HotelRunApiTests(TestCase):
         task.owner = cook
         task.status = StaffTask.Status.CLAIMED
         task.save(update_fields=["owner", "status"])
+        Activity.objects.create(
+            run=run,
+            person=cook,
+            kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=task.template_code,
+            status=Activity.Status.RUNNING,
+            origin=cook.location,
+            target=task.target,
+            route=[],
+            route_index=0,
+            stage=ActivityStageName.SERVICE.value,
+            created_sequence=1,
+            started_at=run.simulation_time,
+            due_at=run.simulation_time + 600,
+            duration_seconds=600,
+            remaining_seconds=600,
+            staff_task=task,
+        )
 
         detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
         people = {person["id"]: person for person in detail["people"]}
@@ -1551,11 +1756,26 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(detail["staff_tasks"][0]["owner_id"], cook.code)
         self.assertEqual(people[cook.code]["staff_task"]["id"], task.code)
         self.assertIsNone(people["staff-cook-2"]["staff_task"])
+        self.assertEqual(people[cook.code]["activity"]["staff_task_id"], task.code)
+        cook_detail = self.client.get(reverse("person-detail", args=[run.pk, cook.code])).json()
+        self.assertEqual(cook_detail["staff_task"]["id"], task.code)
+        self.assertEqual(cook_detail["staff_task"]["meal_service_location_id"],
+                         task.meal_service_location.code)
 
     def test_operator_schedule_projection_tracks_shift_boundaries_without_leaking_rota_to_guest_packet(self):
         run = create_storm_hotel_run(person_count=12, seed=20261244, provider="scripted")
         day_receptionist = run.people.get(code="staff-reception")
         night_receptionist = run.people.get(code="staff-reception-2")
+        run.schedule = {
+            **run.schedule,
+            "staff_breaks": {
+                **run.schedule["staff_breaks"],
+                "overnight_cook_late": {"start_seconds": 22 * 3_600,
+                                         "end_seconds": 23 * 3_600},
+            },
+        }
+        run.save(update_fields=["schedule"])
+        late_overnight_cook = run.people.get(code="staff-cook-4")
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
         room = run.locations.get(party_code=guest.party_code)
         guest.location = room
@@ -1566,6 +1786,17 @@ class HotelRunApiTests(TestCase):
         guest_packet = guest_decision.packet
         self.assertIsNone(guest_packet["person"]["staff_profile"])
         self.assertNotIn("staff_schedule", guest_packet)
+
+        run.simulation_time = 22 * 3_600 + 30 * 60
+        run.save(update_fields=["simulation_time"])
+        custom_break_run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        custom_break_person = next(
+            item for item in custom_break_run_detail["people"]
+            if item["id"] == late_overnight_cook.code
+        )
+        self.assertTrue(custom_break_person["staff_schedule"]["break_available"])
+        self.assertEqual(custom_break_person["staff_schedule"]["next_break_start"], 22 * 3_600)
+        self.assertEqual(custom_break_person["staff_schedule"]["next_break_end"], 23 * 3_600)
 
         expected = (
             (21_599, "off_shift", "day", False, 36_000),
@@ -1674,6 +1905,63 @@ class HotelRunApiTests(TestCase):
         } for item in other_detail["events"]))
         self.assertFalse(any(item["is_staff_task_offer_event"] for item in other_detail["events"]))
         self.assertEqual(other_detail["staff_task_offers"], [])
+
+    def test_category_staff_work_offer_projection_preserves_payload_and_recipient_scope(self):
+        run = create_storm_hotel_run(person_count=20, seed=20261243, provider="scripted")
+        manager = run.people.get(code="staff-manager")
+        recipient = run.people.get(code="staff-housekeeping")
+        other_staff = run.people.get(code="staff-cook-1")
+        rooms = list(run.locations.filter(party_code__gt="").order_by("code")[:2])
+        tasks = [StaffTask.objects.create(
+            run=run, code=f"room-cleaning:payload-{index}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
+        ) for index, room in enumerate(rooms, start=1)]
+        expiry = run.simulation_time + 600
+        offer = StaffWorkOffer.objects.create(
+            run=run, code="room-work:payload-fixture",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            offered_by=manager, offered_to=recipient,
+            candidate_task_codes=[task.code for task in tasks],
+            created_at=run.simulation_time, expires_at=expiry,
+            status=StaffWorkOfferStatusName.PENDING.value,
+            active_key="room-work:payload-fixture-active",
+        )
+
+        run_detail = self.client.get(reverse("run-detail", args=[run.pk])).json()
+        people = {person["id"]: person for person in run_detail["people"]}
+        run_offer = next(item for item in people[recipient.code]["staff_task_offers"]
+                         if item["id"] == offer.code)
+        expected_offer = {
+            "id": offer.code,
+            "template_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+            "meaning": "Clean this guest room.",
+            "status": "offered",
+            "target_id": None,
+            "target": None,
+            "category_offer": True,
+            "candidate_count": 2,
+            "offered_by_id": manager.code,
+            "offered_by_name": manager.name,
+            "offered_to_id": recipient.code,
+            "offered_to_name": recipient.name,
+            "offer_expires_at": expiry,
+            "available_at": run.simulation_time,
+            "expires_at": expiry,
+        }
+        self.assertEqual(run_offer, expected_offer)
+        self.assertFalse(any(item["id"] == offer.code
+                             for item in people[other_staff.code]["staff_task_offers"]))
+
+        recipient_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, recipient.code]),
+        ).json()
+        other_detail = self.client.get(
+            reverse("person-detail", args=[run.pk, other_staff.code]),
+        ).json()
+        self.assertIn(expected_offer, recipient_detail["staff_task_offers"])
+        self.assertFalse(any(item["id"] == offer.code for item in other_detail["staff_task_offers"]))
 
     def test_create_run_rejects_population_that_cannot_include_one_guest(self):
         response = self.client.post(

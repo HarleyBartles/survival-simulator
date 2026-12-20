@@ -23,6 +23,7 @@ from world.capacity_study import (CAPACITY_STUDY_GUEST_COUNTS, CAPACITY_STUDY_SC
 from world.decision import DecisionError
 from world.models import Run, RunCommand, RunRuntimeLease
 from world.models import Boundary
+from world.api.projections.runs import run_list_summaries
 from world.middleware import pending_migrations
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER,
                                     DecisionProviderCode)
@@ -36,7 +37,7 @@ from world.scenario_contract import (MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      RECEPTION_SERVICE_CAPACITY_VALUES)
 from world.scenario_catalog import resolve_scenario, scenarios_for_audience
-from world.services import (_require_current_ruleset, clock_label, create_run,
+from world.services import (_require_current_ruleset, create_run,
                             serialize_person, serialize_run)
 from world.run_runtime_commands import RunCommandConflict, submit_run_command
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
@@ -179,20 +180,7 @@ def scenario_configuration(request):
 @require_http_methods(["GET", "POST"])
 def run_list(request):
     if request.method == "GET":
-        return JsonResponse({"runs": [{"id": item.pk, "scenario": item.scenario, "status": item.status,
-                                       "simulation_time": item.simulation_time,
-                                       "clock": clock_label(item.simulation_time), "provider": item.provider,
-                                       "seed": item.seed, "meal_slot_capacity": item.meal_slot_capacity,
-                                       "meal_preparation_seconds": item.meal_preparation_seconds,
-                                       "guest_room_cleaning_seconds": item.guest_room_cleaning_seconds,
-                                       "schedule": item.schedule,
-                                       "observation_end_seconds": item.observation_end_seconds,
-                                       "staff_room_offer_response_seconds": item.staff_room_offer_response_seconds,
-                                       "staff_room_count": item.staff_room_count,
-                                       "staff_room_time_sharing_enabled": item.staff_room_time_sharing_enabled,
-                                       "restaurant_table_capacities": list(item.restaurant_tables.order_by(
-                                           "code").values_list("seat_capacity", flat=True))}
-                              for item in Run.objects.order_by("-id")[:50]]})
+        return JsonResponse({"runs": run_list_summaries()})
     try:
         body = _body(request)
         provider = body.get("provider", DEFAULT_DECISION_PROVIDER.value)

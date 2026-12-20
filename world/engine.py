@@ -2,9 +2,15 @@
 
 from copy import deepcopy
 from collections import defaultdict
-from heapq import heapify, heappop, heappush
 
 import simpy
+
+from world.engine_event_ordering import (stable_same_time_event_order as
+                                         _stable_same_time_event_order)  # noqa: F401
+from world.engine_arrival_exposures import (PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
+                                           finalize_arrival_exposures)
+from world.engine_staff_schedule_policy import (_break_window, _staff_is_on_shift,
+                                                _staff_schedule_transitions)
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityName, ActivityFailureReason,
@@ -18,12 +24,11 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          StaffWorkOfferStatusName,
                          RoomVisitEventName, StaffTaskOfferExpiryOutcomeName,
                          StaffScheduleEventName, StaffScheduleName, StaffWorkName,
-                         StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
+                         StaffWorkStatusName, STAFF_SCHEDULE_DEFINITIONS,
                          ScenarioEventName,
                          HousekeepingDemandEventName,
                          NoticeEventName,
-                         STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, staff_duty_context,
-                         StaffDutyStateName, meal_seat_wait_seconds)
+                         STAFF_WORK_DEFINITIONS, MEAL_SERVICE_WINDOWS, meal_seat_wait_seconds)
 from world.pressures import clamp_pressure, integrate_pressure, seconds_to_threshold
 from world.map_layout import doorway_between
 from world.room_use import personal_room_use_allowed
@@ -35,7 +40,6 @@ NEED_RATES_PER_HOUR = {
     name.value: definition.growth_per_hour
     for name, definition in PRESSURE_DEFINITIONS.items() if definition.growth_per_hour > 0
 }
-PHYSICAL_EXPOSURE_RECIPIENTS_KEY = "_physical_exposure_recipients_by_event_index"
 PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY = "_physical_exposure_candidate_contract_version"
 PHYSICAL_EXPOSURE_CONTRACT_VERSION = 2
 ACTIVITY_EFFECTS = {
@@ -51,45 +55,6 @@ NEED_THRESHOLDS = {
     if name != PressureName.DANGER
 }
 
-
-def _stable_same_time_event_order(events, destination_arrival_priorities):
-    """Keep actor order while applying each destination's meaningful arrival order."""
-    outgoing = [set() for _ in events]
-    incoming = [0 for _ in events]
-
-    def add_order(before, after):
-        if before != after and after not in outgoing[before]:
-            outgoing[before].add(after)
-            incoming[after] += 1
-
-    actor_events = defaultdict(list)
-    for index, event in enumerate(events):
-        actors = set(event.get("actor_ids", []))
-        if event.get("person_id") is not None:
-            actors.add(event["person_id"])
-        for actor in actors:
-            actor_events[actor].append(index)
-    for indices in actor_events.values():
-        for before, after in zip(indices, indices[1:]):
-            add_order(before, after)
-
-    for indices in destination_arrival_priorities:
-        for before, after in zip(indices, indices[1:]):
-            add_order(before, after)
-
-    ready = [index for index, degree in enumerate(incoming) if degree == 0]
-    heapify(ready)
-    ordered_indices = []
-    while ready:
-        current = heappop(ready)
-        ordered_indices.append(current)
-        for following in outgoing[current]:
-            incoming[following] -= 1
-            if incoming[following] == 0:
-                heappush(ready, following)
-    if len(ordered_indices) != len(events):
-        raise RuntimeError("Same-time actor and destination ordering constraints conflict")
-    return ordered_indices
 
 
 def _retain_future_interruptions(state, boundary_time):
@@ -175,51 +140,6 @@ def _meal_window_close_at(person, activity, meal_windows=None, staff_break_windo
     return close_at
 
 
-def _break_window(schedule_code, schedule, staff_break_windows=None):
-    if staff_break_windows is None:
-        return schedule.break_start_seconds, schedule.break_end_seconds
-    schedule_name = StaffScheduleName(schedule_code)
-    override = staff_break_windows.get(schedule_name, staff_break_windows.get(schedule_name.value))
-    if override is None:
-        return schedule.break_start_seconds, schedule.break_end_seconds
-    if isinstance(override, dict):
-        return override["start_seconds"], override["end_seconds"]
-    return override.start_seconds, override.end_seconds
-
-
-def _staff_schedule_transitions(people, now, staff_break_windows=None, include_current=False):
-    day_start = now - (now % SECONDS_PER_DAY)
-    transitions = []
-    for person in people:
-        if person.get("role") != "staff" or not person.get("staff_schedule_code"):
-            continue
-        schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(person["staff_schedule_code"])]
-        shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
-        break_start, break_end = _break_window(person["staff_schedule_code"], schedule,
-                                               staff_break_windows)
-        daily_transitions = (
-            (shift.end_seconds, StaffScheduleEventName.SHIFT_ENDED),
-            (break_end, StaffScheduleEventName.BREAK_CLOSED),
-            (shift.start_seconds, StaffScheduleEventName.SHIFT_STARTED),
-            (break_start, StaffScheduleEventName.BREAK_OPENED),
-        )
-        for clock_time, event_name in daily_transitions:
-            due_at = day_start + clock_time
-            if due_at < now or (due_at == now and not include_current):
-                due_at += SECONDS_PER_DAY
-            transitions.append((due_at, person["id"], event_name.value,
-                                person["staff_schedule_code"]))
-    return transitions
-
-
-def _staff_is_on_shift(person, simulation_time, staff_break_windows=None):
-    schedule_code = person.get("staff_schedule_code")
-    if person.get("role") != "staff" or not schedule_code:
-        return False
-    _, duty_state, _ = staff_duty_context(schedule_code, simulation_time, staff_break_windows)
-    return duty_state != StaffDutyStateName.OFF_SHIFT
-
-
 def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runtime_state=None):
     """Yield serializable semantic state at each meaningful boundary.
 
@@ -279,83 +199,6 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             and activity.get("route_index", 0) < len(activity.get("route", []))
         }
         return locations_at_start, in_flight_at_start
-
-    def finalize_arrival_exposures(phase_time, phase_start):
-        if arrival_exposure_candidates:
-            phase_indices = [index for index, event in enumerate(state["events"])
-                             if event.get("time") == phase_time]
-            local_index_by_global = {global_index: local_index
-                                     for local_index, global_index in enumerate(phase_indices)}
-            phase_events = [state["events"][index] for index in phase_indices]
-            metadata_event_objects = [
-                (metadata, state["events"][metadata["event_index"]])
-                for metadata in state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY]
-                if metadata["event_index"] in local_index_by_global
-            ]
-            candidates_by_destination = defaultdict(list)
-            for candidate in arrival_exposure_candidates:
-                candidate["event_object"] = state["events"][candidate["event_index"]]
-                candidates_by_destination[candidate["destination"]].append(candidate)
-            arrival_priorities = []
-            for candidates in candidates_by_destination.values():
-                ordered_candidates = sorted(candidates, key=lambda item: (
-                    item["created_sequence"], str(item["activity_id"]),
-                ))
-                arrival_priorities.append([
-                    local_index_by_global[item["event_index"]]
-                    for item in ordered_candidates
-                ])
-            ordered_indices = _stable_same_time_event_order(phase_events, arrival_priorities)
-            ordered_events = [phase_events[index] for index in ordered_indices]
-            for global_index, event in zip(phase_indices, ordered_events):
-                state["events"][global_index] = event
-            event_index_by_object = {id(event): global_index
-                                     for global_index, event in zip(phase_indices, ordered_events)}
-            for candidate in arrival_exposure_candidates:
-                candidate["event_index"] = event_index_by_object[id(candidate["event_object"])]
-                candidate.pop("event_object", None)
-            for metadata, event in metadata_event_objects:
-                metadata["event_index"] = event_index_by_object[id(event)]
-
-        locations_at_start, in_flight_at_start = phase_start
-        departures = defaultdict(list)
-        for event_index, event in enumerate(state["events"]):
-            if (event.get("kind") == PersonHistoryEventName.DEPARTED.value
-                    and event.get("time") == phase_time):
-                departures[event.get("person_id")].append((
-                    event_index, event.get("from_location_code", event.get("location_id")),
-                ))
-        ordered = sorted(arrival_exposure_candidates, key=lambda item: (
-            item["destination"], item["created_sequence"], str(item["activity_id"]),
-        ))
-        earlier_arrivals = defaultdict(list)
-        for candidate in ordered:
-            destination = candidate["destination"]
-            arrival_index = candidate["event_index"]
-            recipients = {
-                person_id for person_id, location_id in locations_at_start.items()
-                if location_id == destination and person_id != candidate["person_id"]
-                and person_id not in in_flight_at_start
-                and not any(departed_location == destination and departure_index < arrival_index
-                            for departure_index, departed_location in departures.get(person_id, ()))
-            }
-            for earlier in earlier_arrivals[destination]:
-                if earlier["person_id"] == candidate["person_id"]:
-                    continue
-                left_before_arrival = any(
-                    departed_location == destination and departure_index < arrival_index
-                    for departure_index, departed_location in departures.get(earlier["person_id"], ())
-                )
-                if not left_before_arrival:
-                    recipients.add(earlier["person_id"])
-            state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].append({
-                "event_index": arrival_index,
-                "recipient_codes": sorted(recipients),
-            })
-            if candidate["final_route_arrival"]:
-                earlier_arrivals[destination].append(candidate)
-        state[PHYSICAL_EXPOSURE_RECIPIENTS_KEY].sort(key=lambda item: item["event_index"])
-        arrival_exposure_candidates.clear()
 
     connections_by_direction = {
         (item["origin"], item["destination"]): item
@@ -1491,7 +1334,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         phase_start = exposure_phase_start()
         while env.peek() == now:
             env.step()
-        finalize_arrival_exposures(now, phase_start)
+        finalize_arrival_exposures(state, arrival_exposure_candidates, now, phase_start)
         settle_due_preparations(now)
 
         scenario_event_kinds = {item.value for item in ScenarioEventName}
@@ -1661,7 +1504,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         phase_start = exposure_phase_start()
         while (env.peek() < next_time if capped_at_observation_end else env.peek() <= next_time):
             env.step()
-        finalize_arrival_exposures(next_time, phase_start)
+        finalize_arrival_exposures(state, arrival_exposure_candidates, next_time, phase_start)
         if not capped_at_observation_end and next_time == housekeeping_due:
             state["events"].append({"kind": HousekeepingDemandEventName.GENERATION_DUE.value,
                                     "time": next_time})
@@ -1934,7 +1777,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         finish_phase_start = exposure_phase_start()
         while env.peek() == next_time:
             env.step()
-        finalize_arrival_exposures(next_time, finish_phase_start)
+        finalize_arrival_exposures(state, arrival_exposure_candidates, next_time, finish_phase_start)
         settle_due_preparations(next_time)
         while env.peek() == next_time:
             env.step()
