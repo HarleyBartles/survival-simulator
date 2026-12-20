@@ -1,6 +1,6 @@
 # Hotel operations service-domain decomposition workstream JIT
 
-Status: PR #361 merged at `55b8645a014811a9a1be46b76c33f938f7ee53e7`, from main `9ca062fbc5092b74cb126509557bb93deccf4618`; exact-head Django and Frontend checks passed in run `50650916291`. The next rolling accumulation starts at `55b8645a`. Session 2's restaurant order/table-claim persistence and party-meal proposal-context operations are in the new candidate, along with Session 4's meal seat-wait projection. Their owner reviews and focused tests are preserved; the manager is completing the combined review and opening PR #362. `world.services` continues to own the Run transaction, event sequencing and subsequent kitchen work. No product policy/API/schema change is intended.
+Status: PR #361 merged at `55b8645a014811a9a1be46b76c33f938f7ee53e7`, from main `9ca062fbc5092b74cb126509557bb93deccf4618`; exact-head Django and Frontend checks passed in run `50650916291`. The next rolling accumulation starts at `55b8645a`. Session 2's restaurant order/table-claim persistence and party-meal proposal-context operations are in the new candidate, along with Session 4's meal seat-wait projection. Their owner reviews and focused tests are preserved; the combined exact-head review passed and PR #362 is open with hosted checks pending. `world.services` continues to own the Run transaction, event sequencing and subsequent kitchen work. No product policy/API/schema change is intended.
 
 ## Objective and ownership map
 
