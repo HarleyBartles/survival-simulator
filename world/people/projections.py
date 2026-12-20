@@ -6,7 +6,7 @@ from world.codex import (
     INTENTION_DEFINITIONS,
     NEED_MODEL_FIELDS,
 )
-from world.knowledge_projection import project_understanding
+from world.knowledge.projections import project_understanding
 from world.history.person_history import PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT
 from world.models import StaffTask
 from world.people.knowledge_reads import (

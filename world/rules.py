@@ -1,6 +1,5 @@
 """Deterministic eligibility and person-understanding projections."""
 
-import json
 from itertools import combinations, product
 from hashlib import sha256
 
@@ -50,7 +49,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          staff_work_fits_shift)
 from world.knowledge import (EvidencePredicate, NoticeInterpretationProjection,
                              NoticeObservationProjection)
-from world.knowledge_projection import json_value, project_knowledge, project_understanding
+from world.knowledge.projections import project_knowledge, project_understanding
 from world.room_use import personal_room_use_allowed
 from world.staff_work import staff_task_fits_schedule_window
 from world.decision_composition import (
