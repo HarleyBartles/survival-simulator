@@ -5760,6 +5760,60 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(api_meals[preparation.code]["cook_name"], replacement_cook.name)
         self.assertEqual(api_meals[preparation.code]["slot_number"], new_slot.slot_number)
 
+    def test_run_meal_service_projection_includes_paused_preparation_and_all_status_counts(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612209, provider="scripted")
+        task = add_kitchen_work_fixture(run)
+        request = run.meal_requests.get()
+        request.status = MealRequestStatusName.PREPARING.value
+        request.save(update_fields=["status"])
+        task.status = StaffTask.Status.PAUSED
+        task.owner = run.people.get(code="staff-cook-3")
+        task.save(update_fields=["status", "owner"])
+        slot = run.meal_cook_slots.order_by("id").first()
+        preparation = MealPreparation.objects.create(
+            run=run,
+            code="paused-api-projection-preparation",
+            sequence=1,
+            request=request,
+            active_request=request,
+            task=task,
+            slot=slot,
+            status=MealPreparation.Status.PAUSED,
+            started_at=run.simulation_time,
+            due_at=run.simulation_time + 900,
+            duration_seconds=900,
+            remaining_seconds=300,
+            causal_event=request.causal_event,
+        )
+
+        meal_service = serialize_run(run)["meal_service"]
+
+        self.assertEqual(
+            meal_service["orders"],
+            {
+                status.value: int(status.value == MealRequestStatusName.PREPARING.value)
+                for status in MealRequestStatusName
+            },
+        )
+        self.assertEqual(meal_service["unresolved_orders"], 1)
+        self.assertEqual(
+            meal_service["preparations"],
+            {
+                status.value: int(status == MealPreparation.Status.PAUSED)
+                for status in MealPreparation.Status
+            },
+        )
+        self.assertEqual(meal_service["active_preparations"], [{
+            "code": preparation.code,
+            "status": MealPreparation.Status.PAUSED,
+            "location": request.service_location.name,
+            "task_status": StaffTask.Status.PAUSED,
+            "cook_name": None,
+            "cook_person_id": None,
+            "slot_number": None,
+            "remaining_seconds": preparation.remaining_seconds,
+        }])
+
     def test_rostered_post_shift_cook_accepts_d1_takeover_without_resetting_deadline(self):
         run = create_storm_hotel_run(person_count=12, seed=202612116, provider="scripted")
         run.simulation_time = 18 * 3_600

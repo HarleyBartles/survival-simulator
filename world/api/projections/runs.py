@@ -7,17 +7,15 @@ from django.db.models import Count, Prefetch
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.codex import (
-    ActivityName,
     ActivityStageName,
     INTENTION_DEFINITIONS,
-    MealPreparationStatusName,
-    MealRequestStatusName,
     MealServiceEventName,
     NEED_MODEL_FIELDS,
     SECONDS_PER_DAY,
     StaffWorkOfferStatusName,
 )
 from world.connection_projections import _connection_state_snapshot
+from world.api.projections.meal_service import _meal_service_projection
 from world.api.projections.pending_decisions import (
     _decision_input_signals as _decision_input_signals,
     _latest_applied_decisions as _latest_applied_decisions,
@@ -196,43 +194,11 @@ def serialize_run(run):
         _event_payload(event)
         for event in run.events.select_related("location").order_by("-sequence")[:150]
     ][::-1]
-    order_counts = {
-        row["status"]: row["count"]
-        for row in run.meal_requests.values("status").annotate(
-            count=Count("pk"),
-        )
-    }
-    active_request_statuses = (
-        MealRequestStatusName.PENDING.value,
-        MealRequestStatusName.PREPARING.value,
-        MealRequestStatusName.READY.value,
+    meal_service = _meal_service_projection(
+        run=run,
+        locations=locations,
+        occupants_by_location=occupants_by_location,
     )
-    seats_in_use = {
-        row["service_location_id"]: row["count"]
-        for row in run.meal_requests.filter(
-            status__in=active_request_statuses,
-        )
-        .values("service_location_id")
-        .annotate(count=Count("pk"))
-    }
-    active_preparations = list(
-        run.meal_preparations.filter(
-            status__in=(
-                MealPreparationStatusName.PREPARING.value,
-                MealPreparationStatusName.PAUSED.value,
-            ),
-        )
-        .select_related(
-            "request__service_location", "task", "slot__cook", "occupied_slot__cook"
-        )
-        .order_by("sequence")
-    )
-    preparation_counts = {
-        row["status"]: row["count"]
-        for row in run.meal_preparations.values("status").annotate(
-            count=Count("pk"),
-        )
-    }
     reception_counts = {
         row["status"]: row["count"]
         for row in run.reception_service_requests.values("status").annotate(
@@ -420,55 +386,7 @@ def serialize_run(run):
             else None
         ),
         "events": events,
-        "meal_service": {
-            "orders": {
-                status.value: order_counts.get(status.value, 0)
-                for status in MealRequestStatusName
-            },
-            "unresolved_orders": sum(
-                order_counts.get(status, 0) for status in active_request_statuses
-            ),
-            "preparations": {
-                status.value: preparation_counts.get(status.value, 0)
-                for status in MealPreparationStatusName
-            },
-            "seats": [
-                {
-                    "location_code": location.code,
-                    "location_name": location.name,
-                    "occupants": occupants_by_location.get(location.code, 0),
-                    "in_use": seats_in_use.get(location.pk, 0),
-                    "capacity": location.capacities.get(ActivityName.EAT.value, 0),
-                }
-                for location in locations
-                if ActivityName.EAT.value in location.activities
-            ],
-            "active_preparations": [
-                {
-                    "code": item.code,
-                    "status": item.status,
-                    "location": item.request.service_location.name,
-                    "task_status": item.task.status,
-                    "cook_name": (
-                        item.occupied_slot.cook.name
-                        if hasattr(item, "occupied_slot")
-                        else None
-                    ),
-                    "cook_person_id": (
-                        item.occupied_slot.cook.code
-                        if hasattr(item, "occupied_slot")
-                        else None
-                    ),
-                    "slot_number": (
-                        item.occupied_slot.slot_number
-                        if hasattr(item, "occupied_slot")
-                        else None
-                    ),
-                    "remaining_seconds": item.remaining_seconds,
-                }
-                for item in active_preparations
-            ],
-        },
+        "meal_service": meal_service,
         "reception_service": {
             "capacity": run.reception_service_capacity,
             "service_seconds": run.reception_service_seconds,
