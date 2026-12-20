@@ -59,4 +59,4 @@ The complete three-factor study is blocked until the product owner defines, in a
 
 ## Handoff gates
 
-Refresh the source/contract audit if main advances or treatment semantics change. Obtain fresh independent review of the exact plan diff. Publish one draft documentation PR with title/body frozen before hosted CI; own required hosted checks through green and hand off the exact base/head, review and check evidence to the manager. Do not mark ready or merge.
+Refresh the source/contract audit if main advances or treatment semantics change. Obtain fresh independent review of the exact plan diff. Publish one draft documentation PR and keep its description accurate as the work changes; title/body-only edits skip test jobs in the current workflow. Own required hosted checks through green and hand off the exact base/head, review and check evidence to the manager. Do not mark ready or merge.
