@@ -263,6 +263,50 @@ class HotelRunApiTests(TestCase):
         self.assertFalse(any(item["kind"] == "reception_response_delivered"
                              for item in other_detail["events"]))
 
+    def test_reception_history_returns_newest_twelve_in_chronological_order(self):
+        run = create_run(person_count=12, seed=202612122, provider="scripted")
+        guest = run.people.get(code="guest-001")
+        reception = run.locations.get(code="reception")
+        first_event_sequence = run.events.order_by("-sequence").first().sequence + 1
+        request_codes = []
+
+        for ordinal in range(1, 14):
+            trigger = WorldEvent.objects.create(
+                run=run,
+                sequence=first_event_sequence + ordinal,
+                simulation_time=run.simulation_time,
+                kind="reception_inquiry_prompt_injected",
+                actors=[guest.code],
+                location=reception,
+            )
+            request_code = f"reception-cap-{ordinal:02d}"
+            inquiry = ReceptionInquiryNeed.objects.create(
+                run=run,
+                requester=guest,
+                code=f"road-question-{request_code}",
+                question_code="road_status",
+                trigger_event=trigger,
+                created_at=run.simulation_time,
+            )
+            ReceptionServiceRequest.objects.create(
+                run=run,
+                inquiry=inquiry,
+                code=request_code,
+                sequence=ordinal,
+                queued_at=run.simulation_time,
+                deadline_at=run.simulation_time + 600,
+                status=ReceptionServiceRequest.Status.QUEUED,
+                causal_event=trigger,
+            )
+            request_codes.append(request_code)
+
+        detail = self.client.get(reverse("people:detail", args=[run.pk, guest.code])).json()
+
+        self.assertEqual(
+            [item["id"] for item in detail["reception_service_history"]],
+            request_codes[-12:],
+        )
+
 
     def test_meal_seat_observation_is_projected_only_for_its_owner(self):
         run = create_run(person_count=20, seed=202612440, provider="scripted")
