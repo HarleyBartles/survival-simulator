@@ -1,6 +1,6 @@
 # Restaurant post-eating service completion extraction JIT
 
-Status: Proposed for exact-plan review; no source edits in this slice yet.
+Status: Exact-plan review PASS; implementation and exact-diff review are in progress.
 Exact owner base: `38d1216ef4ea5a70a13b073553403346656c75ab`.
 Current main: `9ca062fbc5092b74cb126509557bb93deccf4618`.
 Parent workstream: [Hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).

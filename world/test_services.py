@@ -1414,6 +1414,21 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(request.status, MealRequestStatusName.SERVED.value)
         self.assertLess(float(guest.hunger), 0.9)
         self.assertEqual(self.run.events.filter(kind=MealServiceEventName.SERVED.value).count(), 1)
+        served_event = self.run.events.get(
+            kind=MealServiceEventName.SERVED.value, payload__request_id=request.pk,
+        )
+        eating_completion = self.run.events.get(
+            kind=ActivityEventName.COMPLETED.value, activity_pk=self.activity.pk,
+        )
+        self.assertEqual(served_event.causal_event_sequence, eating_completion.sequence)
+        self.assertEqual(served_event.actors, [guest.code])
+        self.assertEqual(served_event.location_id, request.service_location_id)
+        self.assertEqual(served_event.payload, {
+            "request_id": request.pk,
+            "preparation_id": preparation.code,
+            "cook_id": cook.code,
+            "preparation_seconds": preparation.duration_seconds,
+        })
 
     def test_preparing_meal_survives_database_boundary_reconstruction(self):
         guest = self.person
