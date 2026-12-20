@@ -1,7 +1,7 @@
 # Reception staff-room expiry application JIT
 
-Status: fresh exact-plan review PASS at integration base `254f9e5772df5506c1994259cd53665647b4f2f9` / JIT candidate `387be18c`. Owner implementation is complete at `9800a93d`; the three focused suites passed 81/81, Django check and migration drift check passed, Ruff/compileall passed for changed module, and diff-check passed. Fresh exact-diff review is pending.
-Exact integration base: `254f9e5772df5506c1994259cd53665647b4f2f9` (manager-owned PR #363 candidate).
+Status: fresh exact-plan review PASS at integration base `67955ed16c1ad086e808522d75f29b9ab28a5e38` / JIT candidate `d5067c73`. Owner implementation is refreshed at `46adebd5`; the three focused suites pass 81/81 on this base. Django check, migration drift check, Ruff on the new module, compileall and diff-check pass. Fresh final exact-diff review is pending on owner head `527e9521`.
+Exact integration base: `67955ed16c1ad086e808522d75f29b9ab28a5e38` (manager-owned PR #363 candidate).
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md).
 
 ## Objective and boundary
@@ -16,9 +16,11 @@ Keep the operation inside the current Run-owned transaction. `advance_run` remai
 
 ## Exact source and test map
 
-At current PR #363 head `254f9e57`, the loops are in `world/services.py::advance_run` around lines 3215-3290. They follow persistence of engine and notice events and precede observation-window-end handling and the later party-meal/inquiry/service operation processing. Keep this exact phase and loop order. Do not move the adjacent `SERVICE_COMPLETED` request-delivery loop or the shared reception-task refill; Session 3 owns the completed-service response delivery operation.
+At current PR #363 head `67955ed1`, the loops remain in `world/services.py::advance_run` around lines 3215-3290. They follow persistence of engine and notice events and precede observation-window-end handling and the later party-meal/inquiry/service operation processing. Keep this exact phase and loop order. Do not move the adjacent `SERVICE_COMPLETED` request-delivery loop or the shared reception-task refill; Session 3 owns the completed-service response delivery operation.
 
 The coallocation loop locks a delivered `StaffRoomCoallocationRecipient` matching the request, deadline and current simulation time, marks it expired, then invokes `_finish_staff_room_coallocation` to close the request. The time-sharing loop locks either the delivered consent matching its persisted response deadline or the active proposal matching its interval end, then updates the consent where applicable and invokes `_finish_staff_room_time_share`. The room-offer loop resolves the already-persisted expiry-event sequence from `room_offer_expiry_sequences`, locks a pending matching `StaffRoomOffer`, marks it expired, loads the persisted expiry event and writes the owner's no-response Evidence. Existing stale/missing-event errors are part of the behavior.
+
+The exact `254f9e57..67955ed1` PR delta extracts `SERVICE_COMPLETED` delivery into `world.reception.service_delivery` and changes that later callsite in `advance_run`. It does not alter these three expiry loops or the following shared task refill. This current task remains disjoint from Session 3's delivered-response work.
 
 Keep `world.services._finish_staff_room_coallocation` and `_finish_staff_room_time_share` as callback boundaries resolved at the callsite and passed explicitly. These names preserve the current wrapper/patch surface. `world.reception.coallocation` and `world.reception.time_sharing` already own the domain transition helpers. The new module must not import `world.services`.
 
