@@ -33,9 +33,17 @@ Record the exception in the manager-owned handoff or coordination record, not th
 
 Hosted checks remain visible and continue to run, but the repository's `main` branch protection no longer makes their status a technical merge blocker. This is a process-controlled exception: normal merges still require both hosted checks green, and the manager owns every exception decision. No worker may infer merge authority from locally passing tests or review alone.
 
-## PR description and metadata freeze
+## PR metadata updates and validation
 
-Owners finalize the PR title and description before the first hosted run. Do not put run IDs or head hashes in the description; GitHub associates runs and commits with the PR. After CI starts, do not edit the title, description, or labels. Once checks are green on the exact head, keep PR metadata and state frozen except for the one-way draft-to-ready transition after local checks, fresh independent review, and hosted checks pass. Do not toggle draft state afterward. If a substantive correction is needed, push a new code head and obtain fresh CI and review on that head.
+Keep the PR title and description accurate as the work changes. Do not put run IDs or head hashes in the description; GitHub associates runs and commits with the PR. In the current workflow, title/body-only `edited` events start a workflow whose two test jobs are skipped by their job conditions. Their isolated concurrency group prevents a metadata-only workflow from cancelling an active code-validation run. Updating the description therefore does not require a new test run or a new code head. An edit to the PR base is different: it runs both test jobs and shares their concurrency group, so the new base validation supersedes an in-flight run.
+
+After local checks, fresh independent exact-head review and both required hosted checks pass, make the normal one-way draft-to-ready transition. The workflow does not run on `ready_for_review`, so that transition does not start duplicate checks. Do not toggle a ready PR back to draft as a routine workflow step. Any code change, including a correction needed after review, requires a new exact-head review and hosted checks; title/body corrections do not.
+
+## Rolling accumulation PRs for one large refactor
+
+When one authorized refactor is the only active workstream and several isolated owners are delivering substantial batches, keep one manager-owned accumulation PR open at a time. Owners hand off reviewed commits from isolated worktrees; the manager integrates batches sequentially, resolves source/plan conflicts, and owns the combined exact-head review and required hosted checks. Do not turn the stream into a separate PR per batch.
+
+Merge the accumulation PR at a substantial, stable checkpoint after the integrated head has fresh independent review and required checks green. Then fast-forward `main`, open the next accumulation PR from that exact main, and continue the same workstream there. This keeps a long refactor moving without leaving one oversized PR open indefinitely. At the first substantive commit in the successor PR, apply Completed Artifact Custody: retire only completed plans whose delivered outcome is present in main and promoted to its canonical home; keep active, future, mixed, and uncertain plans. Update the parent decomposition map and inbound links in that same successor slice.
 
 ## Procedures
 

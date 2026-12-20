@@ -161,7 +161,7 @@ Steps:
 - [ ] Do not provision a local database or helper: the assignment explicitly forbids resource use, and the standard worktree test helper starts a MySQL service. The hosted Django job must run the repository's full suite with --parallel 4 on its isolated CI database and pass on the exact PR head. Report the full-suite evidence as hosted CI, not a local pass.
 - [ ] Review ADRs only if the implementation affects a durable domain/API contract; this operations-only endpoint adds no simulation-domain contract and no schema.
 - [ ] Obtain a fresh independent read-only exact-head review. Fix findings, rerun relevant checks, freeze the candidate and repeat review.
-- [ ] Publish one draft PR with its title and description final before the first hosted CI run. The PR body must not contain head hashes or run IDs. Own both exact-head Django and Frontend checks through green; do not edit PR metadata after CI starts.
+- [ ] Publish one draft PR with an accurate title and description. The PR body must not contain head hashes or run IDs. Own both exact-head Django and Frontend checks through green; title/body-only edits skip test jobs in the current workflow.
 - [ ] Mark ready and hand off URL, exact base/head, review result, focused/local results, hosted check links, limitations, and confirmation that no simulation run/provider/model/resource was used.
 
 ### Manager review correction: cross-stage status badges
@@ -170,7 +170,7 @@ Steps:
 - [x] Render each shared operational slice's status with the existing dashboard badge and status-label mapping.
 - [x] Add a focused component test for active, pending, blocked, and done. The new test failed against the prior component because it rendered no status badge, then passed after the fix.
 - [x] Rerun frontend tests, lint, and production build after the correction (21 tests passed; lint/build passed).
-- [ ] Obtain a fresh independent review of the corrected exact head and rerun hosted checks through green before handoff. The earlier review and hosted run apply only to the initial PR head. Keep PR metadata unchanged and do not merge.
+- [ ] Obtain a fresh independent review of the corrected exact head and rerun hosted checks through green before handoff. The earlier review and hosted run apply only to the initial PR head. Keep PR metadata accurate as work changes and do not merge.
 
 ## Acceptance
 

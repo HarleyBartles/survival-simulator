@@ -91,7 +91,7 @@ After code is ready, coordinate the shared-record migration timing with the mana
 
 - Refresh this JIT and operating model to exact main; resolve all review findings in the same goal.
 - Validate all work-slices consumers, preservation mapping, OpenAPI/API privacy/security constraints, dashboard tests, applicable docs/link checks, lint/typecheck/build, and `git diff --check`.
-- Obtain fresh-context exact-head review and fixes. Freeze PR title/body before hosted CI, publish a draft, and own required hosted checks through green handoff for serialized integration. Do not merge.
+- Obtain fresh-context exact-head review and fixes. Publish an accurate draft PR and own required hosted checks through green handoff for serialized integration. Title/body-only edits skip test jobs in the current workflow. Do not merge.
 - Update only the Session 1 owner card and report exact worktree/base/head, docs/source scope, review/check evidence and next manager action.
 
 ## Stop conditions
