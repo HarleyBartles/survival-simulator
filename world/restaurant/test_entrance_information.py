@@ -9,7 +9,7 @@ from world.codex import (
 from world.decision import DecisionError
 from world.knowledge import EvidencePredicate
 from world.models import (
-    Activity, Boundary, Connection, DecisionRequest, Evidence, Person, Run, WorldEvent,
+    Activity, Boundary, DecisionRequest, Evidence, Person, Run, WorldEvent,
 )
 from world.scenario import (
     INJECTED_LOCKED_RESTAURANT_ENTRANCE_SCENARIO, create_storm_hotel_run,
