@@ -1,6 +1,6 @@
 # `advance_run` paired connection-door state reconciliation JIT
 
-Status: proposed implementation child of the active Run lifecycle workstream. Exact source base: shared integration head `73778cff1d2c5f22031a28b65a0bea4608a53680`. Owner branch: `codex/world-services-next-lifecycle-20261220`.
+Status: implementation candidate in the active Run lifecycle workstream. Exact source base: shared integration head `73778cff1d2c5f22031a28b65a0bea4608a53680`. Owner branch: `codex/world-services-next-lifecycle-20261220`.
 
 ## Bounded responsibility
 
@@ -10,11 +10,11 @@ Keep `advance_run` responsible for the outer atomic transaction, Run-first lock/
 
 ## Exact source map and behavior
 
-At exact base `73778cff1d2c5f22031a28b65a0bea4608a53680`, `advance_run` starts at `world/services.py:5867`; its main `transaction.atomic` begins at 5957. The candidate block is `world/services.py:6094-6174`. It locks every `current_run.connections` row with `select_for_update().select_related("origin", "destination")`, builds both direction lookups, then processes only the four restaurant/connection door transition kinds sorted by `(simulation_time, sequence)`.
+At exact base `73778cff1d2c5f22031a28b65a0bea4608a53680`, `advance_run` starts at `world/services.py:5867`; its main `transaction.atomic` begins at 5957. The source block is `world/services.py:6094-6174`; it is now implemented in the working tree as `world/runtime/advance_connections.py` and called at the same position. It locks every `current_run.connections` row with `select_for_update().select_related("origin", "destination")`, builds both direction lookups, then processes only the four restaurant/connection door transition kinds sorted by `(simulation_time, sequence)`.
 
 Preserve the existing validation order and errors: require two distinct string endpoints; require restaurant transitions to identify the restaurant entrance; derive canonical door identity and static geometry; require both same-Run reciprocal connection rows with identical expected geometry and the expected prior locked/unlocked state; validate each engine result has a reciprocal direction and matching boolean state; then apply the state and bulk-update all locked rows. Keep the current `connection_states` initialization and transition sequence behavior, including multiple ordered transitions. Preserve the existing behavior when there are no door transitions, including the connection-row lock/query and bulk-update call.
 
-The candidate helper accepts `current_run`, `event_rows`, `result`, `locations_by_code`, and the connection model / door-identity / geometry collaborators explicitly. Pass `Connection`, `_connection_door_identity`, and `doorway_between` from `world.services` at the call site so the existing service lookup and patch path remains available. Import only stable event kinds and `DecisionError` in the new module. Do not import `world.services`, add a service locator, narrow the locked queryset, or move blocked-attempt causal linkage into this child.
+The helper accepts `current_run`, `event_rows`, `result`, `locations_by_code`, and the connection model / door-identity / geometry collaborators explicitly. The current call passes `Connection`, `_connection_door_identity`, and `doorway_between` from `world.services`, preserving the service lookup and patch path. It imports only stable event kinds and `DecisionError`; it does not import `world.services`, use a service locator, narrow the locked queryset, or move blocked-attempt causal linkage into this child.
 
 ## Transaction, ordering and compatibility
 
