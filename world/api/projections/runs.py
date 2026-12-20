@@ -32,6 +32,7 @@ from world.models import (
     ReceptionServiceRequest,
     RoomVisitRequest,
     RoomVisitResponse,
+    Run,
     StaffTask,
     WorldEvent,
 )
@@ -64,6 +65,33 @@ def _event_payload(event):
         "causal_decision_id": event.causal_decision_id,
         "payload": payload,
     }
+
+
+def run_list_summaries():
+    """Return the bounded, newest-first API summary rows for the run picker."""
+    return [
+        {
+            "id": run.pk,
+            "scenario": run.scenario,
+            "status": run.status,
+            "simulation_time": run.simulation_time,
+            "clock": clock_label(run.simulation_time),
+            "provider": run.provider,
+            "seed": run.seed,
+            "meal_slot_capacity": run.meal_slot_capacity,
+            "meal_preparation_seconds": run.meal_preparation_seconds,
+            "guest_room_cleaning_seconds": run.guest_room_cleaning_seconds,
+            "schedule": run.schedule,
+            "observation_end_seconds": run.observation_end_seconds,
+            "staff_room_offer_response_seconds": run.staff_room_offer_response_seconds,
+            "staff_room_count": run.staff_room_count,
+            "staff_room_time_sharing_enabled": run.staff_room_time_sharing_enabled,
+            "restaurant_table_capacities": list(
+                run.restaurant_tables.order_by("code").values_list("seat_capacity", flat=True)
+            ),
+        }
+        for run in Run.objects.order_by("-id")[:50]
+    ]
 
 
 def _run_event_history_page(*, run_id, limit, before_sequence):

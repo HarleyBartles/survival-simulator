@@ -29,7 +29,7 @@ from world.map_layout import SELECTED_MARKER_RADIUS, doorway_between, grid_capac
 from world.models import (Activity, AdvanceProviderWork, Boundary, DecisionRequest, Evidence, Location,
                           MealRequest, Person,
                           ProviderInvocation, ProviderSubmission, ReceptionInquiryNeed, ReceptionServiceRequest,
-                          RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
+                          RestaurantTable, RoomVisitRequest, RoomVisitResponse, Run, RunCommand, RunRuntimeLease,
                           StaffTask, StaffWorkOffer, WorldEvent)
 from world.run_runtime_worker import RunRuntimeWorker
 from world.run_runtime_commands import (RunRuntimeOwnershipError, acquire_run_lease,
@@ -313,6 +313,57 @@ class NoticeInterpretationProjectionTests(TestCase):
 
 
 class HotelRunApiTests(TestCase):
+    def test_run_list_is_newest_first_capped_and_orders_tables_by_code(self):
+        created_runs = [
+            Run.objects.create(seed=seed, scenario=f"summary-{seed}")
+            for seed in range(51)
+        ]
+        selected = created_runs[-1]
+        selected.scenario = "management_coverage_control"
+        selected.status = Run.Status.PAUSED
+        selected.simulation_time = 36_123
+        selected.provider = "scripted"
+        selected.seed = 12_345
+        selected.meal_slot_capacity = 4
+        selected.meal_preparation_seconds = 900
+        selected.guest_room_cleaning_seconds = 900
+        selected.schedule = {"summary-test": "preserved"}
+        selected.observation_end_seconds = 40_000
+        selected.staff_room_offer_response_seconds = 2_400
+        selected.staff_room_count = 6
+        selected.staff_room_time_sharing_enabled = True
+        selected.save()
+        RestaurantTable.objects.create(run=selected, code="a-table", seat_capacity=8)
+        RestaurantTable.objects.create(run=selected, code="b-table", seat_capacity=2)
+
+        response = self.client.get(reverse("run-list"))
+
+        self.assertEqual(response.status_code, 200, response.json())
+        rows = response.json()["runs"]
+        self.assertEqual(len(rows), 50)
+        self.assertEqual([row["id"] for row in rows], sorted(
+            (run.pk for run in created_runs), reverse=True
+        )[0:50])
+        self.assertNotIn(created_runs[0].pk, [row["id"] for row in rows])
+        self.assertEqual(rows[0], {
+            "id": selected.pk,
+            "scenario": "management_coverage_control",
+            "status": Run.Status.PAUSED,
+            "simulation_time": 36_123,
+            "clock": "10:02:03",
+            "provider": "scripted",
+            "seed": 12_345,
+            "meal_slot_capacity": 4,
+            "meal_preparation_seconds": 900,
+            "guest_room_cleaning_seconds": 900,
+            "schedule": {"summary-test": "preserved"},
+            "observation_end_seconds": 40_000,
+            "staff_room_offer_response_seconds": 2_400,
+            "staff_room_count": 6,
+            "staff_room_time_sharing_enabled": True,
+            "restaurant_table_capacities": [8, 2],
+        })
+
     def test_reception_capacity_is_persisted_and_ready_settings_are_partial_and_frozen(self):
         default_response = self.client.post(
             reverse("run-list"), data=json.dumps({"provider": "scripted", "seed": 22061}),
