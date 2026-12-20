@@ -15,7 +15,8 @@ class RunOperationContext:
     """Identity and fencing inputs for one Run-owned SQL operation."""
 
     run_id: int | None
-    operation: Literal["continue", "runtime_reconstruction", "apply_boundary"]
+    operation: Literal["continue", "runtime_reconstruction", "apply_boundary",
+                       "advance_completion"]
     expected_revision: int | None = None
     owner_id: UUID | None = None
     fencing_generation: int | None = None

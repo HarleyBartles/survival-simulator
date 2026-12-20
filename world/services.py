@@ -87,6 +87,7 @@ from world.run_lifecycle import (
 )
 from world.run_unit_of_work import RunOperationContext, run_unit_of_work
 from world.runtime.advance import prepare_advance_boundary
+from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -6002,58 +6003,19 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     if outcome.disposition == "replayed":
         return outcome.replay_response
     if result.get("no_future_work"):
-        with transaction.atomic():
-            current_run = Run.objects.select_for_update().get(pk=run.pk)
-            if current_run.revision != source_revision:
-                raise DecisionError("stale_state", "The run changed while SimPy was advancing")
-            if owner_id is not None:
-                from world.run_runtime_commands import assert_run_lease_locked
-                assert_run_lease_locked(run.pk, owner_id, fencing_generation)
-            locations_by_code = {location.code: location for location in current_run.locations.all()}
-            created_notice_posts = _persist_manager_notice_distributions(
-                current_run, result.get("_manager_notice_distributions", []), locations_by_code,
-            )
-            _record_typed_notice_observations(
-                current_run, result, [], typed_notice_posts_before, created_notice_posts,
-            )
-            pending_boundary = Boundary.objects.filter(run=current_run).exclude(
-                status__in=(Boundary.Status.APPLIED, Boundary.Status.STALE),
-            ).exists()
-            updates = []
-            if created_notice_posts:
-                current_run.revision += 1
-                updates.append("revision")
-            if not pending_boundary:
-                for proposal in StaffRoomCoallocationRequest.objects.select_for_update().filter(
-                        run=current_run, status=StaffRoomCoallocationRequest.Status.PENDING,
-                ).order_by("id"):
-                    _finish_staff_room_coallocation(
-                        proposal, StaffRoomCoallocationRequest.Status.NOT_COMPLETED,
-                        current_run.simulation_time,
-                    )
-                for proposal in StaffRoomTimeShareRequest.objects.select_for_update().filter(
-                        run=current_run, status__in=[StaffRoomTimeShareRequest.Status.PENDING_HOLDER,
-                                                     StaffRoomTimeShareRequest.Status.PENDING_REQUESTER,
-                                                     StaffRoomTimeShareRequest.Status.APPROVED],
-                ).order_by("requested_at", "id"):
-                    _finish_staff_room_time_share(
-                        proposal, StaffRoomTimeShareRequest.Status.NOT_COMPLETED,
-                        current_run.simulation_time,
-                    )
-                current_run.status = Run.Status.COMPLETE
-                updates.append("status")
-                if current_run.observation_boundary_pending_at == current_run.simulation_time:
-                    current_run.observation_boundary_pending_at = None
-                    updates.append("observation_boundary_pending_at")
-            if updates:
-                current_run.save(update_fields=updates)
-            command_result = {"simulation_time": current_run.simulation_time,
-                              "event_count": 0, "no_future_work": True}
-            if command_id is not None:
-                from world.run_runtime_commands import complete_run_command_locked
-                complete_run_command_locked(
-                    current_run, command_id, owner_id, fencing_generation, command_result,
-                )
+        complete_advance_when_no_future_work(
+            run,
+            source_revision=source_revision,
+            owner_id=owner_id,
+            fencing_generation=fencing_generation,
+            command_id=command_id,
+            result=result,
+            typed_notice_posts_before=typed_notice_posts_before,
+            persist_manager_notice_distributions=_persist_manager_notice_distributions,
+            record_typed_notice_observations=_record_typed_notice_observations,
+            finish_staff_room_coallocation=_finish_staff_room_coallocation,
+            finish_staff_room_time_share=_finish_staff_room_time_share,
+        )
         if runtime is not None:
             runtime.invalidate()
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}

@@ -39,6 +39,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           MealPreparation, MealRequest, Person, ReceptionInquiryNeed, RestaurantTable,
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           PhysicalExposureCandidate, Run, StaffRoomAllocation, StaffTask,
+                          StaffRoomCoallocationRequest, StaffRoomCoallocationUpdate,
                           StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
@@ -48,6 +49,7 @@ from world.services import (_apply_boundary, _apply_meal_preparation_started,
                              create_run as _create_run,
                              create_run_runtime,
                              create_room_visit_request, freeze_decisions, resolve_decisions,
+                             _finish_staff_room_coallocation,
                              _suppress_persisted_restaurant_passage_replays,
                              DECISION_CLAIM_LEASE, OPEN_ACTIVITY_STATUSES,
                              route_between, serialize_person, _adjacency, _knowledge_for_people,
@@ -6104,6 +6106,66 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         run.refresh_from_db()
         self.assertTrue(result["no_future_work"])
         self.assertEqual(run.status, run.Status.COMPLETE)
+
+    def test_new_pending_boundary_prevents_no_future_work_completion(self):
+        run = create_run(person_count=12, seed=202612091, provider="scripted")
+        resolve_decisions(run)
+
+        def discover_boundary_during_advance(_snapshot, **_kwargs):
+            previous_sequence = run.boundaries.aggregate(value=Max("sequence"))["value"] or 0
+            Boundary.objects.create(
+                run=run,
+                sequence=previous_sequence + 1,
+                simulation_time=run.simulation_time,
+                base_revision=run.revision,
+            )
+            return {"no_future_work": True}
+
+        with patch("world.services.advance_to_next_boundary",
+                   side_effect=discover_boundary_during_advance), \
+                patch("world.run_runtime_commands.complete_run_command_locked") as complete_command:
+            result = advance_run(run, command_id=421)
+
+        run.refresh_from_db()
+        boundary = run.boundaries.latest("sequence")
+        self.assertTrue(result["no_future_work"])
+        self.assertEqual(boundary.status, Boundary.Status.FROZEN)
+        self.assertNotEqual(run.status, Run.Status.COMPLETE)
+        complete_command.assert_called_once_with(
+            run, 421, None, None,
+            {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True},
+        )
+
+    def test_terminal_completion_rolls_back_coallocation_updates_on_failure(self):
+        run = create_run(person_count=12, seed=202612092, provider="scripted")
+        resolve_decisions(run)
+        requester = run.people.filter(role=Person.Role.STAFF).order_by("id").first()
+        room = run.locations.order_by("code").first()
+        request = StaffRoomCoallocationRequest.objects.create(
+            run=run,
+            code="terminal-rollback-fixture",
+            requester=requester,
+            room=room,
+            requested_at=run.simulation_time,
+            source_event_sequence=run.events.aggregate(value=Max("sequence"))["value"] or 0,
+        )
+        original_finish = _finish_staff_room_coallocation
+
+        def finish_then_fail(*args, **kwargs):
+            original_finish(*args, **kwargs)
+            raise RuntimeError("injected terminalization failure")
+
+        with patch("world.services.advance_to_next_boundary", return_value={"no_future_work": True}), \
+                patch("world.services._finish_staff_room_coallocation", side_effect=finish_then_fail):
+            with self.assertRaisesRegex(RuntimeError, "injected terminalization failure"):
+                advance_run(run)
+
+        request.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(request.status, StaffRoomCoallocationRequest.Status.PENDING)
+        self.assertIsNone(request.resolved_at)
+        self.assertFalse(StaffRoomCoallocationUpdate.objects.filter(request=request).exists())
+        self.assertNotEqual(run.status, Run.Status.COMPLETE)
 
     def test_same_time_pressure_events_freeze_one_decision_per_eligible_person(self):
         run = create_run(person_count=12, seed=20261209, provider="scripted")
