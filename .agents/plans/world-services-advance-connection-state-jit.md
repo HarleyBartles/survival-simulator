@@ -1,6 +1,6 @@
 # `advance_run` paired connection-door state reconciliation JIT
 
-Status: implementation candidate in the active Run lifecycle workstream. Exact refreshed source base: shared integration head `ec4d7e1eeeaf1035f41102be000ae586bee99cc6`. Owner branch: `codex/world-services-next-lifecycle-20261220`.
+Status: completed; source extraction integrated on PR #356 at shared head `c96dc00f` as commit `0c08bc47`. The current shared descendant is `baf389d2`; it changes planning documents only relative to c96. The exact reviewed source base was `ec4d7e1eeeaf1035f41102be000ae586bee99cc6`; source behavior and validation are recorded below.
 
 ## Bounded responsibility
 
