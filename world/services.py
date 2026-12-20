@@ -99,6 +99,7 @@ from world.notice_observations import (
     notice_audience_allows_owner as _notice_audience_allows_owner_impl,
     physical_exposure_candidate_inputs_for_run as _physical_exposure_candidate_inputs_impl,
     record_candidate_notice_observations as _record_candidate_notice_observations_impl,
+    record_guest_notice_read_history as _record_guest_notice_read_history_impl,
     record_notice_observation as _record_notice_observation_impl,
     record_typed_notice_observations as _record_typed_notice_observations_impl,
 )
@@ -4392,6 +4393,15 @@ def _record_notice_observation(run, owner, post, trigger_event, trigger_kind, tr
     )
 
 
+def _record_guest_notice_read_history(
+        run, item, read, boundary_first_event_sequence, people_by_code, locations_by_code):
+    return _record_guest_notice_read_history_impl(
+        run, item, read, boundary_first_event_sequence, people_by_code, locations_by_code,
+        world_event_model=WorldEvent, notice_post_model=NoticeBoardPost,
+        evidence_model=Evidence, record_observation=_record_notice_observation,
+    )
+
+
 def _physical_exposure_candidate_inputs_for_run(run, engine_event_rows):
     return _physical_exposure_candidate_inputs_impl(
         run, engine_event_rows, world_event_model=WorldEvent,
@@ -5853,47 +5863,10 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             reception_work_review_codes.update(eligible_codes)
         for item in result["events"]:
             read = item.get("notice_read_result")
-            if read is None:
-                continue
-            completion = current_run.events.filter(
-                sequence__gte=boundary_first_event_sequence,
-                kind=ActivityEventName.COMPLETED.value,
-                payload__activity_id=item["activity_id"],
-            ).order_by("sequence").first()
-            if completion is None:
-                raise ValueError("A notice read requires its persisted activity completion event")
-            reader = people_by_code[read["reader_code"]]
-            notice_event = (current_run.events.filter(sequence=read["notice_event_sequence"]).first()
-                            if read["notice_event_sequence"] is not None else None)
-            read_event = WorldEvent.objects.create(
-                run=current_run,
-                sequence=(current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
-                simulation_time=item["time"], kind=NoticeEventName.READ.value,
-                actors=[reader.code], location=locations_by_code["reception"],
-                causal_event_sequence=completion.sequence,
-                causal_decision=completion.causal_decision,
-                payload={"board_id": NOTICE_BOARD_ID, "reader_code": reader.code,
-                         "notice_event_sequence": read["notice_event_sequence"],
-                         "activity_id": str(item["activity_id"])},
-            )
-            read_post = NoticeBoardPost.objects.select_related("posted_event").filter(
-                run=current_run, posted_event__sequence=read["notice_event_sequence"],
-                board_id=NoticeBoardId.RECEPTION.value, audience=NoticeAudience.PUBLIC.value,
-            ).first()
-            if read_post is not None:
-                _record_notice_observation(
-                    current_run, reader, read_post, read_event, "explicit_guest_read",
-                    f"activity:{item['activity_id']}",
-                )
-            interpretation = read["interpretation"]
-            if interpretation is not None:
-                Evidence.objects.create(
-                    run=current_run, owner=reader, subject_kind=EvidenceSubjectKind.EVENT.value,
-                    subject_code=(f"notice:{notice_event.sequence}" if notice_event else "empty-board"),
-                    predicate=EvidencePredicate.NOTICE_INTERPRETATION.value,
-                    value={"text": read["text"], **interpretation},
-                    kind=EvidenceKind.OBSERVED.value, source="notice_read_interpretation",
-                    learned_at=item["time"], effective_at=item["time"], event=read_event,
+            if read is not None:
+                _record_guest_notice_read_history(
+                    current_run, item, read, boundary_first_event_sequence,
+                    people_by_code, locations_by_code,
                 )
         for item in result["events"]:
             generation = item.get("notice_result")

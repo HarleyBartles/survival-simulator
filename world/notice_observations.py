@@ -4,9 +4,11 @@ from django.db.models import Max
 
 from world.codex import (
     NOTICE_BOARD_DEFINITIONS,
+    ActivityEventName,
     NoticeAudience,
     NoticeBoardId,
     NoticeEventName,
+    NOTICE_BOARD_ID,
     PersonHistoryEventName,
 )
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
@@ -78,6 +80,53 @@ def record_notice_observation(
         learned_at=trigger_event.simulation_time, effective_at=trigger_event.simulation_time,
     )
     return event
+
+
+def record_guest_notice_read_history(
+        run, item, read, boundary_first_event_sequence, people_by_code, locations_by_code, *,
+        world_event_model=WorldEvent, notice_post_model=NoticeBoardPost,
+        evidence_model=Evidence, record_observation=record_notice_observation):
+    completion = run.events.filter(
+        sequence__gte=boundary_first_event_sequence,
+        kind=ActivityEventName.COMPLETED.value,
+        payload__activity_id=item["activity_id"],
+    ).order_by("sequence").first()
+    if completion is None:
+        raise ValueError("A notice read requires its persisted activity completion event")
+    reader = people_by_code[read["reader_code"]]
+    notice_event = (run.events.filter(sequence=read["notice_event_sequence"]).first()
+                    if read["notice_event_sequence"] is not None else None)
+    read_event = world_event_model.objects.create(
+        run=run,
+        sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+        simulation_time=item["time"], kind=NoticeEventName.READ.value,
+        actors=[reader.code], location=locations_by_code["reception"],
+        causal_event_sequence=completion.sequence,
+        causal_decision=completion.causal_decision,
+        payload={"board_id": NOTICE_BOARD_ID, "reader_code": reader.code,
+                 "notice_event_sequence": read["notice_event_sequence"],
+                 "activity_id": str(item["activity_id"])},
+    )
+    read_post = notice_post_model.objects.select_related("posted_event").filter(
+        run=run, posted_event__sequence=read["notice_event_sequence"],
+        board_id=NoticeBoardId.RECEPTION.value, audience=NoticeAudience.PUBLIC.value,
+    ).first()
+    if read_post is not None:
+        record_observation(
+            run, reader, read_post, read_event, "explicit_guest_read",
+            f"activity:{item['activity_id']}",
+        )
+    interpretation = read["interpretation"]
+    if interpretation is not None:
+        evidence_model.objects.create(
+            run=run, owner=reader, subject_kind=EvidenceSubjectKind.EVENT.value,
+            subject_code=(f"notice:{notice_event.sequence}" if notice_event else "empty-board"),
+            predicate=EvidencePredicate.NOTICE_INTERPRETATION.value,
+            value={"text": read["text"], **interpretation},
+            kind=EvidenceKind.OBSERVED.value, source="notice_read_interpretation",
+            learned_at=item["time"], effective_at=item["time"], event=read_event,
+        )
+    return read_event
 
 
 def physical_exposure_candidate_inputs_for_run(

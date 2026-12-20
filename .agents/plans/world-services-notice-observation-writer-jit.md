@@ -1,6 +1,6 @@
 # `world.services` notice-observation writer extraction JIT
 
-Status: active implementation slice, exact base `1bc49ce7b8e0eb92d427316be7e9596b1cdb5f04` on `codex/repo-decomposition-integration`. The `4833636b..1bc49ce7` integration delta adds the pending-decision API projection and planning docs; `world/services.py`, runtime callers, and the notice behavior tests are unchanged.
+Status: completed and integrated on PR #356 at exact shared head 1b8d295d6c4dbb5b9d3ea7d87bfc26f245b0eac5; owner commit 8c37185983dd5add77600d6b2ff413829bd26866. Focused tests passed 20/20 on base 1bc49ce7 before manager integration.
 
 ## Goal
 
