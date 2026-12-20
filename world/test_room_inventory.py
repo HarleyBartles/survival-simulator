@@ -20,7 +20,7 @@ from world.room_inventory import (
 )
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
-from world.services import _snapshot, advance_run, create_run, resolve_decisions
+from world.services import _snapshot, create_run
 from world.codex import ActivityKindName, ActivityStageName
 from world.engine import advance_to_next_boundary
 from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
@@ -409,7 +409,7 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
     def test_run_inspection_exposes_bedroom_capacity_and_null_for_nonbedrooms(self):
         run = self.make_test_run()
 
-        response = self.client.get(reverse("run-detail", args=[run.pk]))
+        response = self.client.get(reverse("runs:detail", args=[run.pk]))
 
         self.assertEqual(response.status_code, 200)
         locations = {location["id"]: location for location in response.json()["locations"]}
@@ -427,12 +427,12 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
         before_revision = run.revision
         before_events = run.events.count()
 
-        response = self.client.get(reverse("run-detail", args=[run.pk]))
+        response = self.client.get(reverse("runs:detail", args=[run.pk]))
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["bootstrap_ruleset"], "storm-hotel-bootstrap-v13")
         for index, endpoint in enumerate(
-                ("run-resolve", "run-advance", "run-pause", "run-resume"), 1):
+                ("runs:resolve", "runs:advance", "runs:pause", "runs:resume"), 1):
             api_response = self.client.post(reverse(endpoint, args=[run.pk]), data="{}",
                                             content_type="application/json",
                                             HTTP_IDEMPOTENCY_KEY=f"legacy-state-change-{index}")

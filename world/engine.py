@@ -9,6 +9,7 @@ from world.engine_event_ordering import (stable_same_time_event_order as
                                          _stable_same_time_event_order)  # noqa: F401
 from world.engine_arrival_exposures import (PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
                                            finalize_arrival_exposures)
+from world.engine_bedroom_admission import BedroomAdmissionCoordinator
 from world.engine_staff_schedule_policy import (_break_window, _staff_is_on_shift,
                                                 _staff_schedule_transitions)
 
@@ -283,23 +284,6 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             >= len(activity.get("route", [])),
         })
 
-    def travel_reaches_destination_at_time(activity, batch_time, destination_id):
-        if (activity["status"] not in (ActivityStatusName.RUNNING.value,
-                                        ActivityStatusName.WAITING_RESOURCE.value)
-                or activity.get("stage") != ActivityStageName.TRAVEL.value
-                or activity.get("_stage_due_at") != batch_time):
-            return False
-        route = activity.get("route", [])
-        index = activity.get("route_index", 0)
-        for route_position in range(index, len(route)):
-            segment = route[route_position]
-            if route_position > index and segment.get("seconds") != 0:
-                return False
-            segment_destination = segment.get("to") or segment.get("destination")
-            if segment_destination == destination_id:
-                return True
-        return False
-
     def queue_person_location(person, destination, activity, *, departure_recorded=False):
         # Location transitions are synchronous and never wait on arrivals at a
         # different destination. Room capacity has its own ordered admission
@@ -426,97 +410,23 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         if (person["id"] not in in_transit_people
                 and _is_personal_room_occupant(person, location)):
             personal_room_occupants[location["id"]].add(person["id"])
-    bedroom_admission_batches = {}
+    def fail_bedroom_admission(person, activity, location, batch_time):
+        record_activity_change(activity, status=ActivityStatusName.FAILED.value)
+        activity["remaining_seconds"] = 0
+        activity["resource_requested_at"] = None
+        activity["open_token"] = None
+        state["events"].append({
+            "kind": ActivityEventName.FAILED.value, "time": batch_time,
+            "person_id": person["id"], "activity_id": activity["id"],
+            "activity_code": activity["activity_code"],
+            "location_id": location["id"],
+            "reason_code": ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value,
+        })
 
-    def resolve_bedroom_admission_batch(batch_key, batch):
-        batch_time, room_id = batch_key
-        last_wait_signature = None
-        unchanged_waits = 0
-        while True:
-            yield env.timeout(0)
-            queued = [item for item in batch["candidates"] if not item["resolved"]]
-            batch_activity_ids = {item["activity"]["id"] for item in batch["candidates"]}
-            pending_travel = [
-                activity
-                for activity in active
-                if activity["id"] not in batch_activity_ids
-                and activity["status"] in (ActivityStatusName.RUNNING.value,
-                                            ActivityStatusName.WAITING_RESOURCE.value)
-                and travel_reaches_destination_at_time(activity, batch_time, room_id)
-            ]
-            pending_keys = [(activity["person_id"], str(activity["id"]))
-                            for activity in pending_travel]
-            first_pending_key = min(pending_keys, default=None)
-            eligible = [item for item in queued
-                        if first_pending_key is None
-                        or (item["person"]["id"], str(item["activity"]["id"])) < first_pending_key]
-            if not eligible:
-                if not queued:
-                    # A higher-key traveler may reach this room later, but no
-                    # queued decision depends on it now. Retire this resolver;
-                    # that traveler will start a fresh batch when it arrives.
-                    bedroom_admission_batches.pop(batch_key, None)
-                    return
-                signature = (
-                    tuple(sorted((item["person"]["id"], str(item["activity"]["id"]))
-                                 for item in queued)),
-                    tuple(sorted((activity["person_id"], str(activity["id"]),
-                                  activity.get("route_index"), activity.get("status"),
-                                  activity.get("stage"), activity.get("_stage_due_at"),
-                                  people[activity["person_id"]].get("location_id"))
-                                 for activity in pending_travel)),
-                    len(state["events"]),
-                )
-                if signature == last_wait_signature:
-                    unchanged_waits += 1
-                else:
-                    unchanged_waits = 0
-                    last_wait_signature = signature
-                if unchanged_waits >= max(8, len(active) * 2):
-                    raise RuntimeError(
-                        "Bedroom admission stalled while waiting for a lower-priority same-time traveler"
-                    )
-                continue
-            last_wait_signature = None
-            unchanged_waits = 0
-            for candidate in sorted(eligible, key=lambda item: (
-                    item["person"]["id"], str(item["activity"]["id"]))):
-                activity = candidate["activity"]
-                person = candidate["person"]
-                location = candidate["location"]
-                occupants = personal_room_occupants[location["id"]]
-                if len(occupants) >= location["occupant_capacity"]:
-                    record_activity_change(activity, status=ActivityStatusName.FAILED.value)
-                    activity["remaining_seconds"] = 0
-                    activity["resource_requested_at"] = None
-                    activity["open_token"] = None
-                    state["events"].append({
-                        "kind": ActivityEventName.FAILED.value, "time": batch_time,
-                        "person_id": person["id"], "activity_id": activity["id"],
-                        "activity_code": activity["activity_code"],
-                        "location_id": location["id"],
-                        "reason_code": ActivityFailureReason.BEDROOM_OCCUPANCY_FULL.value,
-                    })
-                    candidate["admitted"] = False
-                else:
-                    occupants.add(person["id"])
-                    candidate["admitted"] = True
-                candidate["resolved"] = True
-                candidate["done"].succeed()
-
-    def queue_bedroom_admission(person, activity, location):
-        batch_time = env.now
-        batch_key = (batch_time, location["id"])
-        batch = bedroom_admission_batches.get(batch_key)
-        if batch is None:
-            batch = {"candidates": []}
-            bedroom_admission_batches[batch_key] = batch
-            env.process(resolve_bedroom_admission_batch(batch_key, batch))
-        candidate = {"person": person, "activity": activity, "location": location,
-                     "admitted": None, "resolved": False, "done": env.event()}
-        batch["candidates"].append(candidate)
-        yield candidate["done"]
-        return candidate["admitted"]
+    bedroom_admission = BedroomAdmissionCoordinator(
+        env, people, active, personal_room_occupants, state["events"],
+        fail_bedroom_admission,
+    )
 
     processes = {}
     completed_activities = []
@@ -681,7 +591,9 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                         and activity.get("kind") == ActivityKindName.PERSONAL_ACTIVITY.value
                         and destination is not None
                         and destination.get("sleeping_capacity") is not None):
-                    admitted = yield from queue_bedroom_admission(person, activity, destination)
+                    admitted = yield from bedroom_admission.queue_bedroom_admission(
+                        person, activity, destination,
+                    )
                     if not admitted:
                         return
                 queue_person_location(

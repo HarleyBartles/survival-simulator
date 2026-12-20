@@ -1284,7 +1284,7 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(cancellation.causal_event_sequence, timeout.sequence)
         self.assertEqual(cancellation.payload["reason_code"], "reception_service_deadline")
         state_response = self.client.get(
-            reverse("person-state-at", args=[run.pk, receptionist.code]),
+            reverse("history:person-state-at", args=[run.pk, receptionist.code]),
             {"at": cancellation.simulation_time},
         )
         self.assertEqual(state_response.status_code, 200)

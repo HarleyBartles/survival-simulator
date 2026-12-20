@@ -4,7 +4,7 @@ import json
 import re
 
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
-from django.urls import URLPattern, resolve, reverse
+from django.urls import URLPattern, URLResolver, resolve, reverse
 from tools.openapi_contract import load_openapi_document, validate_response
 from world.decision import DecisionError
 from world.test_capacity_study_scenario import capacity_study_roster
@@ -31,20 +31,40 @@ class OpenApiRouteInventoryTests(SimpleTestCase):
         route = re.sub(r"<str:stream>", "decisions", route)
         return f"/{route}"
 
+    @classmethod
+    def _api_patterns(cls, patterns, *, prefix="", namespaces=()):
+        for pattern in patterns:
+            route_component = getattr(pattern.pattern, "_route", None)
+            if route_component is None:
+                continue
+            route = prefix + route_component
+            if isinstance(pattern, URLResolver):
+                if not route.startswith("api/"):
+                    continue
+                child_namespaces = namespaces
+                if pattern.namespace:
+                    child_namespaces = (*namespaces, pattern.namespace)
+                yield from cls._api_patterns(
+                    pattern.url_patterns, prefix=route, namespaces=child_namespaces,
+                )
+                continue
+            if not isinstance(pattern, URLPattern) or not route.startswith("api/"):
+                continue
+            view_name = ":".join((*namespaces, pattern.name)) if namespaces else pattern.name
+            yield route, view_name
+
     def test_urlconf_paths_and_allowed_methods_match_the_openapi_operations(self):
         from config.urls import urlpatterns
 
-        api_patterns = [pattern for pattern in urlpatterns
-                        if isinstance(pattern, URLPattern)
-                        and pattern.pattern._route.startswith("api/")]
+        api_patterns = list(self._api_patterns(urlpatterns))
         actual_operations = set()
         factory = RequestFactory()
         with override_settings(DEBUG=True):
-            for pattern in api_patterns:
-                path = self._sample_path(pattern.pattern._route)
+            for route, view_name in api_patterns:
+                path = self._sample_path(route)
                 match = resolve(path)
-                self.assertEqual(match.url_name, pattern.name)
-                self.assertEqual(reverse(pattern.name, kwargs=match.kwargs), path)
+                self.assertEqual(match.view_name, view_name)
+                self.assertEqual(reverse(view_name, kwargs=match.kwargs), path)
                 response = match.func(
                     factory.generic("PATCH", path, REMOTE_ADDR="127.0.0.1"),
                     *match.args,
@@ -65,7 +85,7 @@ class OpenApiRouteInventoryTests(SimpleTestCase):
                 allowed = {method.strip().lower() for method in response["Allow"].split(",")}
                 normalized_path = re.sub(
                     r"<(?:(?:int|str|uuid):)?([a-zA-Z_][a-zA-Z_0-9]*)>",
-                    r"{\1}", pattern.pattern._route,
+                    r"{\1}", route,
                 )
                 actual_operations.update((f"/{normalized_path}", method) for method in allowed)
 
@@ -97,42 +117,42 @@ class OpenApiResponseContractTests(TestCase):
 
     def test_health_and_scenario_configuration_success_bodies_match_the_schema(self):
         with override_settings(DEBUG=False):
-            response = self.client.get(reverse("health"))
+            response = self.client.get(reverse("health:status"))
             self.assert_json_contract(response, "/api/health/", "get", 200)
 
-        codex = self.client.get(reverse("codex"))
+        codex = self.client.get(reverse("catalog:codex"))
         self.assert_json_contract(codex, "/api/codex/", "get", 200)
 
-        response = self.client.get(reverse("scenario-configuration"))
+        response = self.client.get(reverse("scenarios:configuration"))
         body = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
         self.assertEqual(body["default_reception_service_capacity"], 1)
         self.assertEqual(body["reception_service_capacity_values"], [1, 2])
 
-        response = self.client.get(reverse("scenario-configuration"), {"audience": "unknown"})
+        response = self.client.get(reverse("scenarios:configuration"), {"audience": "unknown"})
         error = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 400)
         self.assertEqual(error["error"], "invalid_request")
 
     def test_invalid_roster_request_matches_the_json_error_contract(self):
-        response = self.client.post(reverse("staff-roster-validate"), data="{}",
+        response = self.client.post(reverse("people-roster:validate"), data="{}",
                                     content_type="application/json")
         body = self.assert_json_contract(response, "/api/staff-roster/validate/", "post", 400)
         self.assertEqual(body["error"], "invalid_request")
         self.assertIsInstance(body["message"], str)
 
     def test_invalid_run_creation_and_missing_run_errors_match_the_schema(self):
-        invalid = self.client.post(reverse("run-list"), data=json.dumps({"provider": "invalid"}),
+        invalid = self.client.post(reverse("runs:list"), data=json.dumps({"provider": "invalid"}),
                                    content_type="application/json")
         body = self.assert_json_contract(invalid, "/api/runs/", "post", 400)
         self.assertEqual(body["error"], "invalid_provider")
         self.assertIsInstance(body["message"], str)
 
-        missing = self.client.get(reverse("run-detail", args=[999999]))
+        missing = self.client.get(reverse("runs:detail", args=[999999]))
         body = self.assert_json_contract(missing, "/api/runs/{run_id}/", "get", 404)
         self.assertEqual(body, {"error": "not_found"})
 
     def test_created_run_list_detail_event_and_person_responses_match_the_schema(self):
         response = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
                              "person_count": 12, "seed": 81103,
                              "guest_room_cleaning_seconds": 300}),
@@ -148,12 +168,12 @@ class OpenApiResponseContractTests(TestCase):
         run_id = created["id"]
         run = Run.objects.get(pk=run_id)
 
-        listed = self.client.get(reverse("run-list"))
+        listed = self.client.get(reverse("runs:list"))
         listed_body = self.assert_json_contract(listed, "/api/runs/", "get", 200)
         listed_run = next(item for item in listed_body["runs"] if item["id"] == run_id)
         self.assertEqual(listed_run["guest_room_cleaning_seconds"], 300)
 
-        detail = self.client.get(reverse("run-detail", args=[run_id]))
+        detail = self.client.get(reverse("runs:detail", args=[run_id]))
         detail_body = self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
         self.assertEqual(detail_body["scenario_manifest"], created["scenario_manifest"])
         released_preparation = dict(detail_body)
@@ -171,16 +191,16 @@ class OpenApiResponseContractTests(TestCase):
         detail_schema = detail_operation["content"]["application/json"]["schema"]
         validate_response(released_preparation, detail_schema, self.document)
 
-        event_page = self.client.get(reverse("run-event-history", args=[run_id]))
+        event_page = self.client.get(reverse("history:run-event-history", args=[run_id]))
         self.assert_json_contract(event_page, "/api/runs/{run_id}/events/", "get", 200)
 
         person_code = run.people.order_by("id").first().code
-        person = self.client.get(reverse("person-detail", args=[run_id, person_code]) + "?history=bounded")
+        person = self.client.get(reverse("people:detail", args=[run_id, person_code]) + "?history=bounded")
         self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
 
     def test_reception_capacity_create_and_partial_update_responses_match_openapi(self):
         created = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
                              "person_count": 12, "seed": 81112,
                              "reception_service_capacity": 2}),
@@ -191,7 +211,7 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(created_body["reception_service"]["requests"]["queued"], 0)
 
         updated = self.client.post(
-            reverse("run-sandbox-settings", args=[created_body["id"]]),
+            reverse("runs:sandbox-settings", args=[created_body["id"]]),
             data=json.dumps({"reception_service_capacity": 1}),
             content_type="application/json",
         )
@@ -203,7 +223,7 @@ class OpenApiResponseContractTests(TestCase):
                          created_body["guest_room_cleaning_seconds"])
 
     def test_capacity_study_configuration_create_detail_and_invalid_error_match_openapi(self):
-        configuration = self.client.get(reverse("scenario-configuration"))
+        configuration = self.client.get(reverse("scenarios:configuration"))
         body = self.assert_json_contract(
             configuration, "/api/scenario-configuration/", "get", 200,
         )
@@ -220,12 +240,12 @@ class OpenApiResponseContractTests(TestCase):
             "seed": 81109,
         }
         created = self.client.post(
-            reverse("run-list"), data=json.dumps(request_body),
+            reverse("runs:list"), data=json.dumps(request_body),
             content_type="application/json",
         )
         created_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
         self.assertEqual(created_body["selected_guest_count"], 60)
-        detail = self.client.get(reverse("run-detail", args=[created_body["id"]]))
+        detail = self.client.get(reverse("runs:detail", args=[created_body["id"]]))
         detail_body = self.assert_json_contract(
             detail, "/api/runs/{run_id}/", "get", 200,
         )
@@ -234,7 +254,7 @@ class OpenApiResponseContractTests(TestCase):
                          created_body["staff_counts_by_job_schedule"])
 
         invalid_request = self.client.post(
-            reverse("run-list"), data=json.dumps({**request_body, "person_count": 69}),
+            reverse("runs:list"), data=json.dumps({**request_body, "person_count": 69}),
             content_type="application/json",
         )
         invalid_body = self.assert_json_contract(
@@ -253,7 +273,7 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(request_schema["properties"]["reception_service_capacity"]["enum"], [1, 2])
 
         created = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
                              "person_count": 12, "seed": 81107,
                              "guest_room_cleaning_seconds": 300}),
@@ -266,7 +286,7 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(run_body["guest_room_cleaning_seconds"], 300)
 
         response = self.client.post(
-            reverse("run-sandbox-settings", args=[run_id]),
+            reverse("runs:sandbox-settings", args=[run_id]),
             data=json.dumps({"guest_room_cleaning_seconds": 900}),
             content_type="application/json",
         )
@@ -283,7 +303,7 @@ class OpenApiResponseContractTests(TestCase):
     def test_history_query_error_and_as_of_result_match_the_schema(self):
         run = create_storm_hotel_run(person_count=12, seed=81104, provider="scripted")
         invalid_history = self.client.get(
-            reverse("person-history", args=[run.pk, "guest-001", "activities"])
+            reverse("history:person-history", args=[run.pk, "guest-001", "activities"])
             + "?before_id=2",
         )
         body = self.assert_json_contract(
@@ -296,7 +316,7 @@ class OpenApiResponseContractTests(TestCase):
 
         at_time = run.history_coverage_through
         state = self.client.get(
-            reverse("person-state-at", args=[run.pk, "guest-001"]) + f"?at={at_time}",
+            reverse("history:person-state-at", args=[run.pk, "guest-001"]) + f"?at={at_time}",
         )
         state_body = self.assert_json_contract(
             state,
@@ -311,7 +331,7 @@ class OpenApiResponseContractTests(TestCase):
         boundary = freeze_decisions(run)
         self.assertTrue(boundary.decisions.exists())
         response = self.client.post(
-            reverse("run-resolve", args=[run.pk]), data="{}",
+            reverse("runs:resolve", args=[run.pk]), data="{}",
             content_type="application/json", HTTP_IDEMPOTENCY_KEY="contract-resolve-1",
         )
         body = self.assert_json_contract(response, "/api/runs/{run_id}/resolve/", "post", 202)
@@ -319,7 +339,7 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(body["status"], "queued")
 
         status = self.client.get(reverse(
-            "run-command-status", args=[run.pk, body["command_id"]],
+            "runs:command-status", args=[run.pk, body["command_id"]],
         ))
         status_body = self.assert_json_contract(
             status, "/api/runs/{run_id}/commands/{command_id}/", "get", 200,
@@ -340,7 +360,7 @@ class OpenApiResponseContractTests(TestCase):
 
         with self.mock_create_conflict():
             conflict = self.client.post(
-                reverse("run-list"),
+                reverse("runs:list"),
                 data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
                                  "person_count": 12, "seed": 81106}),
                 content_type="application/json",
@@ -351,7 +371,7 @@ class OpenApiResponseContractTests(TestCase):
     @staticmethod
     def mock_create_conflict():
         from unittest.mock import patch
-        return patch("world.views.create_run", side_effect=DecisionError("test_conflict", "conflict"))
+        return patch("world.runs.views.create_run", side_effect=DecisionError("test_conflict", "conflict"))
 
 
 class OpenApiOperationalResponseTests(SimpleTestCase):
@@ -372,7 +392,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         }
         from unittest.mock import patch
         from django.test import RequestFactory
-        from world.dashboard_views import manager_dashboard
+        from world.management.views import manager_dashboard
 
         factory = RequestFactory()
         with override_settings(DEBUG=True), self._dashboard_snapshot(snapshot):
@@ -383,7 +403,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         validate_response(json.loads(ok.content), schema, self.document)
 
         with override_settings(DEBUG=True), patch(
-                "world.dashboard_views.build_dashboard_snapshot") as builder:
+                "world.management.views.build_dashboard_snapshot") as builder:
             denied = manager_dashboard(factory.get("/api/manager-dashboard/", REMOTE_ADDR="192.0.2.7"))
         builder.assert_not_called()
         body = json.loads(denied.content)
@@ -393,7 +413,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
         self.assertEqual(body, {"error": "not_found"})
 
         with override_settings(DEBUG=False), patch(
-                "world.dashboard_views.build_dashboard_snapshot") as builder:
+                "world.management.views.build_dashboard_snapshot") as builder:
             denied_by_debug = manager_dashboard(
                 factory.get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1"))
         builder.assert_not_called()
@@ -414,7 +434,7 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
             "sources": {},
         }
         from django.test import RequestFactory
-        from world.dashboard_views import manager_dashboard
+        from world.management.views import manager_dashboard
 
         factory = RequestFactory()
         with override_settings(DEBUG=True), self._dashboard_snapshot(snapshot):
@@ -431,4 +451,4 @@ class OpenApiOperationalResponseTests(SimpleTestCase):
     @staticmethod
     def _dashboard_snapshot(snapshot):
         from unittest.mock import patch
-        return patch("world.dashboard_views.build_dashboard_snapshot", return_value=snapshot)
+        return patch("world.management.views.build_dashboard_snapshot", return_value=snapshot)

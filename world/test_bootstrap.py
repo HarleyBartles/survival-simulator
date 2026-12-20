@@ -728,7 +728,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
             body = {"provider": "scripted", "person_count": 12}
             if seed is not None:
                 body["seed"] = seed
-            return self.client.post(reverse("run-list"), data=json.dumps(body),
+            return self.client.post(reverse("runs:list"), data=json.dumps(body),
                                     content_type="application/json").json()
 
         first = create()
@@ -901,7 +901,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertEqual(state(first), state(replay))
 
     def test_manager_receives_road_report_then_staff_learn_it_from_him(self):
-        created = self.client.post(reverse("run-list"), data=json.dumps({"provider": "scripted",
+        created = self.client.post(reverse("runs:list"), data=json.dumps({"provider": "scripted",
                                                                            "seed": 20261272}),
                                    content_type="application/json")
         run_id = created.json()["id"]
@@ -926,9 +926,9 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertTrue(all(arrival_times[recipient] <= briefing.simulation_time
                             for recipient in briefing_recipients))
 
-        manager_view = self.client.get(reverse("person-detail", args=[run_id, manager["id"]])).json()
-        receptionist_view = self.client.get(reverse("person-detail", args=[run_id, receptionist["id"]])).json()
-        guest_view = self.client.get(reverse("person-detail", args=[run_id, guest["id"]])).json()
+        manager_view = self.client.get(reverse("people:detail", args=[run_id, manager["id"]])).json()
+        receptionist_view = self.client.get(reverse("people:detail", args=[run_id, receptionist["id"]])).json()
+        guest_view = self.client.get(reverse("people:detail", args=[run_id, guest["id"]])).json()
         manager_report = next(item for item in manager_view["known_evidence"] if item["subject_id"] == "road")
         staff_report = next(item for item in receptionist_view["known_evidence"] if item["subject_id"] == "road")
 
@@ -940,7 +940,7 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertGreater(staff_report["learned_at"], manager_report["learned_at"])
         self.assertFalse(any(item["subject_id"] == "road" for item in guest_view["known_evidence"]))
         for person in staff:
-            detail = self.client.get(reverse("person-detail", args=[run_id, person["id"]])).json()
+            detail = self.client.get(reverse("people:detail", args=[run_id, person["id"]])).json()
             road_claims = [item for item in detail["known_evidence"] if item["subject_id"] == "road"]
             self.assertEqual(len(road_claims), 1, person["id"])
             expected_source = ("weather_service_update" if person["id"] == manager["id"]

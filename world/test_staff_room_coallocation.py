@@ -21,7 +21,7 @@ from world.engine import advance_to_next_boundary
 from world.services import _apply_boundary, _snapshot, advance_run
 from world.scenario import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                             RATIO_STAFFED_HOTEL_SCENARIO, create_storm_hotel_run)
-from world.test_staff_roster_coverage import roster_fixture
+from world.people.tests.support import roster_fixture
 from world.test_staff_fixtures import (LegacyJointChoiceServiceTests,
                                        freeze_legacy_decisions as freeze_decisions)
 

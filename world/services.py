@@ -115,6 +115,12 @@ from world.notices.generation import (
     prepare_completed_notice_generation as _prepare_completed_notice_generation_impl,
     prepare_manager_notice_distributions as _prepare_manager_notice_distributions_impl,
 )
+from world.notices.interpretations import (
+    prepare_completed_notice_interpretations as _prepare_completed_notice_interpretations_impl,
+)
+from world.notices.work_detection import (
+    has_notice_provider_work as _has_notice_provider_work_impl,
+)
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
                              NoticeObservationProjection,
@@ -186,7 +192,11 @@ from world.decision_resolution import (
     _provider_usage,
     _resolve_one,
 )
-from world.decision_orchestration import coordinate_decision_resolution
+from world.decision_orchestration import (
+    coordinate_decision_resolution,
+    open_action_phase_if_ready as _open_action_phase_if_ready_impl,
+    selected_intentions_requiring_action as _selected_intentions_requiring_action_impl,
+)
 from world.boundary_activity_history import record_boundary_activity_history
 from world.pressures import pressure_decimal
 from world.rules import (DOMAIN_CATALOG, _active_role_work_obligation, build_options,
@@ -2970,121 +2980,26 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 next_event_sequence = party_meal_result.next_event_sequence
                 event_kind = party_meal_result.event_kind
                 option_payload = party_meal_result.option_payload
-            elif isinstance(selected, StaffAccommodationRequestOption):
-                reception = Location.objects.filter(run=run, code="reception").first()
-                route = route_between(graph, person.location.code, "reception")
-                allocation_exists = StaffRoomAllocation.objects.filter(run=run, person=person).exists()
-                policy_known = Evidence.objects.filter(
-                    run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
-                    subject_code="hotel", predicate=EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
-                    learned_at__lte=run.simulation_time,
-                ).exists()
-                pending_room_offer = StaffRoomOffer.objects.filter(
-                    run=run, owner=person, status=StaffRoomOffer.Status.PENDING,
-                ).exists()
-                if (person.role != Person.Role.STAFF or person.staff_schedule_code is None
-                        or staff_duty_context(person.staff_schedule_code, run.simulation_time,
-                                              staff_break_windows)[1]
-                        != StaffDutyStateName.OFF_SHIFT
-                        or float(person.fatigue) < PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at
-                        or allocation_exists or pending_room_offer or not policy_known
-                        or reception is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or Person.Role.STAFF not in reception.access_roles):
-                    raise DecisionError("stale_staff_accommodation_request",
-                                        "The staff accommodation request is no longer eligible")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                trigger_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=ReceptionServiceEventName.INQUIRY_CREATED.value,
-                    actors=[person.code], location=person.location, causal_decision=request,
-                    payload={"question_code": ReceptionQuestionName.STAFF_ACCOMMODATION.value,
-                             "source": "staff_choice", "target_location_id": reception.code},
+            elif isinstance(selected, (StaffAccommodationRequestOption,
+                                       StaffRoomTimeSharingRequestOption,
+                                       ReceptionInquiryOption)):
+                from world.reception.inquiry_choices import apply_reception_inquiry_choice
+
+                choice = apply_reception_inquiry_choice(
+                    run=run, person=person, request=request, selected=selected, graph=graph,
+                    staff_break_windows=staff_break_windows,
+                    next_event_sequence=next_event_sequence,
+                    next_activity_sequence=next_activity_sequence,
+                    option_payload=option_payload, route_between=route_between,
+                    staff_duty_context=staff_duty_context,
+                    next_staff_shift_start=next_staff_shift_start,
+                    interrupt_for_decision=_interrupt_for_decision,
+                    fatigue_offer_at=PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at,
                 )
-                next_event_sequence += 1
-                inquiry = ReceptionInquiryNeed.objects.create(
-                    run=run, requester=person,
-                    code=f"staff-accommodation:{person.code}:{trigger_event.sequence}",
-                    question_code=ReceptionQuestionName.STAFF_ACCOMMODATION.value,
-                    trigger_event=trigger_event, created_at=run.simulation_time,
-                )
-                remaining = route[0]["seconds"] if route else 0
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
-                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
-                    origin=person.location, target=reception, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=0,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"inquiry_id": inquiry.code,
-                                       "question_code": inquiry.question_code,
-                                       "activity_id": str(activity.pk)})
-            elif isinstance(selected, StaffRoomTimeSharingRequestOption):
-                reception = Location.objects.filter(run=run, code="reception").first()
-                route = route_between(graph, person.location.code, "reception")
-                policy_known = Evidence.objects.filter(
-                    run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
-                    subject_code="hotel", predicate=EvidencePredicate.STAFF_ACCOMMODATION_POLICY.value,
-                    learned_at__lte=run.simulation_time,
-                ).exists()
-                expected_end = (next_staff_shift_start(person.staff_schedule_code, run.simulation_time)
-                                if person.staff_schedule_code else None)
-                if (not run.staff_room_time_sharing_enabled
-                        or person.role != Person.Role.STAFF or person.staff_schedule_code is None
-                        or staff_duty_context(person.staff_schedule_code, run.simulation_time,
-                                              staff_break_windows)[1] != StaffDutyStateName.OFF_SHIFT
-                        or pressure_decimal(person.fatigue)
-                        < pressure_decimal(PRESSURE_DEFINITIONS[PressureName.FATIGUE].offers_at)
-                        or StaffRoomAllocation.objects.filter(run=run, person=person).exists()
-                        or not policy_known or reception is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or Person.Role.STAFF not in reception.access_roles
-                        or selected.interval_start_at != run.simulation_time
-                        or selected.interval_end_at != expected_end):
-                    raise DecisionError("stale_staff_room_time_share_request",
-                                        "The time-sharing request is no longer eligible")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                trigger_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=ReceptionServiceEventName.INQUIRY_CREATED.value,
-                    actors=[person.code], location=person.location, causal_decision=request,
-                    payload={"question_code": ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value,
-                             "source": "staff_choice", "target_location_id": reception.code},
-                )
-                next_event_sequence += 1
-                inquiry = ReceptionInquiryNeed.objects.create(
-                    run=run, requester=person,
-                    code=f"staff-time-share-inquiry:{person.code}:{trigger_event.sequence}",
-                    question_code=ReceptionQuestionName.STAFF_ROOM_TIME_SHARING.value,
-                    trigger_event=trigger_event, created_at=run.simulation_time,
-                )
-                remaining = route[0]["seconds"] if route else 0
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
-                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
-                    origin=person.location, target=reception, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=0,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"inquiry_id": inquiry.code,
-                                       "question_code": inquiry.question_code,
-                                       "activity_id": str(activity.pk)})
+                next_event_sequence = choice.next_event_sequence
+                next_activity_sequence = choice.next_activity_sequence
+                created += choice.created_activity_count
+                option_payload = choice.option_payload
             elif isinstance(selected, StaffRoomOfferOption):
                 offer = StaffRoomOffer.objects.select_for_update().select_related(
                     "owner", "room", "causal_event", "request__inquiry",
@@ -3404,44 +3319,6 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                     slot.generation += 1
                     slot.save(update_fields=["generation"])
                 grant.delete()
-            elif isinstance(selected, ReceptionInquiryOption):
-                inquiry = ReceptionInquiryNeed.objects.select_for_update().select_related(
-                    "requester", "trigger_event",
-                ).filter(run=run, code=selected.inquiry_id).first()
-                board = Location.objects.filter(run=run, code="reception").first()
-                route = route_between(graph, person.location.code, "reception")
-                active_attempt = (inquiry.service_requests.filter(status__in=(
-                    ReceptionServiceRequest.Status.QUEUED,
-                    ReceptionServiceRequest.Status.IN_SERVICE,
-                )).exists() if inquiry else False)
-                if (inquiry is None or inquiry.requester_id != person.pk
-                        or inquiry.status != ReceptionInquiryNeed.Status.OPEN or active_attempt
-                        or selected.question_code.value != inquiry.question_code
-                        or person.role != Person.Role.GUEST or board is None or route is None
-                        or "reception" not in person.known_location_codes
-                        or Person.Role.GUEST not in board.access_roles):
-                    raise DecisionError("stale_reception_inquiry",
-                                        "The frozen reception inquiry is no longer available")
-                if selected.interrupts_activity is not None:
-                    _interrupt_for_decision(run=run, person=person, request=request,
-                                            context=selected.interrupts_activity,
-                                            sequence=next_event_sequence)
-                    next_event_sequence += 1
-                remaining = route[0]["seconds"] if route else 0
-                activity = Activity.objects.create(
-                    run=run, person=person, kind=ActivityKindName.RECEPTION_INQUIRY.value,
-                    activity_code="", reception_inquiry=inquiry, status=Activity.Status.RUNNING,
-                    origin=person.location, target=board, route=route, route_index=0,
-                    stage=ActivityStageName.TRAVEL.value if route else ActivityStageName.SERVICE.value,
-                    created_sequence=next_activity_sequence, started_at=run.simulation_time,
-                    due_at=run.simulation_time + remaining, duration_seconds=0,
-                    remaining_seconds=remaining, open_token=person.code, causal_decision=request,
-                )
-                next_activity_sequence += 1
-                created += 1
-                option_payload.update({"inquiry_id": inquiry.code,
-                                       "question_code": inquiry.question_code,
-                                       "activity_id": str(activity.pk)})
             elif isinstance(selected, ReceptionServiceWaitOption):
                 choice_result = apply_service_wait_choice(
                     run=run, person=person, decision=request, packet=packet, selected=selected,
@@ -4040,91 +3917,42 @@ def _prepare_completed_notice_generation(run, result, *, before_provider_call=No
 
 def _prepare_completed_notice_interpretations(run, result, *, before_provider_call=None,
                                               provider_attempt_recorder=None):
-    """Read the board state persisted when this advance began, before same-time posts."""
-    for event in result.get("events", []):
-        if event.get("kind") != ActivityEventName.COMPLETED.value:
-            continue
-        activity = run.activities.select_related("causal_decision", "person").filter(
-            pk=event.get("activity_id"), activity_code=ActivityName.READ.value,
-            target__code="reception",
-        ).first()
-        if activity is None or activity.person.role != Person.Role.GUEST:
-            continue
-        request = activity.causal_decision
-        if request is None:
-            continue
-        packet = DecisionPacket.model_validate(request.packet)
-        selected = next((option for option in packet.options
-                         if option.id == (request.answer or {}).get("option_id")), None)
-        if not isinstance(selected, NoticeReadOption):
-            continue
-        notice = _reception_notice_event(run, selected.posted_event_sequence)
-        typed_post = (NoticeBoardPost.objects.select_related("posted_event").filter(
-            run=run, posted_event__sequence=selected.posted_event_sequence,
-            board_id=NoticeBoardId.RECEPTION.value, audience=NoticeAudience.PUBLIC.value,
-        ).first() if notice is not None and notice.kind == NoticeEventName.BOARD_POSTED.value else None)
-        notice_text = (typed_post.text if typed_post is not None else
-                       notice.payload.get("text") if notice is not None
-                       and notice.kind == NoticeEventName.POSTED.value else None)
-        if notice is None or notice_text is None:
-            event["notice_read_result"] = {"reader_code": activity.person.code,
-                                           "notice_event_sequence": selected.posted_event_sequence,
-                                           "text": None, "interpretation": None,
-                                           "failure": {"code": "notice_source_missing"}}
-            continue
-        relevant = Evidence.objects.filter(
-            run=run, owner=activity.person,
-            predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
-        ).order_by("-learned_at", "-id").values_list("value", flat=True)
-        meal_windows = request.packet.get("meal_service_windows", {})
-        breakfast = meal_windows.get("breakfast", {})
-        reader_context = ([breakfast["meaning"]]
-                          if selected.reason_code == NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN
-                          and isinstance(breakfast, dict) and breakfast.get("meaning") else [])
-        if any(
-            isinstance(value, dict) and value.get("reason_code") == "meal_service_unavailable"
-            for value in relevant
-        ):
-            reader_context.append("You tried to obtain a meal and service was unavailable.")
-        try:
-            if before_provider_call is not None:
-                before_provider_call()
-            with bind_provider_attempt_recorder(
-                    provider_attempt_recorder, task=ProviderSubmission.Task.NOTICE_INTERPRETATION):
-                interpretation = interpret_notice(notice_text, reader_context)
-            value = {"reader_code": activity.person.code,
-                     "notice_event_sequence": notice.sequence, "text": notice_text,
-                     "interpretation": interpretation.as_payload(), "failure": None}
-        except NoticeGenerationError as error:
-            if error.ambiguous:
-                raise
-            value = {"reader_code": activity.person.code,
-                     "notice_event_sequence": notice.sequence, "text": notice_text,
-                     "interpretation": None, "failure": error.as_payload()}
-        event["notice_read_result"] = value
+    return _prepare_completed_notice_interpretations_impl(
+        run, result, before_provider_call=before_provider_call,
+        provider_attempt_recorder=provider_attempt_recorder,
+        reception_notice_event=_reception_notice_event,
+        activity_event_name=ActivityEventName,
+        activity_name=ActivityName,
+        guest_role=Person.Role.GUEST,
+        decision_packet_cls=DecisionPacket,
+        notice_read_option_cls=NoticeReadOption,
+        notice_board_post_model=NoticeBoardPost,
+        notice_board_id=NOTICE_BOARD_ID,
+        notice_audience=NoticeAudience,
+        notice_event_name=NoticeEventName,
+        notice_board_enum=NoticeBoardId,
+        evidence_model=Evidence,
+        activity_outcome_predicate=EvidencePredicate.ACTIVITY_OUTCOME.value,
+        breakfast_reason_code=NoticeReadReasonName.BREAKFAST_STATUS_UNCERTAIN,
+        notice_generation_error_cls=NoticeGenerationError,
+        interpret_notice=interpret_notice,
+        provider_task=ProviderSubmission.Task.NOTICE_INTERPRETATION,
+        bind_attempt_recorder=bind_provider_attempt_recorder,
+    )
 
 
 def _advance_has_notice_provider_work(run, result):
-    if _pending_notice_distribution_requests(run):
-        return True
-    for item in result.get("events", []):
-        if (item.get("kind") == StaffWorkEventName.COMPLETED.value
-                and item.get("task_code") == StaffWorkName.GUEST_NOTICE_POSTING.value):
-            return True
-        if item.get("kind") != ActivityEventName.COMPLETED.value:
-            continue
-        activity = run.activities.select_related("causal_decision", "person").filter(
-                pk=item.get("activity_id"), activity_code=ActivityName.READ.value,
-                target__code="reception", person__role=Person.Role.GUEST,
-        ).first()
-        if activity is None or activity.causal_decision_id is None:
-            continue
-        packet = DecisionPacket.model_validate(activity.causal_decision.packet)
-        selected = next((option for option in packet.options
-                         if option.id == (activity.causal_decision.answer or {}).get("option_id")), None)
-        if isinstance(selected, NoticeReadOption):
-            return True
-    return False
+    return _has_notice_provider_work_impl(
+        run, result,
+        pending_distribution_requests=_pending_notice_distribution_requests,
+        staff_work_event_name=StaffWorkEventName,
+        staff_work_name=StaffWorkName,
+        activity_event_name=ActivityEventName,
+        activity_name=ActivityName,
+        guest_role=Person.Role.GUEST,
+        decision_packet_cls=DecisionPacket,
+        notice_read_option_cls=NoticeReadOption,
+    )
 
 
 def _ensure_front_reception_service_task(run, reception):
@@ -4187,36 +4015,27 @@ def _finalize_physical_candidate_coverage_cursor(run, result):
 
 
 def _selected_intentions_requiring_action(run, domain_catalog=None):
-    """Return owners whose latest same-time applied decision selected an intent.
+    return _selected_intentions_requiring_action_impl(
+        run, domain_catalog or DOMAIN_CATALOG,
+        decision_request_model=DecisionRequest,
+        intention_phase=DecisionPhaseName.INTENTION.value,
+    )
 
-    A persisted intention by itself is not proof that the owner has just chosen
-    it at this boundary. Only an applied intention phase opens the follow-on
-    action phase; other owners with older/bootstrap intentions must not block
-    engine time while unrelated activity progresses.
-    """
-    catalog = domain_catalog or DOMAIN_CATALOG
-    decisions = DecisionRequest.objects.filter(
-        boundary__run=run,
-        boundary__simulation_time=run.simulation_time,
-        status=DecisionRequest.Status.APPLIED,
-    ).select_related("boundary").order_by("person_id", "-boundary__sequence", "-pk")
-    latest_by_person = {}
-    seen_person_ids = set()
-    for decision in decisions:
-        if decision.person_id in seen_person_ids:
-            continue
-        seen_person_ids.add(decision.person_id)
-        packet = decision.packet
-        envelope = packet.get("decision_envelope") or {}
-        if envelope.get("phase") != DecisionPhaseName.INTENTION.value:
-            continue
-        selected_id = (decision.answer or {}).get("option_id")
-        selected = next((item for item in packet.get("options", [])
-                         if item.get("id") == selected_id), None)
-        if (selected and selected.get("kind") == "intention"
-                and selected.get("intention_code") in catalog.intentions):
-            latest_by_person[decision.person_id] = selected.get("intention_code")
-    return latest_by_person
+
+def _open_action_phase_if_ready(run, catalog, *, runtime=None, owner_id=None,
+                                fencing_generation=None, command_id=None):
+    return _open_action_phase_if_ready_impl(
+        run, catalog,
+        selected_intentions=_selected_intentions_requiring_action,
+        activity_model=Activity,
+        open_activity_statuses=OPEN_ACTIVITY_STATUSES,
+        freeze_decisions=freeze_decisions,
+        action_phase=DecisionPhaseName.ACTION.value,
+        runtime=runtime,
+        runtime_owner_id=owner_id,
+        fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
 
 
 def create_run_runtime(run, *, owner_id=None, fencing_generation=None, domain_catalog=None):
@@ -4271,31 +4090,12 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
-    selected_intentions = _selected_intentions_requiring_action(run, catalog)
-    open_person_ids = Activity.objects.filter(
-        run=run, status__in=OPEN_ACTIVITY_STATUSES,
-    ).values("person_id")
-    ready_codes = [person.code for person in run.people.filter(
-        pk__in=selected_intentions.keys(),
-    ).exclude(pk__in=open_person_ids).order_by("id")
-                   if person.intention == selected_intentions[person.pk]
-                   and person.intention in catalog.intentions]
-    if ready_codes:
-        phase_boundary = freeze_decisions(
-            run, person_codes=ready_codes, domain_catalog=catalog,
-            runtime_owner_id=owner_id,
-            fencing_generation=fencing_generation, command_id=command_id,
-        )
-        if phase_boundary is not None and phase_boundary.decisions.exists():
-            if runtime is not None:
-                runtime.invalidate()
-            return {
-                "simulation_time": run.simulation_time,
-                "event_count": 0,
-                "new_decisions": phase_boundary.decisions.count(),
-                "no_future_work": False,
-                "decision_phase": "action",
-            }
+    action_phase_result = _open_action_phase_if_ready(
+        run, catalog, runtime=runtime, owner_id=owner_id,
+        fencing_generation=fencing_generation, command_id=command_id,
+    )
+    if action_phase_result is not None:
+        return action_phase_result
     outcome = prepare_advance_boundary(
         run, catalog,
         runtime=runtime,
@@ -5633,11 +5433,11 @@ from world.service_domains.staff_profile_projections import (  # noqa: E402, F40
 )
 
 # Keep historical service imports while API projection modules own their queries and assembly.
-from world.api.projections.people import (  # noqa: E402, F401
+from world.people.projections import (  # noqa: E402, F401
     PERSON_HISTORY_PREVIEW_LIMIT,
     serialize_person,
 )
-from world.api.projections.runs import (  # noqa: E402, F401
+from world.runs.projections import (  # noqa: E402, F401
     _decision_input_signals,
     _latest_applied_decisions,
     serialize_run,

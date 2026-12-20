@@ -5,7 +5,6 @@ from collections import Counter
 from pydantic import Field, StrictBool, StrictInt, StrictStr
 
 from world.codex import (
-    MEAL_SERVICE_WINDOWS,
     STAFF_JOB_FAMILY,
     STAFF_SCHEDULE_DEFINITIONS,
     STAFF_SHIFT_DEFINITIONS,
@@ -13,8 +12,6 @@ from world.codex import (
     StaffFamilyName,
     StaffJobName,
     StaffScheduleName,
-    StaffScheduleDefinition,
-    StaffShiftName,
     TypedModel,
 )
 from world.run_schedule import RunSchedule, resolve_run_schedule
@@ -342,3 +339,17 @@ def analyze_staff_roster(roster, schedule=None, staff_room_count=None):
         resolved_staff_room_count=resolved_staff_room_count,
         ratio_run_creation_reason=support_reason,
     )
+
+
+def _staff_roster_analysis_payload(analysis):
+    payload = analysis.model_dump(mode="json")
+    payload.update({
+        "structural_valid": not analysis.structural_errors,
+        "family_post_coverage_complete": not analysis.family_gaps,
+        "cook_meal_coverage_complete": not analysis.cook_window_gaps,
+        "coverage_scope": (
+            "scheduled presence only; does not establish duty completion, service throughput, "
+            "or operational viability"
+        ),
+    })
+    return payload
