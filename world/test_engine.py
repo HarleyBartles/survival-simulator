@@ -3052,3 +3052,38 @@ class HousekeepingDemandBoundaryTests(SimpleTestCase):
         self.assertEqual(result["simulation_time"], 24 * 3_600 + 6 * 3_600)
         self.assertIn(HousekeepingDemandEventName.GENERATION_DUE.value,
                       {event["kind"] for event in result["events"]})
+
+
+class EngineRuntimeStreamFailureTests(SimpleTestCase):
+    def test_callback_failure_after_simpy_progress_closes_the_retained_runtime(self):
+        snapshot = {
+            "simulation_time": 0,
+            "people": [{"id": "p1", "location_id": "room", "intention": "recreation",
+                        "needs": {"hunger": 0.0, "thirst": 0.0, "fatigue": 0.0,
+                                  "recreation": 0.55}}],
+            "locations": [{"id": "room", "activities": ["read"], "capacities": {"read": 1}}],
+            "connections": [],
+            "activities": [{"id": 1, "person_id": "p1", "activity_code": "read",
+                            "target_location_id": "room", "route": [], "route_index": 0,
+                            "stage": "service", "status": "running", "remaining_seconds": 1_200,
+                            "duration_seconds": 1_200, "created_sequence": 1}],
+        }
+        callback_calls = []
+
+        def fail_completion(*_args):
+            callback_calls.append(True)
+            raise RuntimeError("injected intention completion failure")
+
+        runtime = EngineRuntime(snapshot, intention_completion_handler=fail_completion)
+        with self.assertRaisesRegex(RuntimeError, "injected intention completion failure"):
+            for _ in range(8):
+                runtime.advance_one_boundary()
+
+        self.assertEqual(callback_calls, [True])
+        self.assertGreater(runtime.environment.now, snapshot["simulation_time"])
+        self.assertTrue(runtime.closed)
+        failed_at = runtime.environment.now
+        with self.assertRaisesRegex(RuntimeError, "Run runtime is closed"):
+            runtime.advance_one_boundary()
+        self.assertEqual(runtime.environment.now, failed_at)
+        self.assertEqual(callback_calls, [True])

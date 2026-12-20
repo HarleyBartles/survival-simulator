@@ -1742,7 +1742,18 @@ class EngineRuntime:
                 activity.pop("_stage_due_at", None)
         except StopIteration as error:
             self.closed = True
+            try:
+                self._stream.close()
+            except BaseException:
+                pass
             raise RuntimeError("Run runtime has no further boundaries") from error
+        except BaseException:
+            self.closed = True
+            try:
+                self._stream.close()
+            except BaseException:
+                pass
+            raise
         finally:
             self._advance_lock.release()
         if self.state.get("no_future_work") or self.state.get("observation_window_ended"):
