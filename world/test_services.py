@@ -5484,6 +5484,57 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(activity.remaining_seconds, 1_200)
         self.assertEqual(activity.open_token, "staff-cook-3")
 
+    def test_paused_task_choice_defers_with_a_generated_review_option(self):
+        run = create_staff_work_run(person_count=12, seed=20261224, provider="scripted")
+        first_boundary = run.boundaries.get(sequence=1)
+        self._answer_boundary(first_boundary, {"staff-cook-3"})
+        _apply_boundary(first_boundary.pk)
+        task = run.staff_tasks.get(status=StaffTask.Status.CLAIMED)
+        owner = task.owner
+        activity = task.activities.get(status=Activity.Status.RUNNING)
+        activity.status = Activity.Status.INTERRUPTED
+        activity.remaining_seconds = 1_200
+        activity.interrupted_at = run.simulation_time + 600
+        activity.open_token = None
+        activity.save(update_fields=["status", "remaining_seconds", "interrupted_at", "open_token"])
+        task.status = StaffTask.Status.PAUSED
+        task.save(update_fields=["status"])
+        owner.hunger = owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.save(update_fields=["hunger", "thirst", "fatigue", "recreation", "perceived_danger"])
+
+        boundary = freeze_legacy_decisions(run, person_codes=[owner.code])
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        task_options = [option for option in packet.options if isinstance(option, StaffWorkOption)]
+        self.assertEqual({option.action for option in task_options}, {
+            StaffWorkActionName.RESUME,
+            StaffWorkActionName.RELEASE,
+            StaffWorkActionName.DEFER,
+        })
+        self.assertTrue(all(option.task_id == task.code for option in task_options))
+        defer = next(option for option in task_options if option.action == StaffWorkActionName.DEFER)
+        request.answer = {"option_id": defer.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.PAUSED)
+        self.assertEqual(task.owner_id, owner.pk)
+        self.assertEqual(task.review_at, run.simulation_time + STAFF_WORK_DEFINITIONS[
+            StaffWorkName.KITCHEN_PREPARATION].review_interval_seconds)
+        self.assertEqual(task.review_decision_id, request.pk)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(activity.remaining_seconds, 1_200)
+        self.assertIsNone(activity.open_token)
+        deferred = run.events.get(kind=StaffWorkEventName.DEFERRED.value,
+                                  causal_decision=request, payload__task_id=task.code)
+        self.assertEqual(deferred.actors, [owner.code])
+        self.assertEqual(deferred.payload["task_action"], StaffWorkActionName.DEFER.value)
+        self.assertEqual(deferred.payload["task_status"], StaffTask.Status.PAUSED)
+
     def test_releasing_paused_work_respects_personal_review_times_before_reoffering(self):
         run = create_storm_hotel_run(person_count=12, seed=20261225, provider="scripted")
         add_kitchen_work_fixture(run)
