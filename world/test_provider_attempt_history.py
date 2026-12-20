@@ -5,7 +5,6 @@ from uuid import uuid4
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from asgiref.sync import async_to_sync
 from django.core.management import call_command
 from django.db.models.deletion import RestrictedError
 from django.test import Client, TransactionTestCase
@@ -514,7 +513,7 @@ class DecisionProviderAttemptPersistenceTests(TransactionTestCase):
     def test_api_create_pins_new_run_and_detail_keeps_attempt_rows_private(self):
         client = Client()
         created = client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 2026121807}),
             content_type="application/json",
         )
@@ -522,7 +521,7 @@ class DecisionProviderAttemptPersistenceTests(TransactionTestCase):
         run = Run.objects.get(pk=created.json()["id"])
         self.assertEqual(run.provider_attempt_contract_version, 1)
 
-        detail = client.get(reverse("run-detail", args=[run.pk]))
+        detail = client.get(reverse("runs:detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())
         self.assertNotIn("provider_attempt_contract_version", detail.json())
         self.assertNotIn("provider_attempts", detail.json())
@@ -532,7 +531,7 @@ class DecisionProviderAttemptPersistenceTests(TransactionTestCase):
             person_count=12, seed=2026121808, provider="scripted",
         )
         self.assertIsNone(legacy_run.provider_attempt_contract_version)
-        legacy_detail = client.get(reverse("run-detail", args=[legacy_run.pk]))
+        legacy_detail = client.get(reverse("runs:detail", args=[legacy_run.pk]))
         self.assertEqual(legacy_detail.status_code, 200, legacy_detail.json())
         self.assertIsNone(Run.objects.get(pk=legacy_run.pk).provider_attempt_contract_version)
         self.assertNotIn("provider_attempt_history", legacy_detail.json())

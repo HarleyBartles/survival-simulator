@@ -32,7 +32,7 @@ from world.run_runtime_worker import (
     run_worker_loop,
 )
 from world.scenario_contract import BOOTSTRAP_RULESET_ID
-from world.services import create_run, resolve_decisions
+from world.services import create_run
 from world.test_runtime_fixtures import resolve_decisions_with_owner
 
 
@@ -61,7 +61,7 @@ class RunCommandTakeoverDecisionTests(SimpleTestCase):
         command_manager.create.assert_not_called()
 
     def test_resolve_precondition_rejects_an_active_resolve(self):
-        from world.views import _require_pending_decision_boundary
+        from world.runs.views import _require_pending_decision_boundary
 
         run = SimpleNamespace(pk=11, bootstrap_ruleset=BOOTSTRAP_RULESET_ID)
         boundary = SimpleNamespace(status=Boundary.Status.FROZEN)
@@ -70,8 +70,8 @@ class RunCommandTakeoverDecisionTests(SimpleTestCase):
         command_manager = Mock()
         command_manager.filter.return_value.exists.return_value = True
 
-        with (patch("world.views.Boundary.objects", boundary_manager),
-              patch("world.views.RunCommand.objects", command_manager)):
+        with (patch("world.runs.views.Boundary.objects", boundary_manager),
+              patch("world.runs.views.RunCommand.objects", command_manager)):
             with self.assertRaises(DecisionError) as raised:
                 _require_pending_decision_boundary(run)
 
@@ -163,7 +163,7 @@ class RunRuntimeDispatcherIntegrationTests(TransactionTestCase):
         run = create_run(person_count=12, seed=99182, provider="scripted")
         client = Client()
         response = client.post(
-            reverse("run-pause", args=[run.pk]), data="{}",
+            reverse("runs:pause", args=[run.pk]), data="{}",
             content_type="application/json", HTTP_IDEMPOTENCY_KEY="dispatcher-pause",
         )
         self.assertEqual(response.status_code, 202, response.json())

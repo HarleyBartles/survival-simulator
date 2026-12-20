@@ -14,7 +14,7 @@ class ScenarioManifestApiTests(TestCase):
 
     def create_run(self, **options):
         response = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "person_count": 12,
                              "seed": 88123, **options}),
             content_type="application/json",
@@ -35,7 +35,7 @@ class ScenarioManifestApiTests(TestCase):
         self.assertEqual(run.scenario_manifest, expected)
         self.assertEqual(created["scenario_manifest"], expected)
 
-        detail = self.client.get(reverse("run-detail", args=[run.pk]))
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()["scenario_manifest"], expected)
 
@@ -52,7 +52,7 @@ class ScenarioManifestApiTests(TestCase):
         created = self.create_run(scenario="injected_breakfast_report")
         Run.objects.filter(pk=created["id"]).update(scenario_manifest=None)
 
-        detail = self.client.get(reverse("run-detail", args=[created["id"]]))
+        detail = self.client.get(reverse("runs:detail", args=[created["id"]]))
 
         self.assertEqual(detail.status_code, 200)
         self.assertIsNone(detail.json()["scenario_manifest"])
@@ -66,7 +66,7 @@ class ScenarioManifestApiTests(TestCase):
         }
         Run.objects.filter(pk=created["id"]).update(scenario_manifest=pinned)
 
-        detail = self.client.get(reverse("run-detail", args=[created["id"]]))
+        detail = self.client.get(reverse("runs:detail", args=[created["id"]]))
 
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()["scenario_manifest"], pinned)
@@ -80,12 +80,12 @@ class ScenarioManifestApiTests(TestCase):
         })
 
         with self.assertRaisesRegex(ValueError, "must match Run.scenario"):
-            self.client.get(reverse("run-detail", args=[created["id"]]))
+            self.client.get(reverse("runs:detail", args=[created["id"]]))
 
     def test_unsupported_scenario_is_rejected_without_persisting_a_run(self):
         before = Run.objects.count()
         response = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "scenario": "not_a_preset",
                              "person_count": 12, "seed": 88124}),
             content_type="application/json",

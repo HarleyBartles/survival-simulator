@@ -6,19 +6,19 @@ from django.db.models import Count, Prefetch
 
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.capacity_study import CAPACITY_STUDY_SCENARIO
+from world.history.event_history import _event_payload
 from world.codex import (
-    MealServiceEventName,
     SECONDS_PER_DAY,
     StaffWorkOfferStatusName,
 )
 from world.connection_projections import _connection_state_snapshot
-from world.api.projections.meal_service import _meal_service_projection
-from world.api.projections.pending_decisions import (
+from world.runs.meal_service import _meal_service_projection
+from world.runs.pending_decisions import (
     _decision_input_signals as _decision_input_signals,
     _latest_applied_decisions as _latest_applied_decisions,
     _pending_decisions_projection,
 )
-from world.api.projections.run_people import _run_person_projection
+from world.runs.people_projection import _run_person_projection
 from world.location_projections import _location_state
 from world.map_layout import marker_grid_for
 from world.models import (
@@ -30,7 +30,6 @@ from world.models import (
     RoomVisitResponse,
     Run,
     StaffTask,
-    WorldEvent,
 )
 from world.run_schedule import run_schedule_for
 from world.scenario_manifest import scenario_manifest_payload
@@ -38,21 +37,6 @@ from world.staff_work_payloads import _staff_task_payload, _staff_work_offer_pay
 from world.time_format import clock_label
 
 
-def _event_payload(event):
-    payload = event.payload
-    if event.kind == MealServiceEventName.SEAT_QUEUE_JOINED.value:
-        payload = {key: value for key, value in payload.items() if key != "people_ahead"}
-    return {
-        "sequence": event.sequence,
-        "time": event.simulation_time,
-        "clock": clock_label(event.simulation_time),
-        "kind": event.kind,
-        "actors": event.actors,
-        "location": event.location.name if event.location else None,
-        "causal_event_sequence": event.causal_event_sequence,
-        "causal_decision_id": event.causal_decision_id,
-        "payload": payload,
-    }
 
 
 def run_list_summaries():
@@ -82,21 +66,6 @@ def run_list_summaries():
     ]
 
 
-def _run_event_history_page(*, run_id, limit, before_sequence):
-    events = WorldEvent.objects.filter(run_id=run_id).select_related("location")
-    if before_sequence is not None:
-        events = events.filter(sequence__lt=before_sequence)
-    page_plus_one = list(events.order_by("-sequence")[:limit + 1])
-    has_older = len(page_plus_one) > limit
-    page = page_plus_one[:limit]
-    page.reverse()
-    next_before_sequence = page[0].sequence if page and has_older else None
-    return {
-        "events": [_event_payload(event) for event in page],
-        "has_older": has_older,
-        "next_before_sequence": next_before_sequence,
-        "limit": limit,
-    }
 
 
 def serialize_run(run):

@@ -86,7 +86,7 @@ class CapacityStudyRunApiTests(TestCase):
         for guest_count in (60, 80):
             with self.subTest(guest_count=guest_count):
                 response = self.client.post(
-                    reverse("run-list"),
+                    reverse("runs:list"),
                     data=json.dumps(self.create_payload(guest_count)),
                     content_type="application/json",
                 )
@@ -118,7 +118,7 @@ class CapacityStudyRunApiTests(TestCase):
                     }.items())
                 ]
                 for body in (created, self.client.get(
-                        reverse("run-detail", args=[run.pk])).json()):
+                        reverse("runs:detail", args=[run.pk])).json()):
                     self.assertEqual(body["selected_guest_count"], guest_count)
                     self.assertEqual(body["guest_count"], guest_count)
                     self.assertEqual(body["total_count"], guest_count + len(capacity_study_roster()))
@@ -145,7 +145,7 @@ class CapacityStudyRunApiTests(TestCase):
     def _create_matched_seed_run(self, guest_count, *, seed, cook_treatment):
         roster = capacity_study_roster(cook_treatment=cook_treatment)
         response = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps(self.create_payload(
                 guest_count, seed=seed, staff_roster=roster, staff_room_count=0,
             )),
@@ -740,9 +740,9 @@ class CapacityStudyRunApiTests(TestCase):
         for case, payload in enumerate(invalid_payloads):
             with self.subTest(case=case):
                 before = Run.objects.count()
-                with patch("world.views.create_run") as create_run:
+                with patch("world.runs.views.create_run") as create_run:
                     response = self.client.post(
-                        reverse("run-list"), data=json.dumps(payload),
+                        reverse("runs:list"), data=json.dumps(payload),
                         content_type="application/json",
                     )
                 self.assertEqual(response.status_code, 400, response.json())
@@ -760,7 +760,7 @@ class CapacityStudyRunApiTests(TestCase):
         }
         before = Run.objects.count()
         response = self.client.post(
-            reverse("run-list"), data=json.dumps(payload),
+            reverse("runs:list"), data=json.dumps(payload),
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 400)

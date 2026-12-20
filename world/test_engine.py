@@ -18,7 +18,7 @@ from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInter
                          PRESSURE_DEFINITIONS, meal_seat_wait_seconds)
 from world.engine import (EngineRuntime, NEED_RATES_PER_HOUR, PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
                           _stable_same_time_event_order, advance_to_next_boundary)
-from world.history_views import reduce_person_state_events
+from world.history.views import reduce_person_state_events
 
 
 def shared_resource_snapshot():

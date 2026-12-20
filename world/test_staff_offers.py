@@ -763,7 +763,7 @@ class StaffTaskOfferPacketTests(LegacyJointChoiceServiceTests, TestCase):
             self.assertIn(reopened_event.sequence, request.causal_event_sequences)
             self.assertNotIn(decline_event.sequence, request.causal_event_sequences)
         worker_detail = self.client.get(reverse(
-            "person-detail", args=[self.run.pk, "staff-cook-2"],
+            "people:detail", args=[self.run.pk, "staff-cook-2"],
         )).json()
         worker_events = worker_detail["events"]
         self.assertTrue(any(item["sequence"] == reopened_event.sequence for item in worker_events))

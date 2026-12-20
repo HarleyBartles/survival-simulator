@@ -12,7 +12,7 @@ from world.codex import (
     meal_seat_wait_seconds,
 )
 from world.knowledge_projection import project_understanding
-from world.api.projections.person_history import (
+from world.history.person_history import (
     PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT,
     _person_detail_history_projection,
 )

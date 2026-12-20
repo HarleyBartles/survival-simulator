@@ -257,7 +257,7 @@ class ManagementCoverageScenarioCreationTests(TestCase):
         self.assertLess(at_twenty.index(manager_ends[0]), at_twenty.index(deputy_starts[0]))
 
         deputy_detail = self.client.get(reverse(
-            "person-detail", args=[control.pk, "staff-deputy-manager"],
+            "people:detail", args=[control.pk, "staff-deputy-manager"],
         ))
         self.assertEqual(deputy_detail.status_code, 200)
         deputy_profile = deputy_detail.json()["staff_profile"]
@@ -324,7 +324,7 @@ class ManagementCoverageApiTests(TestCase):
         for scenario in (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                          MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO):
             response = self.client.post(
-                reverse("run-list"),
+                reverse("runs:list"),
                 data=json.dumps({"provider": "scripted", "scenario": scenario,
                                  "person_count": 112, "seed": 7313}),
                 content_type="application/json",
@@ -336,7 +336,7 @@ class ManagementCoverageApiTests(TestCase):
         for scenario in (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                          MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO):
             response = self.client.post(
-                reverse("run-list"),
+                reverse("runs:list"),
                 data=json.dumps({"provider": "scripted", "scenario": scenario,
                                  "person_count": 111, "seed": 7314}),
                 content_type="application/json",
@@ -348,7 +348,7 @@ class ManagementCoverageApiTests(TestCase):
         base = {"provider": "scripted", "scenario": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                 "person_count": 112, "seed": 7315}
         ordinary = self.client.post(
-            reverse("run-list"), data=json.dumps(base), content_type="application/json",
+            reverse("runs:list"), data=json.dumps(base), content_type="application/json",
         )
         self.assertEqual(ordinary.status_code, 201, ordinary.json())
         self.assertEqual(ordinary.json()["staff_room_count"], 0)
@@ -357,7 +357,7 @@ class ManagementCoverageApiTests(TestCase):
         self.assertFalse(Location.objects.filter(run=ordinary_run, designated_staff_bedroom=True).exists())
 
         opted_in = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({**base, "seed": 7316, "staff_room_count": 6}),
             content_type="application/json",
         )
@@ -379,13 +379,13 @@ class ManagementCoverageApiTests(TestCase):
         for payload in invalid_values:
             with self.subTest(staff_room_count=payload["staff_room_count"], scenario=payload["scenario"]):
                 invalid = self.client.post(
-                    reverse("run-list"), data=json.dumps(payload), content_type="application/json",
+                    reverse("runs:list"), data=json.dumps(payload), content_type="application/json",
                 )
                 self.assertEqual(invalid.status_code, 400, invalid.json())
 
     def test_opted_in_staff_packet_explains_unanimous_sharing_without_revealing_a_room(self):
         response = self.client.post(
-            reverse("run-list"),
+            reverse("runs:list"),
             data=json.dumps({"provider": "scripted", "scenario": MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                              "person_count": 112, "seed": 7318, "staff_room_count": 6}),
             content_type="application/json",

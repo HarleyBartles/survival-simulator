@@ -1,6 +1,6 @@
 """Read-only as-of person-state projection over typed history events."""
 
-from world.api.projections.person_state import reduce_person_state_events
+from world.history.person_state import reduce_person_state_events
 from world.models import WorldEvent
 
 

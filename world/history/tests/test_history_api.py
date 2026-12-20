@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from world.codex import ActivityEventName, MealServiceEventName, PersonHistoryEventName
 from world.models import Location, Person, PhysicalExposureCandidate, Run, WorldEvent
-from world.history_views import reduce_person_state_events
+from world.history.views import reduce_person_state_events
 from world.services import serialize_run
 
 
@@ -32,7 +32,7 @@ class RunEventHistoryApiTests(TestCase):
         )
 
     def get_page(self, **params):
-        return self.client.get(reverse("run-event-history", args=[self.run.pk]), params)
+        return self.client.get(reverse("history:run-event-history", args=[self.run.pk]), params)
 
     def test_default_page_returns_latest_events_ascending(self):
         response = self.get_page()
@@ -126,7 +126,7 @@ class RunEventHistoryApiTests(TestCase):
                        {"before_sequence": "0"}, {"before_sequence": "4.5"}):
             with self.subTest(params=params):
                 self.assertEqual(self.get_page(**params).status_code, 400)
-        missing = self.client.get(reverse("run-event-history", args=[999999]))
+        missing = self.client.get(reverse("history:run-event-history", args=[999999]))
         self.assertEqual(missing.status_code, 404)
 
 
@@ -183,7 +183,7 @@ class PersonStateAtApiTests(TestCase):
         )
 
     def get_state(self, **params):
-        return self.client.get(reverse("person-state-at", args=[self.run.pk, self.person.code]), params)
+        return self.client.get(reverse("history:person-state-at", args=[self.run.pk, self.person.code]), params)
 
     def test_reducer_retains_one_paused_activity_while_another_activity_runs(self):
         def event(kind, sequence, activity_pk=None, payload=None, location=None):
@@ -296,10 +296,10 @@ class PersonStateAtApiTests(TestCase):
 
     def test_missing_run_and_run_scoped_person_preserve_not_found_response(self):
         missing_run = self.client.get(
-            reverse("person-state-at", args=[999999, self.person.code]), {"at": 250},
+            reverse("history:person-state-at", args=[999999, self.person.code]), {"at": 250},
         )
         missing_person = self.client.get(
-            reverse("person-state-at", args=[self.run.pk, "missing-person"]), {"at": 250},
+            reverse("history:person-state-at", args=[self.run.pk, "missing-person"]), {"at": 250},
         )
 
         self.assertEqual(missing_run.status_code, 404)

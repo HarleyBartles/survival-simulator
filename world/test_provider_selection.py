@@ -6,14 +6,14 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from world.models import Run
-from world.services import create_run, resolve_decisions
+from world.services import create_run
 from world.test_runtime_fixtures import resolve_decisions_with_owner
 
 
 class ProviderSelectionTests(TestCase):
     def test_new_run_defaults_to_system_one_and_persists_provider(self):
         response = self.client.post(
-            reverse("run-list"), data=json.dumps({"person_count": 12, "seed": 4}),
+            reverse("runs:list"), data=json.dumps({"person_count": 12, "seed": 4}),
             content_type="application/json",
         )
 
@@ -23,7 +23,7 @@ class ProviderSelectionTests(TestCase):
 
     def test_unknown_provider_is_rejected_from_typed_catalog(self):
         response = self.client.post(
-            reverse("run-list"), data=json.dumps({"provider": "invented", "person_count": 12}),
+            reverse("runs:list"), data=json.dumps({"provider": "invented", "person_count": 12}),
             content_type="application/json",
         )
 
@@ -34,7 +34,7 @@ class ProviderSelectionTests(TestCase):
         run = create_run(person_count=12, seed=5, provider="scripted")
         with patch("world.services.provider_for") as provider_for:
             response = self.client.post(
-                reverse("run-resolve", args=[run.pk]),
+                reverse("runs:resolve", args=[run.pk]),
                 data=json.dumps({"provider": "jev"}), content_type="application/json",
             )
 
@@ -66,10 +66,10 @@ class ProviderSelectionTests(TestCase):
         decision.save(update_fields=["provider_evidence"])
 
         owner_view = self.client.get(
-            reverse("person-detail", args=[run.pk, decision.person.code]),
+            reverse("people:detail", args=[run.pk, decision.person.code]),
         ).json()
         other_person = run.people.exclude(pk=decision.person_id).order_by("id").first()
-        other_view = self.client.get(reverse("person-detail", args=[run.pk, other_person.code])).json()
+        other_view = self.client.get(reverse("people:detail", args=[run.pk, other_person.code])).json()
 
         own_decision = owner_view["decision_history"][-1]
         self.assertEqual(own_decision["provider_evidence"]["winner"]["provider"], "jev")

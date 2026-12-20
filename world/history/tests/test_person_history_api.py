@@ -16,10 +16,10 @@ class PersonHistoryApiTests(TestCase):
         self.location = self.person.location
 
     def detail_url(self, run=None, person=None):
-        return reverse("person-detail", args=[run or self.run.pk, person or self.person.code])
+        return reverse("people:detail", args=[run or self.run.pk, person or self.person.code])
 
     def history_url(self, stream, run=None, person=None):
-        return reverse("person-history", args=[run or self.run.pk, person or self.person.code, stream])
+        return reverse("history:person-history", args=[run or self.run.pk, person or self.person.code, stream])
 
     def add_decisions(self, count):
         first_sequence = (self.run.boundaries.order_by("-sequence").values_list("sequence", flat=True).first() or 0) + 1
