@@ -148,13 +148,13 @@ from world.restaurant.entrance_information import (
     apply_restaurant_entrance_sign_read,
     latest_restaurant_entrance_sign_event,
 )
-from world.staff_work_offer_choices import (
+from world.staff_work.offer_choices import (
     StaffTaskOfferCollaborators, apply_staff_task_offer_choice,
 )
-from world.staff_work_task_choices import (
+from world.staff_work.task_choices import (
     StaffWorkTaskChoiceCollaborators, apply_staff_work_task_choice,
 )
-from world.staff_work_category_offer_choices import (
+from world.staff_work.category_offer_choices import (
     StaffCategoryOfferChoiceCollaborators, apply_staff_category_offer_choice,
 )
 from world.activity_status import OPEN_ACTIVITY_STATUSES
@@ -4771,7 +4771,7 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
 
 
 
-from world.staff_work_payloads import (  # noqa: E402, F401
+from world.staff_work.projections import (  # noqa: E402, F401
     _staff_task_payload,
     _staff_work_offer_payload,
 )

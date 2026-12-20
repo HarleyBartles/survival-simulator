@@ -32,7 +32,7 @@ from world.service_domains.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
 )
-from world.staff_work_payloads import _staff_task_payload, _staff_work_offer_payload
+from world.staff_work.projections import _staff_task_payload, _staff_work_offer_payload
 
 def serialize_person(run, code, *, bounded_history=False):
     person = (

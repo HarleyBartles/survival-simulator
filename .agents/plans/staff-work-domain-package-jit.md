@@ -1,8 +1,8 @@
 # Shared staff-work domain package JIT
 
-Status: Implementation and refreshed JIT review PASS at `134e5a8adef29ac90f3e389e66de48a03d1cab6b`; rebased onto current main `9ca062fbc5092b74cb126509557bb93deccf4618`, whose tree matches the reviewed integration head
+Status: Owner reports fresh exact-plan and source review PASS at current main `9ca062fbc5092b74cb126509557bb93deccf4618`; source candidate is being integrated into the next manager-owned accumulation PR
 Exact current integration base: `9ca062fbc5092b74cb126509557bb93deccf4618`
-Rolling integration target: next manager-owned accumulation PR; PR #360 merged into main at `9ca062fbc5092b74cb126509557bb93deccf4618`
+Rolling integration target: manager-owned PR #361
 Workstream: [hotel operations service-domain decomposition](hotel-operations-service-domains-workstream-jit.md)
 
 ## Objective
