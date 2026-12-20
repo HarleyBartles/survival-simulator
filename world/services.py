@@ -4500,71 +4500,17 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                                      if preparation else None},
                         )
                         persisted_boundary_events[served_event.sequence] = served_event
-        arrival_events = {str(event.payload["activity_id"]): event for event in event_rows
-                          if event.kind == RoomVisitEventName.ARRIVED.value}
-        deadline_events = {event.payload["request_id"]: event for event in current_run.events.filter(
-            sequence__gte=boundary_first_event_sequence,
-            kind=RoomVisitEventName.DEADLINE_REACHED.value,
-        )}
-        for item in result["events"]:
-            if item["kind"] == RoomVisitEventName.ARRIVED.value:
-                activity = activities[item["activity_id"]]
-                task = tasks[item["task_id"]]
-                visit = create_room_visit_request(
-                    run=current_run, requester=people_by_code[item["person_id"]], task=task,
-                    activity=activity, requested_at=item["time"],
-                    arrival_event=arrival_events[str(activity.pk)],
-                )
-                task.refresh_from_db()
-                if visit is not None:
-                    response_codes = set(visit.responses.values_list("person__code", flat=True))
-                    affected.update(response_codes)
-                    independently_affected.update(response_codes)
-            elif item["kind"] == RoomVisitEventName.DEADLINE_REACHED.value:
-                visit = RoomVisitRequest.objects.select_for_update().select_related(
-                    "requester", "task", "activity",
-                ).get(run=current_run, code=item["request_id"])
-                if (visit.status != RoomVisitRequest.Status.PENDING
-                        or visit.deadline_at != current_run.simulation_time):
-                    continue
-                visit.status = RoomVisitRequest.Status.EXPIRED
-                visit.active_task = None
-                visit.save(update_fields=["status", "active_task"])
-                visit.activity.status = Activity.Status.INTERRUPTED
-                visit.activity.interrupted_at = current_run.simulation_time
-                visit.activity.open_token = None
-                visit.activity.due_at = current_run.simulation_time
-                visit.activity.save(update_fields=["status", "interrupted_at", "open_token", "due_at"])
-                visit.task.status = StaffTask.Status.PAUSED
-                visit.task.save(update_fields=["status"])
-                tasks[visit.task.code].status = StaffTask.Status.PAUSED
-                deadline_event = deadline_events.get(visit.code)
-                if deadline_event is None:
-                    raise ValueError("A room-visit deadline must have its persisted source event")
-                history_sequence = (current_run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
-                WorldEvent.objects.create(
-                    run=current_run, person=visit.requester, activity_pk=visit.activity.pk,
-                    sequence=history_sequence, simulation_time=current_run.simulation_time,
-                    kind=ActivityEventName.INTERRUPTED.value,
-                    actors=[visit.requester.code], location=visit.requester.location,
-                    causal_event_sequence=deadline_event.sequence,
-                    payload={"activity_id": visit.activity.pk,
-                             "from_status": Activity.Status.WAITING_ACCESS,
-                             "to_status": Activity.Status.INTERRUPTED,
-                             "from_stage": visit.activity.stage, "to_stage": visit.activity.stage,
-                             "from_wait_reason": visit.activity.wait_reason,
-                             "to_wait_reason": visit.activity.wait_reason,
-                             "activity_code": visit.activity.activity_code,
-                             "activity_kind": visit.activity.kind},
-                )
-                _record_room_visit_experience(
-                    event=deadline_event, owner=visit.requester, visit=visit,
-                    predicate=EvidencePredicate.ROOM_VISIT_RESULT,
-                    value={"request_id": visit.code,
-                           "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value},
-                )
-                affected.add(visit.requester.code)
-                independently_affected.add(visit.requester.code)
+        from world.housekeeping.visits import apply_room_visit_boundary_events
+
+        room_visit_boundary = apply_room_visit_boundary_events(
+            run=current_run, result=result, event_rows=event_rows,
+            persisted_boundary_events=persisted_boundary_events,
+            activities=activities, tasks=tasks, people_by_code=people_by_code,
+            create_room_visit_request=create_room_visit_request,
+            record_room_visit_experience=_record_room_visit_experience,
+        )
+        affected.update(room_visit_boundary.affected_person_codes)
+        independently_affected.update(room_visit_boundary.affected_person_codes)
         terminal_activity_events = current_run.events.filter(
             sequence__gte=boundary_first_event_sequence,
             simulation_time__lte=current_run.simulation_time,
