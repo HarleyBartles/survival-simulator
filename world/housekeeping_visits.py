@@ -7,6 +7,9 @@ from world.housekeeping.visits import (
     _record_room_visit_experience,
     _release_cleaning_task,
     _release_room_visit_task,
+    apply_room_visit_access_choice,
+    apply_room_visit_response_choice,
+    resolve_touched_room_visits,
 )
 
 __all__ = [
@@ -16,4 +19,7 @@ __all__ = [
     "_record_room_visit_experience",
     "_release_cleaning_task",
     "_release_room_visit_task",
+    "apply_room_visit_access_choice",
+    "apply_room_visit_response_choice",
+    "resolve_touched_room_visits",
 ]

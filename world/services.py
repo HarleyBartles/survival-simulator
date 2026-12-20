@@ -19,7 +19,6 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          ActivityInterruptionReasonName,
                          ActivityInterruptionContext,
                          ActivityKindName, ActivityStageName, ActivityStatusName, ActivityName,
-                         PersonHistoryEventName,
                          ActivityWaitReasonName,
                          TraitName,
                          MealPreparationStatusName, MealRequestStatusName,
@@ -34,8 +33,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          PressureDeferralOption, PressureDeferralEventName,
                          pressure_deferral_review_interval,
                          SettingName, StaffJobName,
-                         RoomVisitAccessActionName, RoomVisitAccessOption, RoomVisitEventName,
-                         RoomVisitResponseActionName,
+                         RoomVisitAccessOption, RoomVisitEventName,
                          RoomVisitResponseOption,
                          StaffTaskOfferActionName, StaffTaskOfferConflictName,
                          StaffTaskOfferExpiryOutcomeName, StaffTaskOfferOption,
@@ -51,7 +49,6 @@ from world.codex import (ACTIVITY_DEFINITIONS, DEFAULT_MEAL_PREPARATION_SECONDS,
                          StaffRoomCoallocationOption,
                          StaffRoomTimeSharingOption, StaffRoomTimeSharingRequestOption,
                          StaffRoomOfferActionName, StaffAccommodationEventName,
-                         PartyMealActionName, PartyMealInvitationStatusName,
                          PartyMealProposalOption,
                          PartyMealResponseOption, PartyMealCancellationOption,
                          PartyMealEventName,
@@ -90,6 +87,11 @@ from world.runtime.advance import prepare_advance_boundary
 from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.runtime.advance_persistence import persist_advance_snapshot_state
 from world.runtime.advance_events import materialize_advance_events
+from world.runtime.advance_candidates import (
+    finalize_physical_candidate_coverage_cursor as _finalize_physical_candidate_coverage_cursor_impl,
+    is_supported_locked_crossing_candidate_event as _is_supported_locked_crossing_candidate_event_impl,
+    persist_physical_exposure_candidates as _persist_physical_exposure_candidates_impl,
+)
 from world.runtime.advance_connections import reconcile_connection_door_state
 from world.activity_experiences import (
     ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT,
@@ -102,6 +104,16 @@ from world.notice_observations import (
     record_guest_notice_read_history as _record_guest_notice_read_history_impl,
     record_notice_observation as _record_notice_observation_impl,
     record_typed_notice_observations as _record_typed_notice_observations_impl,
+)
+from world.notices.exposure_candidates import (
+    record_notice_exposure_candidates as _record_notice_exposure_candidates_impl,
+)
+from world.notices.distributions import (
+    persist_manager_notice_distributions as _persist_manager_notice_distributions_impl,
+)
+from world.notices.generation import (
+    prepare_completed_notice_generation as _prepare_completed_notice_generation_impl,
+    prepare_manager_notice_distributions as _prepare_manager_notice_distributions_impl,
 )
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
                              EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
@@ -124,6 +136,11 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           RoomVisitRequest, RoomVisitResponse,
                           ProviderInvocation, ProviderSubmission, Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
                           StaffWorkOfferCooldown, WorldEvent)
+from world.restaurant.party_meal_choices import apply_party_meal_choice
+from world.restaurant.entrance_information import (
+    apply_restaurant_entrance_sign_read,
+    latest_restaurant_entrance_sign_event,
+)
 from world.staff_work_offer_choices import (
     StaffTaskOfferCollaborators, apply_staff_task_offer_choice,
 )
@@ -970,11 +987,7 @@ def _latest_restaurant_entrance_lock_sequence(run):
 
 
 def _latest_restaurant_entrance_sign_event(run):
-    return run.events.filter(kind__in=(
-        NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
-        NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value,
-    ), payload__board_id=NoticeBoardId.RESTAURANT_ENTRANCE.value,
-       payload__audience=NoticeAudience.PUBLIC.value).order_by("-sequence").first()
+    return latest_restaurant_entrance_sign_event(run)
 
 
 def _latest_reception_notice_event(run):
@@ -2691,31 +2704,15 @@ def _apply_registered_activity_action(selected, context):
     created = context["created"]
 
     if isinstance(selected, PreServiceMealWaitOption):
-        schedule = run_schedule_for(run)
-        opening = next_meal_opening_after(run.simulation_time, schedule.meal_windows)
-        restaurant = Location.objects.filter(run=run, code="restaurant").first()
-        deferral = person.pressure_deferrals.get(PressureName.HUNGER.value)
-        deferral_review_at = (deferral.get("review_at") if isinstance(deferral, dict)
-                              else getattr(deferral, "review_at", None))
-        if (person.role != Person.Role.GUEST
-                or pressure_decimal(person.hunger)
-                < pressure_decimal(PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at)
-                or (deferral_review_at is not None and deferral_review_at > run.simulation_time)
-                or schedule.pre_service_meal_wait_lead_seconds == 0
-                or opening is None
-                or (selected.opening_at, selected.service_window) != opening
-                or selected.opening_at - run.simulation_time
-                > schedule.pre_service_meal_wait_lead_seconds
-                or meal_window_at(run.simulation_time, schedule.meal_windows) is not None
-                or restaurant is None or selected.target_location_id != restaurant.code
-                or selected.service_location_code != restaurant.code
-                or ActivityName.EAT.value not in restaurant.activities
-                or person.location_id is None
-                or restaurant.code not in person.known_location_codes
-                or Person.Role.GUEST not in (restaurant.access_roles or [Person.Role.GUEST, Person.Role.STAFF])
-                or route_between(graph, person.location.code, restaurant.code) is None):
-            raise DecisionError("stale_pre_service_meal_wait",
-                                "The scheduled opening or restaurant route is no longer eligible")
+        from world.restaurant.meal_wait_choices import validate_pre_service_meal_wait
+
+        validate_pre_service_meal_wait(
+            run=run, person=person, selected=selected, graph=graph,
+            run_schedule_for=run_schedule_for,
+            next_meal_opening_after=next_meal_opening_after,
+            meal_window_at=meal_window_at,
+            route_between=route_between,
+        )
 
     person.intention = selected.intention_code.value
     pressure = ACTIVITY_DEFINITIONS[ActivityName(selected.activity_code)].pressure.value
@@ -2956,255 +2953,23 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 event_actors = category_offer_result.event_actors
                 option_payload = category_offer_result.option_payload
             elif isinstance(selected, MealSeatWaitOption):
-                activity = Activity.objects.select_for_update().filter(
-                    run=run, person=person, pk=selected.activity_id,
-                    status=Activity.Status.WAITING_RESOURCE,
-                    wait_reason=ActivityWaitReasonName.SEATING.value,
-                    open_token=person.code,
-                ).first()
-                context = packet.meal_seat_wait
-                if (activity is None or context is None
-                        or context.activity_id != str(activity.pk)
-                        or selected.deadline_at != context.deadline_at
-                        or selected.people_ahead != context.people_ahead
-                        or activity.resource_requested_at != context.requested_at
-                        or context.deadline_at != context.requested_at + meal_seat_wait_seconds(
-                            person.traits[TraitName.PATIENCE.value], context.policy)):
-                    raise DecisionError("stale_meal_seat_wait", "The frozen seat wait is no longer active")
-                option_payload.update({"meal_seat_wait_action": selected.action,
-                                       "activity_id": str(activity.pk)})
-            elif isinstance(selected, PartyMealProposalOption):
-                same_boundary_plan = PartyMealPlan.objects.select_for_update().select_related(
-                    "initiator", "causal_event",
-                ).filter(
-                    run=run, party_code=person.party_code,
-                    service_window=selected.service_window.value,
-                    opening_at=selected.opening_at,
-                    causal_event__causal_decision__boundary=boundary,
-                ).first()
-                if same_boundary_plan is not None:
-                    superseded_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=PartyMealEventName.PLAN_PROPOSAL_SUPERSEDED.value,
-                        actors=[person.code], location=person.location,
-                        causal_event_sequence=same_boundary_plan.causal_event.sequence,
-                        causal_decision=request,
-                        payload={"plan_id": same_boundary_plan.code,
-                                 "winning_initiator_id": same_boundary_plan.initiator.code,
-                                 "service_window": same_boundary_plan.service_window,
-                                 "opening_at": same_boundary_plan.opening_at,
-                                 "outcome": "same_boundary_proposal_already_created"},
-                    )
-                    next_event_sequence += 1
-                    event_kind = superseded_event.kind
-                    option_payload.update({"plan_id": same_boundary_plan.code,
-                                           "service_window": same_boundary_plan.service_window,
-                                           "opening_at": same_boundary_plan.opening_at,
-                                           "outcome": "superseded_by_earlier_same_boundary_proposal"})
-                else:
-                    current_proposal = _party_meal_proposal_context(run, person)
-                    if (current_proposal is None
-                            or current_proposal["opening_at"] != selected.opening_at
-                        or current_proposal["service_window"] != selected.service_window
-                        or current_proposal["roster_evidence_id"] != selected.roster_evidence_id
-                        or current_proposal["schedule_evidence_id"] != selected.schedule_evidence_id
-                            or current_proposal["invitee_ids"] != selected.invitee_ids):
-                        raise DecisionError("stale_party_meal_plan",
-                                            "The sourced party roster or meal window changed")
-                    roster = Evidence.objects.select_for_update().get(
-                        pk=selected.roster_evidence_id, run=run, owner=person,
-                    )
-                    schedule = Evidence.objects.select_for_update().get(
-                        pk=selected.schedule_evidence_id, run=run, owner=person,
-                    )
-                    plan_code = f"meal-plan-{uuid.uuid4().hex}"
-                    plan_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=PartyMealEventName.PLAN_PROPOSED.value,
-                        actors=[person.code], location=person.location,
-                        causal_decision=request,
-                        payload={"plan_id": plan_code, "service_window": selected.service_window.value,
-                                 "opening_at": selected.opening_at,
-                                 "roster_evidence_id": roster.pk,
-                                 "schedule_evidence_id": schedule.pk},
-                    )
-                    next_event_sequence += 1
-                    plan = PartyMealPlan.objects.create(
-                        run=run, code=plan_code, party_code=person.party_code, initiator=person,
-                        service_window=selected.service_window.value, opening_at=selected.opening_at,
-                        roster_evidence=roster, schedule_evidence=schedule, causal_event=plan_event,
-                    )
-                    for invitee_code in selected.invitee_ids:
-                        invitee = Person.objects.select_for_update().get(
-                            run=run, code=invitee_code, role=Person.Role.GUEST,
-                            party_code=person.party_code,
-                        )
-                        invitation_code = f"meal-invite-{uuid.uuid4().hex}"
-                        invitation_event = WorldEvent.objects.create(
-                            run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                            kind=PartyMealEventName.INVITATION_SENT.value,
-                            actors=[person.code, invitee.code],
-                            location=person.location, causal_event_sequence=plan_event.sequence,
-                            causal_decision=request,
-                            payload={"invitation_id": invitation_code, "plan_id": plan.code,
-                                     "service_window": plan.service_window,
-                                     "opening_at": plan.opening_at,
-                                     "initiator_id": person.code, "initiator_name": person.name},
-                        )
-                        next_event_sequence += 1
-                        invitation = PartyMealInvitation.objects.create(
-                            run=run, plan=plan, recipient=invitee, code=invitation_code,
-                            causal_event=invitation_event,
-                        )
-                        Evidence.objects.create(
-                            run=run, owner=invitee, subject_kind=EvidenceSubjectKind.EVENT.value,
-                            subject_code=invitation.code,
-                            predicate=EvidencePredicate.PARTY_MEAL_INVITATION.value,
-                            value={"plan_id": plan.code, "service_window": plan.service_window,
-                                   "opening_at": plan.opening_at, "initiator_id": person.code,
-                                   "initiator_name": person.name},
-                            kind=EvidenceKind.REPORTED.value, source="direct_party_meal_invitation",
-                            learned_at=run.simulation_time, effective_at=run.simulation_time,
-                            event=invitation_event,
-                        )
-                    event_kind = PartyMealEventName.PLAN_PROPOSED.value
-                    option_payload.update({"plan_id": plan.code,
-                                           "service_window": plan.service_window,
-                                           "opening_at": plan.opening_at})
-            elif isinstance(selected, PartyMealResponseOption):
-                invitation = PartyMealInvitation.objects.select_for_update().select_related(
-                    "plan", "causal_event", "plan__causal_event", "plan__cancelled_event",
-                ).filter(run=run, code=selected.invitation_id, recipient=person,
-                ).first()
-                packet_invitations = {item.invitation_id: item for item in packet.party_meal_invitations}
-                context = packet_invitations.get(selected.invitation_id)
-                if (invitation is None or context is None
-                        or context.plan_id != invitation.plan.code
-                        or context.source_event_sequence != invitation.causal_event.sequence):
-                    raise DecisionError("stale_party_meal_invitation",
-                                        "This invitation is no longer active for this person")
-                superseded_by_cancellation = (
-                    invitation.plan.status == PartyMealPlan.Status.CANCELLED
-                    and invitation.plan.cancelled_event_id is not None
-                    and ((selected.action in (PartyMealActionName.ACCEPT, PartyMealActionName.DECLINE)
-                          and context.status == PartyMealInvitationStatusName.PENDING
-                          and invitation.status == PartyMealInvitation.Status.CANCELLED)
-                         or (selected.action == PartyMealActionName.WITHDRAW
-                             and context.status == PartyMealInvitationStatusName.ACCEPTED
-                             and invitation.status == PartyMealInvitation.Status.ACCEPTED))
+                from world.restaurant.meal_wait_choices import validate_meal_seat_wait
+
+                option_payload.update(validate_meal_seat_wait(
+                    run=run, person=person, packet=packet, selected=selected,
+                    meal_seat_wait_seconds=meal_seat_wait_seconds,
+                ))
+            elif isinstance(selected, (PartyMealProposalOption, PartyMealResponseOption,
+                                       PartyMealCancellationOption)):
+                party_meal_result = apply_party_meal_choice(
+                    run=run, boundary=boundary, person=person, request=request, packet=packet,
+                    selected=selected, next_event_sequence=next_event_sequence,
+                    option_payload=option_payload,
+                    proposal_context=_party_meal_proposal_context,
                 )
-                if superseded_by_cancellation:
-                    response_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=PartyMealEventName.INVITATION_RESPONSE_SUPERSEDED.value,
-                        actors=[person.code], location=person.location,
-                        causal_event_sequence=invitation.causal_event.sequence,
-                        causal_decision=request,
-                        payload={"invitation_id": invitation.code,
-                                 "plan_id": invitation.plan.code,
-                                 "requested_action": selected.action.value,
-                                 "superseded_by_event_sequence": invitation.plan.cancelled_event.sequence,
-                                 "outcome": "plan_cancelled_earlier_in_same_boundary"},
-                    )
-                    next_event_sequence += 1
-                    event_kind = response_event.kind
-                    option_payload.update({"invitation_id": invitation.code,
-                                           "plan_id": invitation.plan.code,
-                                           "requested_action": selected.action.value,
-                                           "outcome": "superseded_by_same_boundary_cancellation"})
-                elif (invitation.plan.status != PartyMealPlan.Status.PENDING
-                      or invitation.plan.opening_at <= run.simulation_time
-                      or invitation.status not in (PartyMealInvitation.Status.PENDING,
-                                                   PartyMealInvitation.Status.ACCEPTED)
-                      or context.status.value != invitation.status):
-                    raise DecisionError("stale_party_meal_invitation",
-                                        "This invitation is no longer active for this person")
-                else:
-                    valid_statuses = {
-                        PartyMealActionName.ACCEPT: (PartyMealInvitation.Status.PENDING,
-                                                     PartyMealInvitation.Status.ACCEPTED),
-                        PartyMealActionName.DECLINE: (PartyMealInvitation.Status.PENDING,
-                                                      PartyMealInvitation.Status.DECLINED),
-                        PartyMealActionName.WITHDRAW: (PartyMealInvitation.Status.ACCEPTED,
-                                                       PartyMealInvitation.Status.WITHDRAWN),
-                    }
-                    expected_status, status = valid_statuses[selected.action]
-                    if invitation.status != expected_status:
-                        raise DecisionError("stale_party_meal_invitation",
-                                            "The frozen invitation response no longer matches its status")
-                    response_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind={PartyMealInvitation.Status.ACCEPTED: PartyMealEventName.INVITATION_ACCEPTED.value,
-                              PartyMealInvitation.Status.DECLINED: PartyMealEventName.INVITATION_DECLINED.value,
-                              PartyMealInvitation.Status.WITHDRAWN: PartyMealEventName.INVITATION_WITHDRAWN.value}[status],
-                        actors=[person.code], location=person.location,
-                        causal_event_sequence=invitation.causal_event.sequence,
-                        causal_decision=request,
-                        payload={"invitation_id": invitation.code, "plan_id": invitation.plan.code,
-                                 "response": status},
-                    )
-                    next_event_sequence += 1
-                    invitation.status = status
-                    invitation.responded_at = run.simulation_time
-                    invitation.response_event = response_event
-                    invitation.save(update_fields=["status", "responded_at", "response_event"])
-                    Evidence.objects.create(
-                        run=run, owner=person, subject_kind=EvidenceSubjectKind.EVENT.value,
-                        subject_code=invitation.code, predicate=EvidencePredicate.PARTY_MEAL_RESPONSE.value,
-                        value={"response": status, "plan_id": invitation.plan.code},
-                        kind=EvidenceKind.EXPERIENCED.value, source="own_party_meal_decision",
-                        learned_at=run.simulation_time, effective_at=run.simulation_time,
-                        event=response_event,
-                    )
-                    event_kind = response_event.kind
-                    option_payload.update({"invitation_id": invitation.code,
-                                           "plan_id": invitation.plan.code, "response": status})
-            elif isinstance(selected, PartyMealCancellationOption):
-                plan = PartyMealPlan.objects.select_for_update().filter(
-                    run=run, code=selected.plan_id, initiator=person,
-                    status=PartyMealPlan.Status.PENDING, opening_at__gt=run.simulation_time,
-                ).first()
-                if plan is None:
-                    raise DecisionError("stale_party_meal_plan", "This plan can no longer be cancelled")
-                cancellation_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=PartyMealEventName.PLAN_CANCELLED.value,
-                    actors=[person.code], location=person.location,
-                    causal_event_sequence=plan.causal_event.sequence, causal_decision=request,
-                    payload={"plan_id": plan.code, "service_window": plan.service_window,
-                             "opening_at": plan.opening_at},
-                )
-                next_event_sequence += 1
-                plan.status = PartyMealPlan.Status.CANCELLED
-                plan.cancelled_event = cancellation_event
-                plan.save(update_fields=["status", "cancelled_event"])
-                participants = list(plan.invitations.select_for_update().select_related(
-                    "recipient", "causal_event",
-                ).filter(status__in=(PartyMealInvitation.Status.PENDING,
-                                     PartyMealInvitation.Status.ACCEPTED)).order_by("recipient__code"))
-                for invitation in participants:
-                    if invitation.status == PartyMealInvitation.Status.PENDING:
-                        invitation.status = PartyMealInvitation.Status.CANCELLED
-                        invitation.save(update_fields=["status"])
-                    notice = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=PartyMealEventName.CANCELLATION_DELIVERED.value,
-                        actors=[person.code, invitation.recipient.code], location=person.location,
-                        causal_event_sequence=cancellation_event.sequence, causal_decision=request,
-                        payload={"plan_id": plan.code, "recipient_id": invitation.recipient.code,
-                                 "initiator_id": person.code},
-                    )
-                    next_event_sequence += 1
-                    Evidence.objects.create(
-                        run=run, owner=invitation.recipient,
-                        subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=plan.code,
-                        predicate=EvidencePredicate.PARTY_MEAL_PLAN_CANCELLATION.value,
-                        value={"plan_id": plan.code, "initiator_id": person.code},
-                        kind=EvidenceKind.REPORTED.value, source="direct_party_meal_cancellation",
-                        learned_at=run.simulation_time, effective_at=run.simulation_time, event=notice,
-                    )
-                event_kind = cancellation_event.kind
-                option_payload.update({"plan_id": plan.code, "service_window": plan.service_window})
+                next_event_sequence = party_meal_result.next_event_sequence
+                event_kind = party_meal_result.event_kind
+                option_payload = party_meal_result.option_payload
             elif isinstance(selected, StaffAccommodationRequestOption):
                 reception = Location.objects.filter(run=run, code="reception").first()
                 route = route_between(graph, person.location.code, "reception")
@@ -3763,44 +3528,12 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                        "posted_event_sequence": selected.posted_event_sequence,
                                        "reason_code": selected.reason_code.value})
             elif isinstance(selected, RestaurantEntranceSignReadOption):
-                sign = _latest_restaurant_entrance_sign_event(run)
-                if (person.role not in {Person.Role.GUEST, Person.Role.STAFF}
-                        or person.location.code != "corridor-f0"
-                        or sign is None or sign.sequence != selected.sign_event_sequence
-                        or sign.run_id != run.pk
-                        or sign.payload.get("board_id") != NoticeBoardId.RESTAURANT_ENTRANCE.value
-                        or sign.payload.get("audience") != NoticeAudience.PUBLIC.value
-                        or sign.payload.get("door_state") not in ("closed", "open")):
-                    raise DecisionError("stale_restaurant_sign_read",
-                                        "The public restaurant entrance sign changed before the read")
-                sign_read = WorldEvent.objects.create(
-                    run=run, person=person, sequence=next_event_sequence,
-                    simulation_time=run.simulation_time,
-                    kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value,
-                    actors=[person.code], location=person.location,
-                    causal_event_sequence=sign.sequence, causal_decision=request,
-                    payload={"board_id": NoticeBoardId.RESTAURANT_ENTRANCE.value,
-                             "audience": NoticeAudience.PUBLIC.value,
-                             "reader_code": person.code,
-                             "sign_event_sequence": sign.sequence,
-                             "door_state": sign.payload["door_state"],
-                             "text": sign.payload["text"]},
-                )
+                option_payload.update(apply_restaurant_entrance_sign_read(
+                    run=run, person=person, selected=selected, request=request,
+                    sequence=next_event_sequence,
+                    sign=_latest_restaurant_entrance_sign_event(run),
+                ))
                 next_event_sequence += 1
-                Evidence.objects.create(
-                    run=run, owner=person, event=sign_read,
-                    subject_kind=EvidenceSubjectKind.EVENT.value,
-                    subject_code=str(sign.sequence),
-                    predicate=EvidencePredicate.RESTAURANT_ENTRANCE_SIGN_READ.value,
-                    value={"sign_event_sequence": sign.sequence,
-                           "door_state": sign.payload["door_state"],
-                           "text": sign.payload["text"]},
-                    kind=EvidenceKind.OBSERVED.value,
-                    source="explicit_restaurant_entrance_sign_read",
-                    learned_at=run.simulation_time, effective_at=run.simulation_time,
-                )
-                option_payload.update({"sign_event_sequence": sign.sequence,
-                                       "door_state": sign.payload["door_state"]})
                 if person.intention == IntentionName.HANDLE_NOTICE.value:
                     person.intention = ""
                     person.save(update_fields=["intention"])
@@ -3881,125 +3614,29 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 event_actors = offer_result.event_actors
                 option_payload = offer_result.option_payload
             elif isinstance(selected, RoomVisitAccessOption):
-                occupancy_observed = False
-                visit = RoomVisitRequest.objects.select_for_update().select_related(
-                    "requester", "task", "activity", "target", "causal_event",
-                ).get(run=run, code=selected.request_id, requester=person)
-                if (visit.status != RoomVisitRequest.Status.EXPIRED
-                        or visit.deadline_at > run.simulation_time
-                        or visit.task.status != StaffTask.Status.PAUSED
-                        or visit.task.owner_id != person.pk
-                        or visit.activity.status != Activity.Status.INTERRUPTED):
-                    raise DecisionError("stale_room_visit", "The timed-out room visit is no longer available")
-                if (selected.action == RoomVisitAccessActionName.USE_KEY
-                        and Person.objects.filter(run=run, location=visit.target,
-                                                  role=Person.Role.GUEST).exists()):
-                    visit.status = RoomVisitRequest.Status.CANCELLED
-                    visit.save(update_fields=["status"])
-                    visit.activity.status = Activity.Status.CANCELLED
-                    visit.activity.remaining_seconds = 0
-                    visit.activity.resource_requested_at = None
-                    visit.activity.open_token = None
-                    visit.activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at",
-                                                       "open_token"])
-                    _release_room_visit_task(run, visit, request)
-                    event_kind = RoomVisitEventName.ACCESS_BLOCKED.value
-                    event_payload = {"request_id": visit.code, "task_id": visit.task.code,
-                                     "observation": "room_occupied", "outcome": "cleaning_not_started"}
-                    occupancy_observed = True
-                    retry_person_codes.add(person.code)
-                elif selected.action == RoomVisitAccessActionName.USE_KEY:
-                    visit.status = RoomVisitRequest.Status.RESOLVED
-                    visit.save(update_fields=["status"])
-                    visit.task.status = StaffTask.Status.CLAIMED
-                    visit.task.save(update_fields=["status"])
-                    visit.activity.status = Activity.Status.RUNNING
-                    visit.activity.stage = ActivityStageName.SERVICE.value
-                    visit.activity.remaining_seconds = visit.activity.duration_seconds
-                    visit.activity.due_at = run.simulation_time + visit.activity.duration_seconds
-                    visit.activity.interrupted_at = None
-                    visit.activity.open_token = person.code
-                    visit.activity.save(update_fields=["status", "stage", "remaining_seconds", "due_at",
-                                                       "interrupted_at", "open_token"])
-                    event_kind = RoomVisitEventName.KEY_USED.value
-                    event_payload = {"request_id": visit.code, "task_id": visit.task.code,
-                                     "activity_id": str(visit.activity_id), "outcome": "empty_room_entered"}
-                else:
-                    visit.status = RoomVisitRequest.Status.CANCELLED
-                    visit.save(update_fields=["status"])
-                    visit.activity.status = Activity.Status.CANCELLED
-                    visit.activity.remaining_seconds = 0
-                    visit.activity.resource_requested_at = None
-                    visit.activity.open_token = None
-                    visit.activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at",
-                                                       "open_token"])
-                    _release_room_visit_task(run, visit, request)
-                    event_kind = RoomVisitEventName.SKIPPED.value
-                    event_payload = {"request_id": visit.code, "task_id": visit.task.code,
-                                     "outcome": "housekeeper_left_room"}
-                    retry_person_codes.add(person.code)
-                outcome_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=event_kind, actors=[person.code], location=visit.target,
-                    causal_event_sequence=visit.causal_event.sequence, causal_decision=request,
-                    payload=event_payload,
+                choice = apply_room_visit_access_choice(
+                    run=run, person=person, selected=selected, decision=request,
+                    next_event_sequence=next_event_sequence,
+                    activity_state_before=activity_state_before,
+                    release_room_visit_task=_release_room_visit_task,
                 )
-                before_access_activity = activity_state_before.get(visit.activity.pk)
-                after_access_activity = {
-                    "status": visit.activity.status, "stage": visit.activity.stage,
-                    "wait_reason": visit.activity.wait_reason,
-                }
-                if before_access_activity is not None and before_access_activity != after_access_activity:
-                    activity_history_causes[visit.activity.pk] = (
-                        request, outcome_event.sequence,
-                        event_payload.get("outcome", event_kind),
-                    )
-                if occupancy_observed:
-                    Evidence.objects.create(
-                        run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
-                        subject_code=visit.target.code, predicate="occupancy", value="occupied",
-                        kind=EvidenceKind.OBSERVED.value, source="housekeeping_work_key_entry",
-                        learned_at=run.simulation_time, effective_at=run.simulation_time,
-                        event=outcome_event,
-                    )
-                next_event_sequence += 1
-                option_payload.update({"room_visit_id": visit.code,
-                                       "room_visit_action": selected.action.value})
+                next_event_sequence = choice.next_event_sequence
+                retry_person_codes.update(choice.retry_person_codes)
+                if choice.activity_history_cause is not None:
+                    activity, cause_decision, event_sequence, cause = choice.activity_history_cause
+                    activity_history_causes[activity.pk] = (cause_decision, event_sequence, cause)
+                event_kind = choice.event_kind
+                option_payload.update(choice.option_payload)
             elif isinstance(selected, RoomVisitResponseOption):
-                response = RoomVisitResponse.objects.select_for_update().select_related(
-                    "request", "request__causal_event", "request__target",
-                ).get(request__run=run, request__code=selected.request_id, person=person)
-                if (response.status != RoomVisitResponse.Status.PENDING
-                        or response.request.status != RoomVisitRequest.Status.PENDING
-                        or response.request.deadline_at <= run.simulation_time):
-                    raise DecisionError("stale_room_visit", "The room visit request is no longer awaiting this response")
-                response.status = {
-                    RoomVisitResponseActionName.ALLOW: RoomVisitResponse.Status.ALLOWED,
-                    RoomVisitResponseActionName.REFUSE: RoomVisitResponse.Status.REFUSED,
-                    RoomVisitResponseActionName.IGNORE: RoomVisitResponse.Status.IGNORED,
-                }[selected.action]
-                response.responded_at = run.simulation_time
-                response.causal_decision = request
-                response.save(update_fields=["status", "responded_at", "causal_decision"])
-                option_payload.update({"room_visit_id": response.request.code,
-                                       "room_visit_response": selected.action.value})
-                event_kind = RoomVisitEventName.RESPONSE_RECORDED.value
-                outcome_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=event_kind, actors=[person.code], location=response.request.target,
-                    causal_event_sequence=response.request.causal_event.sequence,
-                    causal_decision=request, payload=option_payload,
+                choice = apply_room_visit_response_choice(
+                    run=run, person=person, selected=selected, decision=request,
+                    next_event_sequence=next_event_sequence, option_payload=option_payload,
+                    record_room_visit_experience=_record_room_visit_experience,
                 )
-                _record_room_visit_experience(
-                    event=outcome_event, owner=person, visit=response.request,
-                    predicate=EvidencePredicate.ROOM_VISIT_RESPONSE,
-                    value={"request_id": response.request.code,
-                           "purpose": response.request.purpose,
-                           "target_location_code": response.request.target.code,
-                           "action": selected.action.value},
-                )
-                next_event_sequence += 1
-                touched_room_visits.add(response.request.code)
+                next_event_sequence = choice.next_event_sequence
+                option_payload = choice.option_payload
+                event_kind = choice.event_kind
+                touched_room_visits.add(choice.touched_room_visit_code)
             elif isinstance(selected, PressureDeferralOption):
                 existing = person.pressure_deferrals.get(selected.pressure.value, {})
                 repeat_count = existing.get("repeat_count", 0)
@@ -4170,93 +3807,17 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 retry_person_codes.add(person.code)
             request.status = DecisionRequest.Status.APPLIED
             request.save(update_fields=["status"])
-        for visit_code in sorted(touched_room_visits):
-            visit = RoomVisitRequest.objects.select_for_update().select_related(
-                "requester", "task", "activity", "target", "causal_event",
-            ).get(run=run, code=visit_code)
-            responses = list(visit.responses.select_for_update().select_related(
-                "person", "causal_decision",
-            ).order_by("person_id"))
-            if any(item.status == RoomVisitResponse.Status.REFUSED for item in responses):
-                visit.status = RoomVisitRequest.Status.RESOLVED
-                visit.active_task = None
-                visit.save(update_fields=["status", "active_task"])
-                visit.activity.status = Activity.Status.CANCELLED
-                visit.activity.remaining_seconds = 0
-                visit.activity.resource_requested_at = None
-                visit.activity.open_token = None
-                visit.activity.save(update_fields=["status", "remaining_seconds", "resource_requested_at",
-                                                   "open_token"])
-                _release_room_visit_task(
-                    run, visit, next((item.causal_decision for item in responses
-                                      if item.status == RoomVisitResponse.Status.REFUSED), None),
-                )
-                event_actors = sorted({visit.requester.code,
-                                       *(item.person.code for item in responses
-                                         if item.status == RoomVisitResponse.Status.REFUSED)})
-                outcome_event = WorldEvent.objects.create(
-                    run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                    kind=RoomVisitEventName.REFUSED.value, actors=event_actors, location=visit.target,
-                    causal_event_sequence=visit.causal_event.sequence,
-                    causal_decision=next((item.causal_decision for item in responses
-                                          if item.status == RoomVisitResponse.Status.REFUSED), None),
-                    payload={"request_id": visit.code, "task_id": visit.task.code,
-                             "outcome": "access_refused"},
-                )
-                _record_room_visit_experience(
-                    event=outcome_event, owner=visit.requester, visit=visit,
-                    predicate=EvidencePredicate.ROOM_VISIT_RESULT,
-                    value={"request_id": visit.code,
-                           "outcome": RoomVisitExperienceOutcome.PERMISSION_NOT_GRANTED.value},
-                )
-                activity_history_causes[visit.activity.pk] = (
-                    outcome_event.causal_decision, outcome_event.sequence, "access_refused",
-                )
-                next_event_sequence += 1
-                retry_person_codes.add(visit.requester.code)
-            elif responses and all(item.status == RoomVisitResponse.Status.ALLOWED for item in responses):
-                consent_decision = next((item.causal_decision for item in responses), None)
-                if not _cleaning_window_open(run.simulation_time):
-                    outcome_event = _record_cleaning_window_skip(
-                        run, requester=visit.requester, task=visit.task, activity=visit.activity,
-                        causal_event=visit.causal_event, causal_decision=consent_decision, visit=visit,
-                        record_activity_transition=False,
-                    )
-                    activity_history_causes[visit.activity.pk] = (
-                        consent_decision, outcome_event.sequence, "cleaning_window_closed",
-                    )
-                    retry_person_codes.add(visit.requester.code)
-                    next_event_sequence = outcome_event.sequence + 1
-                else:
-                    visit.status = RoomVisitRequest.Status.RESOLVED
-                    visit.active_task = None
-                    visit.save(update_fields=["status", "active_task"])
-                    visit.activity.status = Activity.Status.RUNNING
-                    visit.activity.stage = ActivityStageName.SERVICE.value
-                    visit.activity.remaining_seconds = visit.activity.duration_seconds
-                    visit.activity.due_at = run.simulation_time + visit.activity.duration_seconds
-                    visit.activity.interrupted_at = None
-                    visit.activity.open_token = visit.requester.code
-                    visit.activity.save(update_fields=["status", "stage", "remaining_seconds", "due_at",
-                                                       "interrupted_at", "open_token"])
-                    outcome_event = WorldEvent.objects.create(
-                        run=run, sequence=next_event_sequence, simulation_time=run.simulation_time,
-                        kind=RoomVisitEventName.CLEANING_STARTED.value, actors=[visit.requester.code],
-                        location=visit.target, causal_event_sequence=visit.causal_event.sequence,
-                        causal_decision=consent_decision,
-                        payload={"request_id": visit.code, "task_id": visit.task.code,
-                                 "activity_id": str(visit.activity_id), "outcome": "all_occupants_allowed"},
-                    )
-                    _record_room_visit_experience(
-                        event=outcome_event, owner=visit.requester, visit=visit,
-                        predicate=EvidencePredicate.ROOM_VISIT_RESULT,
-                        value={"request_id": visit.code,
-                               "outcome": RoomVisitExperienceOutcome.ALL_OCCUPANTS_ALLOWED.value},
-                    )
-                    activity_history_causes[visit.activity.pk] = (
-                        outcome_event.causal_decision, outcome_event.sequence, "all_occupants_allowed",
-                    )
-                    next_event_sequence += 1
+        resolution = resolve_touched_room_visits(
+            run=run, visit_codes=touched_room_visits,
+            next_event_sequence=next_event_sequence,
+            cleaning_window_open=_cleaning_window_open,
+            record_cleaning_window_skip=_record_cleaning_window_skip,
+            record_room_visit_experience=_record_room_visit_experience,
+            release_room_visit_task=_release_room_visit_task,
+        )
+        next_event_sequence = resolution.next_event_sequence
+        retry_person_codes.update(resolution.retry_person_codes)
+        activity_history_causes.update(resolution.activity_history_causes)
         boundary.status = Boundary.Status.APPLIED
         boundary.save(update_fields=["status"])
         applied_decision_ids = [item.pk for item in decisions]
@@ -4427,180 +3988,54 @@ def _record_typed_notice_observations(run, result, engine_event_rows, old_posts,
 
 
 def _prepare_manager_notice_distributions(run):
-    prepared = []
-    for request, option, source in _pending_notice_distribution_requests(run):
-        assignments = [
-            (item.board_id.value,
-             [claim.value for claim in NOTICE_CLAIM_BUNDLES[item.claim_bundle_id]])
-            for item in option.board_assignments
-        ]
-        compositions = generate_notice_distribution(
-            option.mode.value, assignments,
-            board_audiences={board_id.value: definition["audience"].value
-                             for board_id, definition in NOTICE_BOARD_DEFINITIONS.items()},
-        )
-        prepared.append({
-            "request_id": request.pk,
-            "source_report_event_sequence": source.sequence,
-            "simulation_time": run.simulation_time,
-            "mode": option.mode.value,
-            "assignments": [
-                {"board_id": assignment.board_id.value,
-                 "claim_bundle_id": assignment.claim_bundle_id.value,
-                 "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[assignment.claim_bundle_id]],
-                 "text": compositions[assignment.board_id.value].text,
-                 "phrase_ids": list(compositions[assignment.board_id.value].phrase_ids)}
-                for assignment in option.board_assignments
-            ],
-        })
-    return prepared
+    return _prepare_manager_notice_distributions_impl(
+        run, _pending_notice_distribution_requests(run),
+        generate_distribution=generate_notice_distribution,
+        claim_bundles=NOTICE_CLAIM_BUNDLES,
+        board_definitions=NOTICE_BOARD_DEFINITIONS,
+    )
 
 
 def _persist_manager_notice_distributions(run, distributions, locations_by_code):
-    created_posts = []
-    for distribution in distributions:
-        request = DecisionRequest.objects.select_for_update().select_related(
-            "person", "boundary",
-        ).get(pk=distribution["request_id"], boundary__run=run,
-              status=DecisionRequest.Status.APPLIED)
-        packet = DecisionPacket.model_validate(request.packet)
-        option = next((item for item in packet.options
-                       if item.id == (request.answer or {}).get("option_id")), None)
-        if not isinstance(option, NoticeDistributionOption):
-            raise DecisionError("notice_distribution_conflict", "Prepared request no longer selects distribution")
-        source = WorldEvent.objects.select_for_update().filter(
-            run=run, sequence=distribution["source_report_event_sequence"],
-            kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-        ).first()
-        if (source is None or source.sequence != option.source_report_event_sequence
-                or request.person.code not in source.actors):
-            raise DecisionError("notice_source_evidence_missing", "The frozen report source changed before posting")
-        expected_boards = {item.board_id.value for item in option.board_assignments}
-        existing = list(NoticeBoardPost.objects.select_for_update().filter(
-            run=run, decision_request=request,
-        ).order_by("board_id"))
-        if existing:
-            expected_by_board = {item.board_id.value: item for item in option.board_assignments}
-            if ({item.board_id for item in existing} != expected_boards
-                    or any(item.source_report_event_id != source.pk
-                           or item.mode != option.mode.value
-                           or item.claim_bundle_id != expected_by_board[item.board_id].claim_bundle_id.value
-                           or item.claim_ids != [claim.value for claim in
-                                                 NOTICE_CLAIM_BUNDLES[
-                                                     expected_by_board[item.board_id].claim_bundle_id]]
-                           for item in existing)):
-                raise DecisionError("notice_post_conflict", "A duplicate or partial manager distribution exists")
-            continue
-        if {item["board_id"] for item in distribution["assignments"]} != expected_boards:
-            raise DecisionError("notice_distribution_conflict", "Generated board set differs from frozen choice")
-        for assignment in distribution["assignments"]:
-            board_id = NoticeBoardId(assignment["board_id"])
-            board = NOTICE_BOARD_DEFINITIONS[board_id]
-            board_location = (locations_by_code.get(board.get("location_code"))
-                              if board.get("location_code") else None)
-            sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
-            post_event = WorldEvent.objects.create(
-                run=run, sequence=sequence, simulation_time=distribution["simulation_time"],
-                kind=NoticeEventName.BOARD_POSTED.value, actors=[], location=board_location,
-                causal_event_sequence=source.sequence, causal_decision=request,
-                payload={
-                    "semantic_operation_key": f"notice-post:{request.pk}:{board_id.value}",
-                    "decision_request_id": request.pk,
-                    "source_report_event_sequence": source.sequence,
-                    "board_id": board_id.value,
-                    "audience": board["audience"].value,
-                    "mode": distribution["mode"],
-                    "claim_bundle_id": assignment["claim_bundle_id"],
-                    "claim_ids": assignment["claim_ids"],
-                },
-            )
-            created_posts.append(NoticeBoardPost.objects.create(
-                run=run, decision_request=request, source_report_event=source,
-                posted_event=post_event, board_id=board_id.value,
-                audience=board["audience"].value, mode=distribution["mode"],
-                claim_bundle_id=assignment["claim_bundle_id"],
-                claim_ids=assignment["claim_ids"], text=assignment["text"],
-                phrase_ids=assignment["phrase_ids"],
-                published_at=distribution["simulation_time"],
-            ))
-    return created_posts
+    return _persist_manager_notice_distributions_impl(
+        run, distributions, locations_by_code,
+        decision_request_model=DecisionRequest,
+        decision_packet_cls=DecisionPacket,
+        decision_error_cls=DecisionError,
+        world_event_model=WorldEvent,
+        notice_post_model=NoticeBoardPost,
+        board_id_cls=NoticeBoardId,
+        distribution_option_cls=NoticeDistributionOption,
+        scenario_event_name=ScenarioEventName,
+        notice_event_name=NoticeEventName,
+        board_definitions=NOTICE_BOARD_DEFINITIONS,
+        claim_bundles=NOTICE_CLAIM_BUNDLES,
+    )
 
 
 def _prepare_completed_notice_generation(run, result, *, before_provider_call=None,
                                          provider_attempt_recorder=None):
-    """Generate text outside the persistence transaction and attach it to this engine step."""
-    for event in list(result.get("events", [])):
-        if (event.get("kind") != StaffWorkEventName.COMPLETED.value
-                or event.get("task_code") != StaffWorkName.GUEST_NOTICE_POSTING.value):
-            continue
-        task = run.staff_tasks.select_related("causal_event").get(code=event["task_id"])
-        existing_posts = run.events.filter(
-            kind=NoticeEventName.POSTED.value, payload__task_id=task.code,
-        ).order_by("sequence")
-        existing_post = existing_posts.first()
-        if existing_post is not None:
-            if (existing_posts.count() != 1
-                    or existing_post.payload.get("notice_id") != f"{task.code}:posted"
-                    or existing_post.payload.get("board_id") != NOTICE_BOARD_ID
-                    or not run.events.filter(
-                        kind=StaffWorkEventName.COMPLETED.value,
-                        payload__task_id=task.code,
-                    ).exists()):
-                raise DecisionError("notice_post_conflict",
-                                    "The task already has an inconsistent or duplicate posted notice")
-            event["_skip_persist"] = True
-            event.pop("notice_result", None)
-            continue
-        person = run.people.get(code=event["person_id"])
-        intent = NoticeIntentName(event.get("communication_intent")
-                                  or (task.causal_event.payload.get("communication_intent")
-                                      if task.causal_event_id else ""))
-        source_evidence = Evidence.objects.filter(
-            run=run, owner=person, subject_kind="world", subject_code="restaurant",
-            predicate="restaurant_meal_service_report",
-            event__kind=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
-        ).order_by("-learned_at", "-id").first()
-        if (source_evidence is None or not all(
-                source_evidence.value.get(claim.value) is True
-                for claim in NOTICE_CLAIM_BUNDLES[intent])):
-            raise DecisionError("notice_source_evidence_missing",
-                                "The notice wording request is not grounded in the manager's report")
-        claims = [NOTICE_CLAIM_TEXT[claim] for claim in NOTICE_CLAIM_BUNDLES[intent]]
-        try:
-            if before_provider_call is not None:
-                before_provider_call()
-            with bind_provider_attempt_recorder(
-                    provider_attempt_recorder, task=ProviderSubmission.Task.NOTICE_GENERATION):
-                generated = generate_notice(claims)
-        except NoticeGenerationError as error:
-            if error.ambiguous:
-                raise
-            event["kind"] = StaffWorkEventName.PAUSED.value
-            event["outcome"] = "Notice wording failed; the manager retains the owned task."
-            task_state = next(item for item in result["staff_tasks"] if item["id"] == task.code)
-            task_state.update({"status": StaffWorkStatusName.PAUSED.value,
-                               "owner_person_id": person.code, "completed_at": None,
-                               "review_at": None, "review_decision_id": None})
-            activity = next(item for item in result["activities"]
-                            if str(item["id"]) == str(event["activity_id"]))
-            activity.update({"status": ActivityStatusName.INTERRUPTED.value,
-                             "remaining_seconds": activity["duration_seconds"],
-                             "open_token": None})
-            activity.pop("completed_at", None)
-            result["events"].append({
-                "kind": NoticeEventName.GENERATION_FAILED.value,
-                "time": event["time"], "person_id": person.code,
-                "actor_ids": [person.code], "location_id": task.target.code,
-                "causal_event_sequence": (task.causal_event.sequence if task.causal_event_id else None),
-                "task_id": task.code, "intent": intent.value,
-                "claim_ids": [claim.value for claim in NOTICE_CLAIM_BUNDLES[intent]],
-                "source_event_sequence": (task.causal_event.payload.get("source_event_sequence")
-                                           if task.causal_event_id else source_evidence.event.sequence),
-                "failure": error.as_payload(),
-            })
-        else:
-            event["notice_result"] = generated.as_payload()
-    result["_manager_notice_distributions"] = _prepare_manager_notice_distributions(run)
+    return _prepare_completed_notice_generation_impl(
+        run, result, before_provider_call=before_provider_call,
+        provider_attempt_recorder=provider_attempt_recorder,
+        generate_notice=generate_notice,
+        prepare_distributions=_prepare_manager_notice_distributions,
+        evidence_model=Evidence,
+        decision_error_cls=DecisionError,
+        notice_generation_error_cls=NoticeGenerationError,
+        notice_intent_cls=NoticeIntentName,
+        notice_claim_bundles=NOTICE_CLAIM_BUNDLES,
+        notice_claim_text=NOTICE_CLAIM_TEXT,
+        staff_work_event_name=StaffWorkEventName,
+        staff_work_name=StaffWorkName,
+        notice_event_name=NoticeEventName,
+        staff_work_status_name=StaffWorkStatusName,
+        activity_status_name=ActivityStatusName,
+        notice_board_id=NOTICE_BOARD_ID,
+        stockout_event_name=ScenarioEventName.HEAD_CHEF_REPORTED_FOOD_STOCKOUT.value,
+        provider_task=ProviderSubmission.Task.NOTICE_GENERATION,
+        bind_attempt_recorder=bind_provider_attempt_recorder,
+    )
 
 
 def _prepare_completed_notice_interpretations(run, result, *, before_provider_call=None,
@@ -4720,197 +4155,35 @@ def _guest_board_notices_before_advance(run):
 
 def _record_notice_exposure_candidates(run, notice_watermark, notices_by_board,
                                        arrival_events, people_by_code, board_locations):
-    for arrival in sorted(arrival_events, key=lambda event: (event.sequence, event.id)):
-        if (arrival.run_id != run.id or arrival.kind != "person_arrived"
-                or arrival.location_id is None):
-            continue
-        for person_code in sorted(set(arrival.actors)):
-            recipient = people_by_code.get(person_code)
-            if (recipient is None or recipient.run_id != run.id
-                    or recipient.role != Person.Role.GUEST):
-                continue
-            for board_id, board_location in board_locations.items():
-                notice = notices_by_board.get(board_id)
-                if (notice is None or notice.run_id != run.id
-                        or notice.sequence > notice_watermark
-                        or notice.kind != NoticeEventName.POSTED.value
-                        or notice.payload.get("board_id") != board_id
-                        or notice.payload.get("audience") != "guests"
-                        or arrival.location_id != board_location.id
-                        or notice.sequence >= arrival.sequence):
-                    continue
-                NoticeExposureCandidate.objects.get_or_create(
-                    run=run, recipient=recipient, board_id=board_id,
-                    posted_notice_event=notice,
-                    defaults={"arrival_event": arrival,
-                              "candidate_at": arrival.simulation_time},
-                )
+    return _record_notice_exposure_candidates_impl(
+        run, notice_watermark, notices_by_board, arrival_events, people_by_code,
+        board_locations, candidate_model=NoticeExposureCandidate,
+    )
 
 
 def _is_supported_locked_crossing_candidate_event(item):
-    base_match = (
-        item.get("kind") == ActivityEventName.FAILED.value
-        and item.get("reason_code") == ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value
-    )
-    if not base_match:
-        return False
-    endpoints = {item.get("from_location_code"), item.get("to_location_code")}
-    if (item.get("door_id") == "restaurant-entrance:corridor-f0:restaurant"
-            and endpoints == {"corridor-f0", "restaurant"}):
-        return item.get("location_id") == item.get("from_location_code")
-    return (
-        item.get("door_id") == "connection-door:lobby:reception"
-        and endpoints == {"lobby", "reception"}
-        and item.get("location_id") == item.get("from_location_code")
-    )
+    return _is_supported_locked_crossing_candidate_event_impl(item)
 
 
 def _persist_physical_exposure_candidates(run, result, source_sequences_by_event_index,
                                           people_by_code, locations_by_code,
                                           source_simulation_time, source_sequence_cursor):
-    contract_version = result.get(PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY, 1)
-    if (type(contract_version) is not int
-            or contract_version not in (1, PHYSICAL_EXPOSURE_CONTRACT_VERSION)):
-        raise DecisionError("physical_candidate_contract_version_invalid",
-                            "Physical candidate metadata uses an unsupported contract version")
-    if PHYSICAL_EXPOSURE_RECIPIENTS_KEY not in result:
-        if contract_version != 1:
-            raise DecisionError("physical_candidate_metadata_missing",
-                                "A versioned physical candidate result must include its metadata list")
-        # A completed pre-feature AdvanceProviderWork result has no event-time
-        # recipient set. Preserve its engine outcomes, but break any certified
-        # candidate interval rather than inferring from final mutable state.
-        run.physical_candidate_contract_version = None
-        run.physical_candidate_coverage_from = None
-        run.physical_candidate_coverage_from_sequence = None
-        run.physical_candidate_coverage_through = None
-        run.physical_candidate_coverage_through_sequence = None
-        run.save(update_fields=[
-            "physical_candidate_contract_version", "physical_candidate_coverage_from",
-            "physical_candidate_coverage_from_sequence", "physical_candidate_coverage_through",
-            "physical_candidate_coverage_through_sequence",
-        ])
-        return
-
-    entries = result[PHYSICAL_EXPOSURE_RECIPIENTS_KEY]
-    engine_events = result.get("events")
-    if not isinstance(entries, list) or not isinstance(engine_events, list):
-        raise DecisionError("physical_candidate_metadata_invalid",
-                            "Physical candidate metadata must be an event-indexed list")
-    recipients_by_event_index = {}
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise DecisionError("physical_candidate_metadata_invalid",
-                                "Physical candidate metadata entry must be an object")
-        event_index = entry.get("event_index")
-        recipient_codes = entry.get("recipient_codes")
-        if (type(event_index) is not int or event_index < 0 or event_index >= len(engine_events)
-                or event_index in recipients_by_event_index
-                or not isinstance(recipient_codes, list)
-                or any(not isinstance(code, str) for code in recipient_codes)
-                or recipient_codes != sorted(set(recipient_codes))):
-            raise DecisionError("physical_candidate_metadata_invalid",
-                                "Physical candidate metadata has an invalid or duplicate event association")
-        recipients_by_event_index[event_index] = recipient_codes
-
-    expected_source_indices = {
-        index for index, item in enumerate(engine_events)
-        if item.get("kind") == PersonHistoryEventName.ARRIVED.value
-        or (contract_version == PHYSICAL_EXPOSURE_CONTRACT_VERSION
-            and _is_supported_locked_crossing_candidate_event(item))
-    }
-    if set(recipients_by_event_index) != expected_source_indices:
-        raise DecisionError("physical_candidate_metadata_incomplete",
-                            "Every supported physical candidate source must have event-time metadata")
-
-    persisted_sequence_by_index = {}
-    for index in expected_source_indices:
-        if index not in source_sequences_by_event_index:
-            raise DecisionError("physical_candidate_source_event_missing",
-                                "Every physical candidate source must be persisted")
-        persisted_sequence_by_index[index] = source_sequences_by_event_index[index]
-
-    source_events = {
-        event.sequence: event for event in run.events.filter(
-            sequence__in=persisted_sequence_by_index.values(),
-        ).select_related("person", "location")
-    }
-    for event_index in sorted(expected_source_indices):
-        item = engine_events[event_index]
-        source_sequence = persisted_sequence_by_index[event_index]
-        source_event = source_events.get(source_sequence)
-        actor = people_by_code.get(item.get("person_id"))
-        location = locations_by_code.get(item.get("location_id"))
-        common_mismatch = (
-            source_event is None or actor is None or location is None
-            or source_event.run_id != run.pk
-            or source_event.person_id != actor.pk
-            or actor.code not in source_event.actors
-            or source_event.location_id != location.pk
-            or source_event.simulation_time != item.get("time")
-        )
-        is_arrival = item.get("kind") == PersonHistoryEventName.ARRIVED.value
-        if is_arrival:
-            source_mismatch = common_mismatch or source_event.kind != PersonHistoryEventName.ARRIVED.value
-        else:
-            source_mismatch = (
-                common_mismatch or not _is_supported_locked_crossing_candidate_event(item)
-                or source_event.kind != ActivityEventName.FAILED.value
-                or source_event.payload.get("reason_code") != ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value
-                or source_event.payload.get("door_id") != item.get("door_id")
-                or source_event.payload.get("from_location_code") != item.get("from_location_code")
-                or source_event.payload.get("to_location_code") != item.get("to_location_code")
-                or source_event.causal_event_sequence is None
-            )
-        if source_mismatch:
-            raise DecisionError("physical_candidate_source_event_mismatch",
-                                "Physical candidate metadata must match its exact supported persisted source event")
-        for recipient_code in recipients_by_event_index[event_index]:
-            recipient = people_by_code.get(recipient_code)
-            if (recipient is None or recipient.run_id != run.pk or recipient.pk == actor.pk
-                    or recipient.code in source_event.actors):
-                raise DecisionError("physical_candidate_recipient_invalid",
-                                    "A physical candidate recipient must be another person in the same run")
-            candidate, _ = PhysicalExposureCandidate.objects.get_or_create(
-                run=run, source_event=source_event, recipient=recipient,
-                defaults={"location": location, "candidate_at": source_event.simulation_time},
-            )
-            if (candidate.location_id != location.pk
-                    or candidate.candidate_at != source_event.simulation_time):
-                raise DecisionError("physical_candidate_replay_conflict",
-                                    "A replayed candidate conflicts with its original source facts")
-
-    last_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
-    if (run.physical_candidate_contract_version == contract_version
-            and run.physical_candidate_coverage_through == source_simulation_time
-            and run.physical_candidate_coverage_through_sequence == source_sequence_cursor):
-        coverage_from = run.physical_candidate_coverage_from
-        coverage_from_sequence = run.physical_candidate_coverage_from_sequence
-    else:
-        coverage_from = source_simulation_time
-        coverage_from_sequence = source_sequence_cursor
-    run.physical_candidate_contract_version = contract_version
-    run.physical_candidate_coverage_from = coverage_from
-    run.physical_candidate_coverage_from_sequence = coverage_from_sequence
-    run.physical_candidate_coverage_through = result["simulation_time"]
-    run.physical_candidate_coverage_through_sequence = last_sequence
-    run.save(update_fields=[
-        "physical_candidate_contract_version", "physical_candidate_coverage_from",
-        "physical_candidate_coverage_from_sequence", "physical_candidate_coverage_through",
-        "physical_candidate_coverage_through_sequence",
-    ])
+    return _persist_physical_exposure_candidates_impl(
+        run, result, source_sequences_by_event_index, people_by_code, locations_by_code,
+        source_simulation_time, source_sequence_cursor,
+        decision_error_cls=DecisionError,
+        candidate_model=PhysicalExposureCandidate,
+        contract_version=PHYSICAL_EXPOSURE_CONTRACT_VERSION,
+        contract_version_key=PHYSICAL_EXPOSURE_CONTRACT_VERSION_KEY,
+        recipients_key=PHYSICAL_EXPOSURE_RECIPIENTS_KEY,
+        supported_locked_crossing_event=_is_supported_locked_crossing_candidate_event,
+    )
 
 
 def _finalize_physical_candidate_coverage_cursor(run, result):
-    if run.physical_candidate_contract_version not in (1, PHYSICAL_EXPOSURE_CONTRACT_VERSION):
-        return
-    run.physical_candidate_coverage_through = result["simulation_time"]
-    run.physical_candidate_coverage_through_sequence = (
-        run.events.aggregate(value=Max("sequence"))["value"] or 0
+    return _finalize_physical_candidate_coverage_cursor_impl(
+        run, result, contract_version=PHYSICAL_EXPOSURE_CONTRACT_VERSION,
     )
-    run.save(update_fields=[
-        "physical_candidate_coverage_through", "physical_candidate_coverage_through_sequence",
-    ])
 
 
 def _selected_intentions_requiring_action(run, domain_catalog=None):
@@ -6337,6 +5610,9 @@ from world.housekeeping_visits import (  # noqa: E402
     _record_room_visit_experience,
     _release_cleaning_task,
     _release_room_visit_task,
+    apply_room_visit_access_choice,
+    apply_room_visit_response_choice,
+    resolve_touched_room_visits,
 )
 
 # Route requester wait/leave persistence to its reception operation owner.

@@ -78,14 +78,14 @@ No DB migration, schema change, Run creation/advance/resolve, provider/model cal
 - Representative success and failure responses are validated against their operation schemas; route additions/removals and schema invalidity fail CI for a meaningful reason.
 - The schema preserves the existing API surface and status/error meanings. No endpoint, payload behavior, auth enforcement, client transport, simulation semantics, unrelated dependency, or runtime behavior changes are smuggled into this slice.
 - React's existing manual client wrappers and runtime validators remain compatible. If a generated type artifact is included, generation is reproducible and CI checks freshness.
-- Full local/hosted gates and independent exact-head review pass before PR handoff; draft PR description and title are finalized before hosted CI.
+- Full local/hosted gates and independent exact-head review pass before PR handoff; keep draft PR title and description accurate as work changes. Title/body-only edits skip test jobs in the current workflow.
 
 ## Validation and handoff
 
 - Before implementation: refresh this plan against exact current main and obtain independent exact-plan review.
 - Implementation: run the schema validator, route inventory and focused contract tests; full Django suite with `--parallel 4`; frontend checks only if frontend files change; applicable docs/link checks; `git diff --check`.
 - Review: fresh read-only independent review of exact final diff; address findings inside the same goal and re-review changed head.
-- Publish a draft PR to `main` with finalized title/body, no run IDs or head hashes in the description. Keep draft until applicable local validation, independent review and both hosted checks are green on one exact head; then hand the PR URL and live evidence to the manager. Do not merge.
+- Publish a draft PR to `main` with an accurate title/body and no run IDs or head hashes in the description. Keep draft until applicable local validation, independent review and both hosted checks are green on one exact head; then hand the PR URL and live evidence to the manager. Do not merge.
 
 ## Source references
 

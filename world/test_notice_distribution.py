@@ -6,11 +6,13 @@ from unittest.mock import patch
 
 from world.codex import (NoticeAudience, NoticeBoardId, NoticeDistributionMode,
                          NoticeEventName, NoticeDistributionOption,
+                         NOTICE_BOARD_DEFINITIONS, NOTICE_CLAIM_BUNDLES,
                          NoticeReadOption, ActivityEventName, ActivityName, ActivityKindName,
                          DecisionPacket,
                          DecisionPhaseName, IntentionName, NoticeIntentName, ActivityStageName,
                          ScenarioEventName)
 from world.communication import NoticeCompositionResult, NoticeInterpretationResult
+from world.decision import DecisionError
 from world.knowledge import EvidencePredicate
 from world.models import (Activity, Boundary, DecisionRequest, Evidence,
                           NoticeBoardPost, Person, PhysicalExposureCandidate, WorldEvent)
@@ -315,6 +317,88 @@ class ManagerNoticeDistributionTests(TestCase):
                            if item.get("kind") == "notice_read")
         self.assertEqual(read_option.posted_event_sequence, reception_post.posted_event.sequence)
         self.assertNotIn(reception_post.text, str(read_option.model_dump(mode="json")))
+
+    def test_manager_distribution_rejects_partial_existing_board_set(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=49019, provider="scripted",
+            scenario=INJECTED_BREAKFAST_REPORT_SCENARIO,
+        )
+        manager = run.people.get(code="staff-manager")
+        report = self._manager_report(run, manager)
+        boundary, decision = self._action_decision(run, manager)
+        expected_board_ids = [NoticeBoardId.RECEPTION.value, NoticeBoardId.STAFFROOM.value]
+        option = next(
+            NoticeDistributionOption.model_validate(item)
+            for item in decision.packet["options"]
+            if item.get("kind") == "notice_distribution"
+            and item.get("mode") == NoticeDistributionMode.PER_BOARD.value
+            and [assignment["board_id"] for assignment in item.get("board_assignments", [])]
+            == expected_board_ids
+        )
+        decision.answer = {"option_id": option.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+        decision.refresh_from_db()
+
+        first_assignment = option.board_assignments[0]
+        first_board_id = NoticeBoardId(first_assignment.board_id.value)
+        first_board = NOTICE_BOARD_DEFINITIONS[first_board_id]
+        posted_event = WorldEvent.objects.create(
+            run=run,
+            sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time,
+            kind=NoticeEventName.BOARD_POSTED.value,
+            actors=[],
+            location=(run.locations.get(code=first_board["location_code"])
+                      if first_board.get("location_code") else None),
+            causal_event_sequence=report.sequence,
+            causal_decision=decision,
+            payload={"board_id": first_board_id.value},
+        )
+        existing_post = NoticeBoardPost.objects.create(
+            run=run, decision_request=decision, source_report_event=report,
+            posted_event=posted_event, board_id=first_board_id.value,
+            audience=first_board["audience"].value, mode=option.mode.value,
+            claim_bundle_id=first_assignment.claim_bundle_id.value,
+            claim_ids=[claim.value for claim in
+                       NOTICE_CLAIM_BUNDLES[first_assignment.claim_bundle_id]],
+            text="Existing partial post", phrase_ids=["status.breakfast_unavailable"],
+            published_at=run.simulation_time,
+        )
+        distribution = {
+            "request_id": decision.pk,
+            "source_report_event_sequence": report.sequence,
+            "simulation_time": run.simulation_time,
+            "mode": option.mode.value,
+            "assignments": [
+                {
+                    "board_id": assignment.board_id.value,
+                    "claim_bundle_id": assignment.claim_bundle_id.value,
+                    "claim_ids": [claim.value for claim in
+                                  NOTICE_CLAIM_BUNDLES[assignment.claim_bundle_id]],
+                    "text": f"Approved notice for {assignment.board_id.value}.",
+                    "phrase_ids": ["status.breakfast_unavailable"],
+                }
+                for assignment in option.board_assignments
+            ],
+        }
+
+        from world.services import _persist_manager_notice_distributions
+        with self.assertRaises(DecisionError) as caught:
+            _persist_manager_notice_distributions(
+                run, [distribution], {location.code: location for location in run.locations.all()},
+            )
+
+        self.assertEqual(caught.exception.code, "notice_post_conflict")
+        self.assertEqual(
+            list(NoticeBoardPost.objects.filter(run=run, decision_request=decision)),
+            [existing_post],
+        )
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind=NoticeEventName.BOARD_POSTED.value,
+            causal_decision=decision,
+        ).count(), 1)
 
     def test_manager_distribution_persists_when_advance_has_no_future_work(self):
         run = create_storm_hotel_run(

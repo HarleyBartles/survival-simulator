@@ -172,7 +172,7 @@ Use no `Client`, API route, `Run.objects.all()`, provider factory, output path, 
 - [ ] **Step 2: Implement allowlisted serialization and unavailable measures.** Build output from explicit aggregate fields only; do not serialize model instances, payload dictionaries, querysets, IDs other than the Run ID, or free-form source text. Include per-measure state and concise stable reason codes. Do not write files or alter rows.
 - [ ] **Step 3: Link the plan from its parent and roadmap.** Add a concise child-JIT link under the existing parent section `Profiler and evidence interface`; state this is the first bounded housekeeping aggregate only, does not complete the full meal/reception/profiler gate, and grants no arm authorization. Add one Stage 6 roadmap queue item linked to the child plan without changing the Stage 6 study decision or feature-map disposition.
 - [ ] **Step 4: Run focused verification and inspect the diff.** Run `python manage.py test world.test_management_commands.AggregateHousekeepingCohortsCommandTests --parallel 4`, then the repository's normal Django test command with `--parallel 4` because the future implementation changes Django source. Run `git diff --check`. Verify links resolve and the new queue row is in Stage 6 order. No live Run, API, provider, model, database service, or shared port may be used.
-- [ ] **Step 5: Obtain independent exact-head review and hand off.** Request a fresh read-only review of the exact final diff against this plan, parent JIT, current ADRs, and current source. Fix all actionable findings and repeat exact-head review. Finalize draft PR title/body before the first hosted run; after publishing, keep metadata frozen and own required hosted checks through green. Hand off the exact reviewed PR and evidence without merging or authorizing a study arm.
+- [ ] **Step 5: Obtain independent exact-head review and hand off.** Request a fresh read-only review of the exact final diff against this plan, parent JIT, current ADRs, and current source. Fix all actionable findings and repeat exact-head review. Keep the draft PR description accurate as the work changes; title/body-only edits skip test jobs in the current workflow. Own required hosted checks through green. Hand off the exact reviewed PR and evidence without merging or authorizing a study arm.
 
 ## Acceptance Criteria
 
@@ -187,7 +187,7 @@ Use no `Client`, API route, `Run.objects.all()`, provider factory, output path, 
 - Meals and reception are explicitly out of scope for this slice; truthful on-duty idle is explicitly unavailable without full worker-state interval evidence.
 - Focused and full Django suites pass with `--parallel 4`; diff/link validation and fresh exact-head independent review pass; hosted required checks are green on the published head.
 - The parent JIT and roadmap route to this bounded child plan; no feature-map disposition, API contract, ADR-0037 text, Session 1 implementation JIT, or simulation behavior is changed by the plan.
-- The PR is handed off as draft/green with finalized metadata and no merge or study-arm action.
+- The PR is handed off as draft/green with accurate metadata and no merge or study-arm action.
 
 ## Explicit exclusions and dependencies
 
