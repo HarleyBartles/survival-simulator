@@ -1,5 +1,7 @@
 # Intentions, Activities and Timed Travel Implementation Plan
 
+Status: legacy mixed-scope planning artifact, not a current exact-main implementation plan. Its `backend/simulation/...` paths and proposed version-1/version-2 dispatch architecture predate the current `world` package layout, RunRuntime ownership, and accepted [ADR-0049](../../docs/decisions/0049-composable-intention-and-action-decisions.md) / [ADR-0053](../../docs/decisions/0053-run-owned-simpy-runtime.md). Retain this file as historical context because its broad viewer, lifecycle, travel, replay, and perception scope is not proven complete or wholly abandoned. Current constraints and remaining dispositions are in the [intentions and travel spec](../specs/intentions-activities-and-travel.md), [feature map](../roadmaps/version-two/feature-map.md), [roadmap](../roadmaps/version-two/roadmap.md), and accepted ADRs; use those sources and a fresh exact-main JIT for any assigned work. Do not use the old paths, branch, resource details, or commands here as current execution guidance.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` (recommended) or `executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Give the hotel population persistent, inspectable intentions and timed activities, and show their recorded journeys in the Phaser hotel viewer.
