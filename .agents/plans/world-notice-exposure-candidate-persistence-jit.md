@@ -1,6 +1,6 @@
 # Notice-exposure candidate persistence extraction JIT
 
-Status: source is committed as owner commit `19ae6579`, and JIT refresh is committed as `50876865`; both are rebased onto PR #357 exact base `f264478468381c669d686a7a237c0d1cc3ad7966`. The physical candidate source/JIT are committed as `d50a7b8f` and `4b668b57`. Fresh exact-diff review PASS against owner HEAD `fd284f773c35ecc0e9eaebc56041074f487a1209`; the refreshed combined physical/notice suite passed 31/31.
+Status: source is committed as owner commit `d57a4dbf`, and JIT refresh is committed as `b54abbe7`; both are rebased onto PR #357 prior base `f264478468381c669d686a7a237c0d1cc3ad7966`. The physical candidate source/JIT are committed as `f5a073f2` and `26836ae2`. At prior base `f264478468381c669d686a7a237c0d1cc3ad7966`, fresh exact-diff review and 31/31 combined validation passed. The 31/31 suite reran on current PR #357 head `ed20c46bedaaf0d6031361763c008b41d5de7923`; fresh current-base exact-diff review PASS on owner HEAD `cc7347edee1bac5a1f7c459ad389c21c5aad991f`.
 
 ## Scope
 
@@ -10,7 +10,7 @@ The manager's domain-package target is feature modules inside the single `world`
 
 ## Exact source and transaction map
 
-At the PR #357 base `f264478468381c669d686a7a237c0d1cc3ad7966`, `_record_notice_exposure_candidates` is at `world/services.py:4728-4739`; the service call remains in the existing outer Run-locked `transaction.atomic` block. The call occurs after advance event rows are persisted, physical-exposure candidates are recorded, manager notice distributions are persisted, and typed notice observations are written. It occurs before remaining staff-room coallocation outcome persistence. Keep this exact call order and transaction boundary.
+At current PR #357 head `ed20c46bedaaf0d6031361763c008b41d5de7923`, `_record_notice_exposure_candidates` is at `world/services.py:4398-4409`; the service call remains in the existing outer Run-locked `transaction.atomic` block. The call occurs after advance event rows are persisted, physical-exposure candidates are recorded, manager notice distributions are persisted, and typed notice observations are written. It occurs before remaining staff-room coallocation outcome persistence. Keep this exact call order and transaction boundary.
 
 Inputs are explicit: the locked `current_run`, the notice sequence watermark captured before engine advance, the pre-advance latest guest notice by board, the persisted arrival event rows from this boundary, the current Run's person map, and the supported board-location map. The helper writes only idempotent `NoticeExposureCandidate` rows through `get_or_create`; it does not create events or Evidence, open a transaction, take locks, call providers, or update Run revision. It sorts arrivals by `(sequence, id)`, sorts actor codes, accepts only guest recipients in the same Run, requires the supported board to match the arrival location, and requires the guest-audience post to precede the arrival and not exceed the pre-advance watermark. These rules prevent same-advance posts from retroactively becoming an exposure opportunity.
 
