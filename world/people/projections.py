@@ -7,19 +7,13 @@ from world.codex import (
     NEED_MODEL_FIELDS,
 )
 from world.knowledge_projection import project_understanding
-from world.history.person_history import (
-    PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT,
-    _person_detail_history_projection,
-    person_meal_history_projection,
-)
+from world.history.person_history import PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT
 from world.models import StaffTask
-from world.reception.projections import reception_service_history_for_person
-from world.restaurant.projections import meal_seat_wait_for_person
 from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
 )
-from world.housekeeping.visit_projections import room_visit_history_for_person
+from world.people.history_projections import person_detail_history_fields
 from world.people.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
@@ -60,13 +54,9 @@ def serialize_person(run, code, *, bounded_history=False):
     received_offers = received_staff_work_offers_for_person(
         run, person, as_of=run.simulation_time
     )
-    room_visit_history = room_visit_history_for_person(person)
-    meal_history = person_meal_history_projection(person)
-    meal_seat_wait = meal_seat_wait_for_person(run, person)
-    reception_history = reception_service_history_for_person(run, person)
-    history_projection = _person_detail_history_projection(
-        run=run,
-        person=person,
+    person_history_fields, history_projection = person_detail_history_fields(
+        run,
+        person,
         bounded_history=bounded_history,
     )
     result = {
@@ -80,10 +70,7 @@ def serialize_person(run, code, *, bounded_history=False):
         "gender": person.gender,
         "conditions": person.conditions,
         "location": person.location.name,
-        "meal_history": meal_history,
-        "meal_seat_wait": meal_seat_wait,
-        "reception_service_history": reception_history,
-        "room_visits": room_visit_history,
+        **person_history_fields,
         "intention": person.intention or None,
         "intention_label": (
             INTENTION_DEFINITIONS[person.intention].label if person.intention else None
