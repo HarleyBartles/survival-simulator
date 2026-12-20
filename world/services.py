@@ -192,7 +192,11 @@ from world.decision_resolution import (
     _provider_usage,
     _resolve_one,
 )
-from world.decision_orchestration import coordinate_decision_resolution
+from world.decision_orchestration import (
+    coordinate_decision_resolution,
+    open_action_phase_if_ready as _open_action_phase_if_ready_impl,
+    selected_intentions_requiring_action as _selected_intentions_requiring_action_impl,
+)
 from world.boundary_activity_history import record_boundary_activity_history
 from world.pressures import pressure_decimal
 from world.rules import (DOMAIN_CATALOG, _active_role_work_obligation, build_options,
@@ -4011,36 +4015,27 @@ def _finalize_physical_candidate_coverage_cursor(run, result):
 
 
 def _selected_intentions_requiring_action(run, domain_catalog=None):
-    """Return owners whose latest same-time applied decision selected an intent.
+    return _selected_intentions_requiring_action_impl(
+        run, domain_catalog or DOMAIN_CATALOG,
+        decision_request_model=DecisionRequest,
+        intention_phase=DecisionPhaseName.INTENTION.value,
+    )
 
-    A persisted intention by itself is not proof that the owner has just chosen
-    it at this boundary. Only an applied intention phase opens the follow-on
-    action phase; other owners with older/bootstrap intentions must not block
-    engine time while unrelated activity progresses.
-    """
-    catalog = domain_catalog or DOMAIN_CATALOG
-    decisions = DecisionRequest.objects.filter(
-        boundary__run=run,
-        boundary__simulation_time=run.simulation_time,
-        status=DecisionRequest.Status.APPLIED,
-    ).select_related("boundary").order_by("person_id", "-boundary__sequence", "-pk")
-    latest_by_person = {}
-    seen_person_ids = set()
-    for decision in decisions:
-        if decision.person_id in seen_person_ids:
-            continue
-        seen_person_ids.add(decision.person_id)
-        packet = decision.packet
-        envelope = packet.get("decision_envelope") or {}
-        if envelope.get("phase") != DecisionPhaseName.INTENTION.value:
-            continue
-        selected_id = (decision.answer or {}).get("option_id")
-        selected = next((item for item in packet.get("options", [])
-                         if item.get("id") == selected_id), None)
-        if (selected and selected.get("kind") == "intention"
-                and selected.get("intention_code") in catalog.intentions):
-            latest_by_person[decision.person_id] = selected.get("intention_code")
-    return latest_by_person
+
+def _open_action_phase_if_ready(run, catalog, *, runtime=None, owner_id=None,
+                                fencing_generation=None, command_id=None):
+    return _open_action_phase_if_ready_impl(
+        run, catalog,
+        selected_intentions=_selected_intentions_requiring_action,
+        activity_model=Activity,
+        open_activity_statuses=OPEN_ACTIVITY_STATUSES,
+        freeze_decisions=freeze_decisions,
+        action_phase=DecisionPhaseName.ACTION.value,
+        runtime=runtime,
+        runtime_owner_id=owner_id,
+        fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
 
 
 def create_run_runtime(run, *, owner_id=None, fencing_generation=None, domain_catalog=None):
@@ -4095,31 +4090,12 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
-    selected_intentions = _selected_intentions_requiring_action(run, catalog)
-    open_person_ids = Activity.objects.filter(
-        run=run, status__in=OPEN_ACTIVITY_STATUSES,
-    ).values("person_id")
-    ready_codes = [person.code for person in run.people.filter(
-        pk__in=selected_intentions.keys(),
-    ).exclude(pk__in=open_person_ids).order_by("id")
-                   if person.intention == selected_intentions[person.pk]
-                   and person.intention in catalog.intentions]
-    if ready_codes:
-        phase_boundary = freeze_decisions(
-            run, person_codes=ready_codes, domain_catalog=catalog,
-            runtime_owner_id=owner_id,
-            fencing_generation=fencing_generation, command_id=command_id,
-        )
-        if phase_boundary is not None and phase_boundary.decisions.exists():
-            if runtime is not None:
-                runtime.invalidate()
-            return {
-                "simulation_time": run.simulation_time,
-                "event_count": 0,
-                "new_decisions": phase_boundary.decisions.count(),
-                "no_future_work": False,
-                "decision_phase": "action",
-            }
+    action_phase_result = _open_action_phase_if_ready(
+        run, catalog, runtime=runtime, owner_id=owner_id,
+        fencing_generation=fencing_generation, command_id=command_id,
+    )
+    if action_phase_result is not None:
+        return action_phase_result
     outcome = prepare_advance_boundary(
         run, catalog,
         runtime=runtime,
