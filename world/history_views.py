@@ -3,7 +3,7 @@ from django.views.decorators.http import require_GET
 
 from world.api.projections.person_state import reduce_person_state_events as reduce_person_state_events
 from world.api.projections.person_state_at import _project_person_state_at
-from world.api.projections.people import _person_history_page
+from world.api.projections.person_history import _person_history_page
 from world.api.projections.runs import _run_event_history_page
 from world.models import Person, Run
 
