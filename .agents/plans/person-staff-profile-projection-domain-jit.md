@@ -2,7 +2,7 @@
 
 ## Authority and exact base
 
-This is a behavior-preserving package relocation for the active Session 4 People/API decomposition workstream. The exact owner source base is current main `9ca062fbc5092b74cb126509557bb93deccf4618`, which includes merged PR #360 head `134e5a8adef29ac90f3e389e66de48a03d1cab6b`. The previous person knowledge read adapter batch is present in this base. Refresh this JIT and the exact import/test map if current main advances before the candidate is frozen.
+This JIT records a behavior-preserving People package relocation. Its exact owner source base is current main `9ca062fbc5092b74cb126509557bb93deccf4618`, which includes merged PR #360 head `134e5a8adef29ac90f3e389e66de48a03d1cab6b`. The previous person-knowledge read adapter batch is present in this base. Owner reports fresh exact-plan and exact-diff reviews PASS and 14/14 focused tests. The candidate is integrated into manager-owned rolling PR #361; no API, query, privacy, transaction, schema, or model-label change is included.
 
 ## Source map and boundary
 
