@@ -1,5 +1,7 @@
 """Read projections for persisted reception service requests."""
 
+from django.db.models import Count
+
 from world.models import ReceptionServiceRequest
 
 
@@ -50,3 +52,25 @@ def reception_service_history_for_person(run, person):
         }
         for item in requests
     ]
+
+
+def reception_service_projection(run):
+    """Return the configured capacity and persisted request counts for a Run."""
+    request_counts = {
+        row["status"]: row["count"]
+        for row in run.reception_service_requests.values("status").annotate(
+            count=Count("pk")
+        )
+    }
+    return {
+        "capacity": run.reception_service_capacity,
+        "service_seconds": run.reception_service_seconds,
+        "requests": {
+            status.value: request_counts.get(status.value, 0)
+            for status in ReceptionServiceRequest.Status
+        },
+        "queued": request_counts.get(ReceptionServiceRequest.Status.QUEUED.value, 0),
+        "in_service": request_counts.get(
+            ReceptionServiceRequest.Status.IN_SERVICE.value, 0
+        ),
+    }

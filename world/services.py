@@ -1,5 +1,7 @@
 """Transactional persistence and immutable decision-boundary services."""
 
+from contextlib import contextmanager
+
 import hashlib  # noqa: F401
 import json  # noqa: F401
 import logging
@@ -139,7 +141,7 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           StaffRoomTimeShareRequest, StaffRoomTimeShareReservation,
                           StaffRoomTimeShareTransfer,
                           StaffRoomOffer,
-                          Location, Person, RestaurantTable, RestaurantTableClaim,
+                          Location, Person, RestaurantTable, RestaurantTableClaim,  # noqa: F401
                           RoomVisitRequest, RoomVisitResponse,
                           ProviderInvocation, ProviderSubmission, Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
                           StaffWorkOfferCooldown, WorldEvent)
@@ -1058,71 +1060,13 @@ def _guest_notice_read_reason(run, person, latest_notice):
 
 def _party_meal_proposal_context(run, person, *, evidence_by_owner=None,
                                 member_codes_by_party=None, existing_plan_keys=None):
-    """Return only a next-window proposal supported by this owner's check-in evidence."""
-    if (person.role != Person.Role.GUEST or not person.party_code
-            or person.intention != "obtain_food"):
-        return None
-    if evidence_by_owner is None:
-        records = Evidence.objects.filter(
-            run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
-            predicate__in=(EvidencePredicate.PARTY_ROSTER.value,
-                           EvidencePredicate.MEAL_SERVICE_SCHEDULE.value),
-            learned_at__lte=run.simulation_time,
-        ).order_by("-learned_at", "-id")
-        evidence = {}
-        for record in records:
-            key = (record.predicate, record.subject_code)
-            evidence.setdefault(key, record)
-    else:
-        evidence = evidence_by_owner.get(person.pk, {})
-    roster = evidence.get((EvidencePredicate.PARTY_ROSTER.value, person.party_code))
-    schedule = evidence.get((EvidencePredicate.MEAL_SERVICE_SCHEDULE.value, "hotel"))
-    if (roster is None or schedule is None
-            or roster.source != "hotel_checkin_information"
-            or schedule.source != "hotel_checkin_information"):
-        return None
-    member_codes = roster.value.get("member_codes") if isinstance(roster.value, dict) else None
-    if (not isinstance(member_codes, list) or len(member_codes) not in (2, 3)
-            or len(set(member_codes)) != len(member_codes) or person.code not in member_codes):
-        return None
-    if member_codes_by_party is None:
-        actual_members = list(run.people.filter(
-            role=Person.Role.GUEST, party_code=person.party_code, code__in=member_codes,
-        ).order_by("code").values_list("code", flat=True))
-    else:
-        actual_members = [code for code in member_codes_by_party.get(person.party_code, [])
-                          if code in member_codes]
-    if sorted(member_codes) != actual_members:
-        return None
-    day_start = run.simulation_time - run.simulation_time % SECONDS_PER_DAY
-    windows = []
-    schedule_value = schedule.value if isinstance(schedule.value, dict) else {}
-    resolved_schedule = run_schedule_for(run)
-    for window_name, interval in resolved_schedule.meal_windows.items():
-        if window_name == MealWindowName.STAFF_BREAK:
-            continue
-        published = schedule_value.get(window_name.value)
-        if (not isinstance(published, dict)
-                or published.get("opens_at_seconds") != interval.start_seconds
-                or published.get("closes_at_seconds") != interval.end_seconds):
-            continue
-        opening_at = day_start + interval.start_seconds
-        if opening_at <= run.simulation_time:
-            opening_at += SECONDS_PER_DAY
-        windows.append((opening_at, window_name))
-    if not windows:
-        return None
-    opening_at, window_name = min(windows)
-    plan_key = (person.party_code, window_name.value, opening_at)
-    if (plan_key in existing_plan_keys if existing_plan_keys is not None else
-            PartyMealPlan.objects.filter(
-                run=run, party_code=person.party_code, service_window=window_name.value,
-                opening_at=opening_at,
-            ).exists()):
-        return None
-    return {"service_window": window_name, "opening_at": opening_at,
-            "invitee_ids": [code for code in sorted(member_codes) if code != person.code],
-            "roster_evidence_id": roster.pk, "schedule_evidence_id": schedule.pk}
+    from world.restaurant.party_meal_context import party_meal_proposal_context
+
+    return party_meal_proposal_context(
+        run, person, evidence_by_owner=evidence_by_owner,
+        member_codes_by_party=member_codes_by_party,
+        existing_plan_keys=existing_plan_keys,
+    )
 
 
 def _reachable_locations(person, locations, graph):
@@ -3376,6 +3320,16 @@ def _suppress_persisted_restaurant_passage_replays(run, result):
             item["_skip_persist"] = True
 
 
+@contextmanager
+def _invalidate_runtime_on_error(runtime):
+    try:
+        yield
+    except Exception:
+        if runtime is not None:
+            runtime.invalidate()
+        raise
+
+
 def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencing_generation=None,
                 command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
@@ -3402,23 +3356,31 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     )
     if action_phase_result is not None:
         return action_phase_result
-    outcome = prepare_advance_boundary(
-        run, catalog,
-        runtime=runtime,
-        owner_id=owner_id,
-        fencing_generation=fencing_generation,
-        guest_board_notice_reader=_guest_board_notices_before_advance,
-        typed_notice_post_reader=_current_typed_notice_posts,
-        snapshot_builder=_snapshot,
-        advance_engine_boundary=advance_to_next_boundary,
-        suppress_persisted_passage_replays=_suppress_persisted_restaurant_passage_replays,
-        has_notice_provider_work=_advance_has_notice_provider_work,
-        claim_notice_provider_work=_claim_advance_provider_work,
-        revalidate_provider_owner=_revalidate_advance_provider_owner,
-        prepare_notice_generation=_prepare_completed_notice_generation,
-        prepare_notice_interpretations=_prepare_completed_notice_interpretations,
-        persist_notice_provider_work=_persist_advance_provider_work,
-    )
+    runtime_state_before_advance = runtime.engine.state if runtime is not None else None
+    try:
+        outcome = prepare_advance_boundary(
+            run, catalog,
+            runtime=runtime,
+            owner_id=owner_id,
+            fencing_generation=fencing_generation,
+            guest_board_notice_reader=_guest_board_notices_before_advance,
+            typed_notice_post_reader=_current_typed_notice_posts,
+            snapshot_builder=_snapshot,
+            advance_engine_boundary=advance_to_next_boundary,
+            suppress_persisted_passage_replays=_suppress_persisted_restaurant_passage_replays,
+            has_notice_provider_work=_advance_has_notice_provider_work,
+            claim_notice_provider_work=_claim_advance_provider_work,
+            revalidate_provider_owner=_revalidate_advance_provider_owner,
+            prepare_notice_generation=_prepare_completed_notice_generation,
+            prepare_notice_interpretations=_prepare_completed_notice_interpretations,
+            persist_notice_provider_work=_persist_advance_provider_work,
+        )
+    except Exception:
+        if (runtime is not None
+                and (runtime.engine.state is not runtime_state_before_advance
+                     or runtime.engine.closed)):
+            runtime.invalidate()
+        raise
     source_revision = outcome.source_revision
     notice_watermark = outcome.notice_watermark
     notices_by_board = outcome.notices_by_board
@@ -3431,23 +3393,25 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     if outcome.disposition == "replayed":
         return outcome.replay_response
     if result.get("no_future_work"):
-        complete_advance_when_no_future_work(
-            run,
-            source_revision=source_revision,
-            owner_id=owner_id,
-            fencing_generation=fencing_generation,
-            command_id=command_id,
-            result=result,
-            typed_notice_posts_before=typed_notice_posts_before,
-            persist_manager_notice_distributions=_persist_manager_notice_distributions,
-            record_typed_notice_observations=_record_typed_notice_observations,
-            finish_staff_room_coallocation=_finish_staff_room_coallocation,
-            finish_staff_room_time_share=_finish_staff_room_time_share,
-        )
+        with _invalidate_runtime_on_error(runtime):
+            complete_advance_when_no_future_work(
+                run,
+                source_revision=source_revision,
+                owner_id=owner_id,
+                fencing_generation=fencing_generation,
+                command_id=command_id,
+                result=result,
+                typed_notice_posts_before=typed_notice_posts_before,
+                persist_manager_notice_distributions=_persist_manager_notice_distributions,
+                record_typed_notice_observations=_record_typed_notice_observations,
+                finish_staff_room_coallocation=_finish_staff_room_coallocation,
+                finish_staff_room_time_share=_finish_staff_room_time_share,
+            )
         if runtime is not None:
             runtime.invalidate()
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
-    with transaction.atomic():
+    committed_kitchen_projection = None
+    with _invalidate_runtime_on_error(runtime), transaction.atomic():
         current_run = Run.objects.select_for_update().get(pk=run.pk)
         if current_run.revision != source_revision:
             raise DecisionError("stale_state", "The run changed while SimPy was advancing")
@@ -3718,108 +3682,15 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             offer = work_offers[offer_code]
             offer.causal_event = WorldEvent.objects.get(run=current_run, sequence=sequence)
             offer.save(update_fields=["status", "active_key", "causal_event"])
-        for item in result["events"]:
-            if item["kind"] != PartyMealEventName.PLAN_OPENING.value:
-                continue
-            plan = PartyMealPlan.objects.select_for_update().filter(
-                run=current_run, code=item.get("plan_code"),
-                status=PartyMealPlan.Status.PENDING,
-                opening_at=item["time"], service_window=item.get("service_window"),
-            ).first()
-            if plan is None:
-                continue
-            opening_row = next((event for event in event_rows
-                                if event.kind == PartyMealEventName.PLAN_OPENING.value
-                                and event.payload.get("plan_code") == plan.code), None)
-            opening_event = (current_run.events.filter(sequence=opening_row.sequence).first()
-                             if opening_row is not None else None)
-            if opening_event is None or opening_event.simulation_time != plan.opening_at:
-                raise DecisionError("party_meal_opening_event_missing",
-                                    "A meal plan must freeze at its recorded service opening")
-            invitations = list(plan.invitations.select_for_update().filter(
-                status__in=(PartyMealInvitation.Status.PENDING,
-                            PartyMealInvitation.Status.ACCEPTED,
-                            PartyMealInvitation.Status.DECLINED),
-            ).select_related("recipient").order_by("recipient__code"))
-            accepted = False
-            for invitation in invitations:
-                if invitation.status == PartyMealInvitation.Status.PENDING:
-                    invitation.status = PartyMealInvitation.Status.EXPIRED
-                    invitation.responded_at = plan.opening_at
-                    invitation.save(update_fields=["status", "responded_at"])
-                if invitation.status == PartyMealInvitation.Status.ACCEPTED:
-                    accepted = True
-                Evidence.objects.get_or_create(
-                    run=current_run, owner=invitation.recipient, event=opening_event,
-                    subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=plan.code,
-                    predicate=EvidencePredicate.PARTY_MEAL_PLAN_OPENING.value,
-                    defaults={"value": {"plan_id": plan.code,
-                                         "service_window": plan.service_window,
-                                         "own_invitation_status": invitation.status},
-                              "kind": EvidenceKind.EXPERIENCED.value,
-                              "source": "hotel_meal_plan_opening",
-                              "learned_at": plan.opening_at, "effective_at": plan.opening_at},
-                )
-            plan.status = PartyMealPlan.Status.FROZEN if accepted else PartyMealPlan.Status.EXPIRED
-            plan.opened_event = opening_event
-            plan.save(update_fields=["status", "opened_event"])
-        for item in result["events"]:
-            if item["kind"] != MealServiceEventName.COHORT_CUTOFF_SET.value:
-                continue
-            plan = PartyMealPlan.objects.select_for_update().filter(
-                run=current_run, code=item.get("plan_code"),
-                status__in=(PartyMealPlan.Status.PENDING, PartyMealPlan.Status.FROZEN),
-                service_window=item.get("service_window"),
-            ).select_related("initiator").first()
-            cutoff = item.get("cutoff_at")
-            arrival_at = item.get("arrival_at")
-            source_person_code = item.get("source_person_id")
-            try:
-                source_activity_id = int(item.get("source_activity_id"))
-            except (TypeError, ValueError):
-                source_activity_id = None
-            source_activity = (Activity.objects.select_for_update().select_related("person", "target").filter(
-                run=current_run, pk=source_activity_id,
-            ).first() if source_activity_id is not None else None)
-            accepted_member_codes = ({plan.initiator.code} | set(plan.invitations.filter(
-                status=PartyMealInvitation.Status.ACCEPTED,
-            ).values_list("recipient__code", flat=True)) if plan is not None else set())
-            expected_cutoff = None
-            if plan is not None and type(arrival_at) is int:
-                expected_cutoff = (plan.opening_at + 300 if arrival_at <= plan.opening_at
-                                   else arrival_at + 300)
-            source_arrival_at = source_activity_arrivals.get(source_activity_id)
-            if source_arrival_at is None and source_activity_id in source_activity_snapshots:
-                source_snapshot = source_activity_snapshots[source_activity_id]
-                route_arrival = next((event for event in result["events"]
-                                      if event.get("kind") == "person_arrived"
-                                      and str(event.get("activity_id")) == str(source_activity_id)
-                                      and event.get("location_id") == source_snapshot["target_location_id"]),
-                                     None)
-                if route_arrival is not None:
-                    source_arrival_at = route_arrival["time"]
-                elif (source_person_locations.get(source_snapshot["person_id"])
-                      == source_snapshot["target_location_id"]
-                      and source_snapshot["route_index"] >= len(source_snapshot["route"])):
-                    source_arrival_at = run.simulation_time
-            if (plan is None or type(cutoff) is not int or cutoff < plan.opening_at
-                    or source_activity is None
-                    or source_activity.person.code != source_person_code
-                    or source_person_code not in accepted_member_codes
-                    or source_activity.activity_code != ActivityName.EAT.value
-                    or source_arrival_at is None
-                    or source_arrival_at != arrival_at
-                    or source_activity.target.code != "restaurant"
-                    or source_activity.service_window_code != plan.service_window
-                    or expected_cutoff != cutoff):
-                raise DecisionError("invalid_party_meal_cutoff",
-                                    "A cohort cutoff must match an accepted member's meal arrival and plan opening")
-            if plan.cohort_cutoff_at not in (None, cutoff):
-                raise DecisionError("party_meal_cutoff_conflict",
-                                    "A frozen party meal cohort cannot change its recorded cutoff")
-            if plan.cohort_cutoff_at is None:
-                plan.cohort_cutoff_at = cutoff
-                plan.save(update_fields=["cohort_cutoff_at"])
+        from world.restaurant.party_meal_lifecycle import apply_party_meal_lifecycle_events
+
+        apply_party_meal_lifecycle_events(
+            run=current_run, result=result, event_rows=event_rows,
+            source_activity_arrivals=source_activity_arrivals,
+            source_activity_snapshots=source_activity_snapshots,
+            source_person_locations=source_person_locations,
+            pre_advance_simulation_time=run.simulation_time,
+        )
         for item in result["events"]:
             if item["kind"] != ScenarioEventName.RECEPTION_INQUIRY_PROMPT.value:
                 continue
@@ -4315,112 +4186,14 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 raise DecisionError("report_evidence_conflict", "The manager's saved report evidence conflicts")
             affected.add(manager.code)
             independently_affected.add(manager.code)
-        # Free a completed cohort's durable table claim before persisting any
-        # same-boundary order that SimPy assigned the released table.
-        completed_meal_activity_ids = {
-            item.get("activity_id") for item in result["events"]
-            if item["kind"] == ActivityEventName.COMPLETED.value
-            and activities.get(item.get("activity_id")) is not None
-            and activities[item["activity_id"]].activity_code == ActivityName.EAT.value
-        }
-        if completed_meal_activity_ids:
-            completed_requests = list(MealRequest.objects.select_for_update().filter(
-                activity_id__in=completed_meal_activity_ids,
-                status=MealRequestStatusName.READY.value,
-                table_claim__isnull=False,
-            ).select_related("table_claim"))
-            completed_cohort_codes = {item.table_claim.cohort_code for item in completed_requests}
-            for cohort_code in sorted(completed_cohort_codes):
-                claims = list(RestaurantTableClaim.objects.select_for_update().filter(
-                    run=current_run, cohort_code=cohort_code, released_at__isnull=True,
-                ))
-                remaining = MealRequest.objects.filter(table_claim__in=claims).exclude(
-                    activity_id__in=completed_meal_activity_ids,
-                ).exclude(status=MealRequestStatusName.SERVED.value).exists()
-                if claims and not remaining:
-                    completed_event = next(item for item in result["events"]
-                                           if item.get("activity_id") in completed_meal_activity_ids
-                                           and item["kind"] == ActivityEventName.COMPLETED.value)
-                    for claim in claims:
-                        claim.released_at = completed_event["time"]
-                        claim.active_table_code = None
-                        claim.save(update_fields=["released_at", "active_table_code"])
+        from world.restaurant.order_persistence import persist_restaurant_order_events
 
-        meal_order_items = [item for item in result["events"]
-                            if item["kind"] == MealServiceEventName.ORDER_PLACED.value]
-        if meal_order_items:
-            meal_event_sequences = [event.sequence for event in event_rows
-                                    if event.kind == MealServiceEventName.ORDER_PLACED.value]
-            meal_events = {str(event.payload["activity_id"]): event for event in current_run.events.filter(
-                sequence__in=meal_event_sequences,
-            )}
-            next_request_sequence = (current_run.meal_requests.aggregate(value=Max("sequence"))["value"] or 0) + 1
-            for item in meal_order_items:
-                activity = activities[item["activity_id"]]
-                person = people_by_code[item["person_id"]]
-                service_location = locations_by_code[item["service_location_code"]]
-                service_window = MealWindowName(item["service_window"])
-                if (activity.run_id != current_run.pk or activity.person_id != person.pk
-                        or service_location.run_id != current_run.pk
-                        or activity.activity_code != ActivityName.EAT.value
-                        or activity.target_id != service_location.pk
-                        or activity.service_window_code != service_window.value
-                        or person.location_id != service_location.pk
-                        or (person.role == Person.Role.GUEST) != (service_window != MealWindowName.STAFF_BREAK)):
-                    raise DecisionError("invalid_meal_request", "Meal demand must match its accepted activity and owner")
-                causal_event = meal_events.get(str(activity.pk))
-                if causal_event is None:
-                    raise ValueError("A meal request must have its persisted service-entry event")
-                occurrence_open_at, occurrence_close_at = _meal_occurrence_bounds(
-                    current_run, item["seat_claimed_at"], service_window, person,
-                )
-                request, created_request = MealRequest.objects.get_or_create(
-                    activity=activity,
-                    defaults={
-                        "run": current_run, "person": person,
-                        "service_location": service_location,
-                        "service_window": service_window.value,
-                        "requested_at": item["seat_claimed_at"], "sequence": next_request_sequence,
-                        "occurrence_open_at": occurrence_open_at,
-                        "occurrence_close_at": occurrence_close_at,
-                        "status": MealRequestStatusName.PENDING.value,
-                        "causal_decision": activity.causal_decision,
-                        "causal_event": causal_event,
-                    },
-                )
-                if created_request:
-                    next_request_sequence += 1
-                elif (request.run_id != current_run.pk or request.person_id != person.pk
-                      or request.service_location_id != service_location.pk
-                      or request.service_window != service_window.value):
-                    raise DecisionError("meal_request_conflict", "A service-entry retry conflicts with its saved request")
-                table_code = item.get("table_code")
-                cohort_code = item.get("cohort_code")
-                if table_code is not None:
-                    table = RestaurantTable.objects.select_for_update().filter(
-                        run=current_run, code=table_code,
-                    ).first()
-                    if (table is None or table.seat_capacity < 1
-                            or service_location.code != "restaurant"
-                            or not isinstance(cohort_code, str) or not cohort_code):
-                        raise DecisionError("invalid_restaurant_table_claim",
-                                            "A restaurant order must identify a configured table and cohort")
-                    claim, _ = RestaurantTableClaim.objects.get_or_create(
-                        run=current_run, cohort_code=cohort_code, table=table,
-                        defaults={"table": table, "active_table_code": table.code,
-                                  "claimed_at": item["seat_claimed_at"]},
-                    )
-                    if (claim.table_id != table.pk or claim.active_table_code != table.code
-                            or claim.released_at is not None
-                            or claim.claimed_at != item["seat_claimed_at"]):
-                        raise DecisionError("restaurant_table_claim_conflict",
-                                            "The saved table cohort claim conflicts with the order")
-                    if request.table_claim_id not in (None, claim.pk):
-                        raise DecisionError("restaurant_table_claim_conflict",
-                                            "A meal request cannot change its table cohort claim")
-                    if request.table_claim_id is None:
-                        request.table_claim = claim
-                        request.save(update_fields=["table_claim"])
+        meal_order_items, meal_events = persist_restaurant_order_events(
+            run=current_run, result=result, event_rows=event_rows,
+            activities=activities, people_by_code=people_by_code,
+            locations_by_code=locations_by_code,
+            meal_occurrence_bounds=_meal_occurrence_bounds,
+        )
 
         persisted_boundary_events = {event.sequence: event for event in current_run.events.filter(
             sequence__gte=boundary_first_event_sequence,
@@ -4547,17 +4320,21 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             complete_run_command_locked(
                 current_run, command_id, owner_id, fencing_generation, command_result,
             )
-    persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
-    if runtime is not None:
-        # Starting meal preparation creates durable absolute timers after the
-        # engine has returned its boundary. The retained SimPy stream cannot
-        # schedule those SQL-created processes, so rebuild from the committed
-        # projection before advancing again.
         meal_preparation_started = any(
             item["kind"] == MealServiceEventName.PREPARATION_STARTED.value
             and not item.get("_skip_persist")
             for item in result["events"]
         )
+        if runtime is not None and not command_result["new_decisions"] and not meal_preparation_started:
+            from world.kitchen.runtime_projection import project_committed_kitchen_preparations
+            committed_kitchen_projection = project_committed_kitchen_preparations(
+                current_run, revision=source_revision + 1,
+                owner_id=owner_id, fencing_generation=fencing_generation,
+            )
+    persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
+    if runtime is not None:
+        # Explicit start boundaries still use the established rebuild path. The
+        # projection delivery below covers refill-created active preparations.
         if command_result["new_decisions"] or meal_preparation_started:
             runtime.invalidate()
         else:
@@ -4566,7 +4343,15 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             # discard this environment instead of blessing it with the newer revision.
             current_run.refresh_from_db(fields=["revision"])
             if current_run.revision == source_revision + 1:
-                runtime.mark_committed(current_run.revision)
+                try:
+                    runtime.reconcile_committed_meal_preparations(
+                        committed_kitchen_projection,
+                        source_revision=source_revision,
+                        owner_id=owner_id,
+                        fencing_generation=fencing_generation,
+                    )
+                except Exception:
+                    runtime.invalidate()
             else:
                 runtime.invalidate()
     return command_result

@@ -3,24 +3,19 @@
 from django.db.models import Prefetch
 
 from world.codex import (
-    ActivityWaitReasonName,
     INTENTION_DEFINITIONS,
-    MealServiceEventName,
     NEED_MODEL_FIELDS,
     StaffWorkOfferStatusName,
-    TraitName,
-    meal_seat_wait_seconds,
 )
 from world.knowledge_projection import project_understanding
 from world.history.person_history import (
     PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT,
     _person_detail_history_projection,
+    person_meal_history_projection,
 )
-from world.models import Activity, StaffTask
+from world.models import StaffTask
 from world.reception.projections import reception_service_history_for_person
-from world.history.person_payloads import (
-    _person_meal_history_payload,
-)
+from world.restaurant.projections import meal_seat_wait_for_person
 from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
@@ -104,48 +99,8 @@ def serialize_person(run, code, *, bounded_history=False):
         for visit in sent_room_visits
     ] + [_room_visit_occupant_payload(response) for response in received_room_visits]
     room_visit_history.sort(key=lambda item: (item["requested_at"], item["id"]))
-    recent_meal_requests = list(
-        person.meal_requests.select_related(
-            "activity",
-            "service_location",
-            "causal_event",
-        ).order_by("-sequence")[:12]
-    )
-    recent_meal_requests.reverse()
-    meal_history = [
-        _person_meal_history_payload(request) for request in recent_meal_requests
-    ]
-    seat_activity = (
-        person.activities.filter(
-            status=Activity.Status.WAITING_RESOURCE,
-            wait_reason=ActivityWaitReasonName.SEATING.value,
-        )
-        .order_by("-created_sequence")
-        .first()
-    )
-    meal_seat_wait = None
-    if seat_activity is not None and seat_activity.resource_requested_at is not None:
-        queue_event = (
-            run.events.filter(
-                kind=MealServiceEventName.SEAT_QUEUE_JOINED.value,
-                actors=[person.code],
-                payload__activity_id=seat_activity.pk,
-            )
-            .order_by("-sequence")
-            .first()
-        )
-        if queue_event is not None:
-            deadline_at = seat_activity.resource_requested_at + meal_seat_wait_seconds(
-                person.traits[TraitName.PATIENCE.value]
-            )
-            meal_seat_wait = {
-                "activity_id": str(seat_activity.pk),
-                "people_ahead": queue_event.payload["people_ahead"],
-                "requested_at": seat_activity.resource_requested_at,
-                "deadline_at": deadline_at,
-                "remaining_seconds": max(0, deadline_at - run.simulation_time),
-                "source_event_sequence": queue_event.sequence,
-            }
+    meal_history = person_meal_history_projection(person)
+    meal_seat_wait = meal_seat_wait_for_person(run, person)
     reception_history = reception_service_history_for_person(run, person)
     history_projection = _person_detail_history_projection(
         run=run,

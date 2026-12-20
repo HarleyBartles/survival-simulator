@@ -5,7 +5,8 @@ from django.urls import reverse
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
                          DecisionPhaseName, IntentionName,
                          ActivityWaitReasonName, MealRequestStatusName, MealServiceEventName, MealWindowName,
-                         RoomVisitEventName, StaffWorkEventName, StaffWorkName,
+                         RoomVisitEventName, StaffWorkEventName, StaffWorkName, TraitName,
+                         meal_seat_wait_seconds,
                          StaffWorkOfferStatusName)
 from world.models import (Activity, DecisionRequest, Evidence, MealRequest, Person,
                           ReceptionInquiryNeed, ReceptionServiceRequest,
@@ -167,7 +168,16 @@ class HotelRunApiTests(TestCase):
         other_detail = self.client.get(reverse("people:detail", args=[run.pk, other_person.code])).json()
 
         self.assertEqual(run_detail["reception_service"]["capacity"], 1)
-        self.assertEqual(run_detail["reception_service"]["requests"]["delivered"], 1)
+        self.assertEqual(run_detail["reception_service"]["service_seconds"], 300)
+        self.assertEqual(run_detail["reception_service"]["requests"], {
+            "queued": 1,
+            "in_service": 1,
+            "delivered": 1,
+            "abandoned": 1,
+            "timed_out": 1,
+        })
+        self.assertEqual(run_detail["reception_service"]["queued"], 1)
+        self.assertEqual(run_detail["reception_service"]["in_service"], 1)
         self.assertEqual(guest_detail["reception_service_history"], [
             {
                 "id": history_requests[0].code,
@@ -315,7 +325,7 @@ class HotelRunApiTests(TestCase):
         restaurant = run.locations.get(code="restaurant")
         person.location = restaurant
         person.save(update_fields=["location"])
-        requested_at = run.simulation_time - 100
+        requested_at = run.simulation_time - 5_000
         activity = Activity.objects.create(
             run=run, person=person, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
             activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
@@ -341,6 +351,14 @@ class HotelRunApiTests(TestCase):
         self.assertEqual(owner_detail["meal_seat_wait"]["activity_id"], str(activity.pk))
         self.assertEqual(owner_detail["meal_seat_wait"]["people_ahead"], 2)
         self.assertEqual(owner_detail["meal_seat_wait"]["requested_at"], requested_at)
+        expected_deadline = requested_at + meal_seat_wait_seconds(
+            person.traits[TraitName.PATIENCE.value]
+        )
+        self.assertEqual(owner_detail["meal_seat_wait"]["deadline_at"], expected_deadline)
+        self.assertEqual(
+            owner_detail["meal_seat_wait"]["remaining_seconds"],
+            max(0, expected_deadline - run.simulation_time),
+        )
         self.assertEqual(owner_detail["meal_seat_wait"]["source_event_sequence"], event.sequence)
         self.assertIsNone(other_detail["meal_seat_wait"])
         public_event = next(item for item in run_detail["events"] if item["sequence"] == event.sequence)
@@ -471,6 +489,63 @@ class HotelRunApiTests(TestCase):
             "causal_decision_id": None,
         }])
         self.assertEqual(other_detail["meal_history"], [])
+
+
+    def test_person_meal_history_is_newest_twelve_in_sequence_order(self):
+        run = create_run(person_count=20, seed=202612446, provider="scripted")
+        person = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        first_event_sequence = run.events.order_by("-sequence").first().sequence + 1
+
+        for sequence in range(1, 14):
+            activity = Activity.objects.create(
+                run=run,
+                person=person,
+                kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value,
+                status=Activity.Status.WAITING_RESOURCE,
+                origin=restaurant,
+                target=restaurant,
+                route=[],
+                route_index=0,
+                stage=ActivityStageName.SERVICE.value,
+                created_sequence=1_000 + sequence,
+                started_at=run.simulation_time,
+                due_at=run.simulation_time + 600,
+                duration_seconds=600,
+                remaining_seconds=600,
+                service_window_code=MealWindowName.DINNER.value,
+                wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value,
+            )
+            event = WorldEvent.objects.create(
+                run=run,
+                sequence=first_event_sequence + sequence - 1,
+                simulation_time=run.simulation_time,
+                kind=MealServiceEventName.ORDER_PLACED.value,
+                actors=[person.code],
+                location=restaurant,
+                payload={"activity_id": str(activity.pk)},
+            )
+            MealRequest.objects.create(
+                run=run,
+                person=person,
+                activity=activity,
+                service_location=restaurant,
+                service_window=MealWindowName.DINNER.value,
+                requested_at=run.simulation_time,
+                sequence=sequence,
+                status=MealRequestStatusName.PENDING.value,
+                causal_event=event,
+            )
+
+        detail = self.client.get(reverse("people:detail", args=[run.pk, person.code])).json()
+        history = detail["meal_history"]
+
+        self.assertEqual(len(history), 12)
+        self.assertEqual(
+            [item["causal_event_sequence"] for item in history],
+            list(range(first_event_sequence + 1, first_event_sequence + 13)),
+        )
 
 
     def test_room_visit_projection_exposes_only_each_participants_own_response(self):
