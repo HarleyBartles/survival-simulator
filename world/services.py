@@ -1,5 +1,7 @@
 """Transactional persistence and immutable decision-boundary services."""
 
+from contextlib import contextmanager
+
 import hashlib  # noqa: F401
 import json  # noqa: F401
 import logging
@@ -3318,6 +3320,16 @@ def _suppress_persisted_restaurant_passage_replays(run, result):
             item["_skip_persist"] = True
 
 
+@contextmanager
+def _invalidate_runtime_on_error(runtime):
+    try:
+        yield
+    except Exception:
+        if runtime is not None:
+            runtime.invalidate()
+        raise
+
+
 def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencing_generation=None,
                 command_id=None):
     catalog = domain_catalog or DOMAIN_CATALOG
@@ -3344,23 +3356,31 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     )
     if action_phase_result is not None:
         return action_phase_result
-    outcome = prepare_advance_boundary(
-        run, catalog,
-        runtime=runtime,
-        owner_id=owner_id,
-        fencing_generation=fencing_generation,
-        guest_board_notice_reader=_guest_board_notices_before_advance,
-        typed_notice_post_reader=_current_typed_notice_posts,
-        snapshot_builder=_snapshot,
-        advance_engine_boundary=advance_to_next_boundary,
-        suppress_persisted_passage_replays=_suppress_persisted_restaurant_passage_replays,
-        has_notice_provider_work=_advance_has_notice_provider_work,
-        claim_notice_provider_work=_claim_advance_provider_work,
-        revalidate_provider_owner=_revalidate_advance_provider_owner,
-        prepare_notice_generation=_prepare_completed_notice_generation,
-        prepare_notice_interpretations=_prepare_completed_notice_interpretations,
-        persist_notice_provider_work=_persist_advance_provider_work,
-    )
+    runtime_state_before_advance = runtime.engine.state if runtime is not None else None
+    try:
+        outcome = prepare_advance_boundary(
+            run, catalog,
+            runtime=runtime,
+            owner_id=owner_id,
+            fencing_generation=fencing_generation,
+            guest_board_notice_reader=_guest_board_notices_before_advance,
+            typed_notice_post_reader=_current_typed_notice_posts,
+            snapshot_builder=_snapshot,
+            advance_engine_boundary=advance_to_next_boundary,
+            suppress_persisted_passage_replays=_suppress_persisted_restaurant_passage_replays,
+            has_notice_provider_work=_advance_has_notice_provider_work,
+            claim_notice_provider_work=_claim_advance_provider_work,
+            revalidate_provider_owner=_revalidate_advance_provider_owner,
+            prepare_notice_generation=_prepare_completed_notice_generation,
+            prepare_notice_interpretations=_prepare_completed_notice_interpretations,
+            persist_notice_provider_work=_persist_advance_provider_work,
+        )
+    except Exception:
+        if (runtime is not None
+                and (runtime.engine.state is not runtime_state_before_advance
+                     or runtime.engine.closed)):
+            runtime.invalidate()
+        raise
     source_revision = outcome.source_revision
     notice_watermark = outcome.notice_watermark
     notices_by_board = outcome.notices_by_board
@@ -3373,23 +3393,25 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     if outcome.disposition == "replayed":
         return outcome.replay_response
     if result.get("no_future_work"):
-        complete_advance_when_no_future_work(
-            run,
-            source_revision=source_revision,
-            owner_id=owner_id,
-            fencing_generation=fencing_generation,
-            command_id=command_id,
-            result=result,
-            typed_notice_posts_before=typed_notice_posts_before,
-            persist_manager_notice_distributions=_persist_manager_notice_distributions,
-            record_typed_notice_observations=_record_typed_notice_observations,
-            finish_staff_room_coallocation=_finish_staff_room_coallocation,
-            finish_staff_room_time_share=_finish_staff_room_time_share,
-        )
+        with _invalidate_runtime_on_error(runtime):
+            complete_advance_when_no_future_work(
+                run,
+                source_revision=source_revision,
+                owner_id=owner_id,
+                fencing_generation=fencing_generation,
+                command_id=command_id,
+                result=result,
+                typed_notice_posts_before=typed_notice_posts_before,
+                persist_manager_notice_distributions=_persist_manager_notice_distributions,
+                record_typed_notice_observations=_record_typed_notice_observations,
+                finish_staff_room_coallocation=_finish_staff_room_coallocation,
+                finish_staff_room_time_share=_finish_staff_room_time_share,
+            )
         if runtime is not None:
             runtime.invalidate()
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
-    with transaction.atomic():
+    committed_kitchen_projection = None
+    with _invalidate_runtime_on_error(runtime), transaction.atomic():
         current_run = Run.objects.select_for_update().get(pk=run.pk)
         if current_run.revision != source_revision:
             raise DecisionError("stale_state", "The run changed while SimPy was advancing")
@@ -4298,17 +4320,21 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             complete_run_command_locked(
                 current_run, command_id, owner_id, fencing_generation, command_result,
             )
-    persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
-    if runtime is not None:
-        # Starting meal preparation creates durable absolute timers after the
-        # engine has returned its boundary. The retained SimPy stream cannot
-        # schedule those SQL-created processes, so rebuild from the committed
-        # projection before advancing again.
         meal_preparation_started = any(
             item["kind"] == MealServiceEventName.PREPARATION_STARTED.value
             and not item.get("_skip_persist")
             for item in result["events"]
         )
+        if runtime is not None and not command_result["new_decisions"] and not meal_preparation_started:
+            from world.kitchen.runtime_projection import project_committed_kitchen_preparations
+            committed_kitchen_projection = project_committed_kitchen_preparations(
+                current_run, revision=source_revision + 1,
+                owner_id=owner_id, fencing_generation=fencing_generation,
+            )
+    persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
+    if runtime is not None:
+        # Explicit start boundaries still use the established rebuild path. The
+        # projection delivery below covers refill-created active preparations.
         if command_result["new_decisions"] or meal_preparation_started:
             runtime.invalidate()
         else:
@@ -4317,7 +4343,15 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
             # discard this environment instead of blessing it with the newer revision.
             current_run.refresh_from_db(fields=["revision"])
             if current_run.revision == source_revision + 1:
-                runtime.mark_committed(current_run.revision)
+                try:
+                    runtime.reconcile_committed_meal_preparations(
+                        committed_kitchen_projection,
+                        source_revision=source_revision,
+                        owner_id=owner_id,
+                        fencing_generation=fencing_generation,
+                    )
+                except Exception:
+                    runtime.invalidate()
             else:
                 runtime.invalidate()
     return command_result

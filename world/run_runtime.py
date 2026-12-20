@@ -49,6 +49,32 @@ class RunRuntime:
             raise RuntimeError("Cannot retain an invalidated Run runtime")
         self.revision = revision
 
+    def reconcile_committed_meal_preparations(
+        self, projection, *, source_revision, owner_id=None, fencing_generation=None,
+    ):
+        """Apply a kitchen-owned committed projection to this Run's paused engine."""
+        if projection.run_id != self.run_id:
+            raise RuntimeError("Committed kitchen projection belongs to another Run")
+        if projection.revision != source_revision + 1:
+            raise RuntimeError("Committed kitchen projection has an unexpected Run revision")
+        if (projection.owner_id != owner_id
+                or projection.fencing_generation != fencing_generation):
+            raise RuntimeError("Committed kitchen projection belongs to another owner generation")
+        duplicate_delivery = self.revision == projection.revision
+        self.assert_current(
+            run_id=projection.run_id,
+            revision=projection.revision if duplicate_delivery else source_revision,
+            owner_id=owner_id,
+            fencing_generation=fencing_generation,
+        )
+        try:
+            self.engine.deliver_committed_meal_preparations(projection)
+            if not duplicate_delivery:
+                self.mark_committed(projection.revision)
+        except Exception:
+            self.invalidate()
+            raise
+
     def invalidate(self):
         self.invalidated = True
         self.engine.discard()

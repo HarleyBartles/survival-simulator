@@ -554,17 +554,27 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
             raise RuntimeError("injected preparation persistence failure")
 
         failed_at = None
+        failed_runtime = None
+        runtime = None
         with patch.object(MealPreparation, "save", new=save_then_fail):
             for _ in range(8):
+                if runtime is None or runtime.invalidated:
+                    runtime = create_run_runtime(run)
                 run.refresh_from_db()
                 before = (run.simulation_time, run.revision)
                 try:
-                    advance_run(run)
+                    advance_run(run, runtime=runtime)
                 except RuntimeError as error:
                     self.assertEqual(str(error), "injected preparation persistence failure")
                     failed_at = before
+                    failed_runtime = runtime
                     break
         self.assertIsNotNone(failed_at, "the real engine never reached meal preparation persistence")
+        self.assertIsNotNone(failed_runtime)
+        self.assertTrue(
+            failed_runtime.invalidated,
+            "a direct advance_run caller must discard its already-advanced runtime after rollback",
+        )
 
         request.refresh_from_db()
         task.refresh_from_db()
@@ -581,7 +591,8 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(task.status, StaffTask.Status.CLAIMED)
         self.assertEqual(task.owner_id, cook.id)
 
-        advance_run(run)
+        runtime = create_run_runtime(run)
+        advance_run(run, runtime=runtime)
         self.assertTrue(run.events.filter(
             kind=MealServiceEventName.PREPARATION_STARTED.value,
             payload__task_id=task.code,
@@ -600,6 +611,27 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(task.status, StaffTask.Status.CLAIMED)
         self.assertEqual(task.owner_id, cook.id)
         self.assertGreater(run.revision, failed_at[1])
+
+        for _ in range(12):
+            run.refresh_from_db()
+            if runtime.invalidated:
+                runtime = create_run_runtime(run)
+            advance_run(run, runtime=runtime)
+            request.refresh_from_db()
+            if request.status in (
+                    MealRequestStatusName.READY.value,
+                    MealRequestStatusName.SERVED.value,
+            ):
+                break
+        self.assertIn(request.status, (
+            MealRequestStatusName.READY.value,
+            MealRequestStatusName.SERVED.value,
+        ))
+        self.assertEqual(MealPreparation.objects.filter(request=request).count(), 1)
+        self.assertEqual(run.events.filter(
+            kind=MealServiceEventName.ORDER_READY.value,
+            payload__request_id=request.pk,
+        ).count(), 1)
 
     def test_new_cook_start_assigns_pending_orders_through_advance_run(self):
         from world.services import _eligible_staff_codes, _ensure_meal_work
@@ -1430,6 +1462,230 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
             "preparation_seconds": preparation.duration_seconds,
         })
 
+    def test_completed_preparation_refill_matches_rebuilt_runtime_outcome(self):
+        run = self.run
+        now = run.simulation_time
+        run.meal_slot_capacity = 1
+        run.meal_preparation_seconds = 10 * 60
+        run.save(update_fields=["meal_slot_capacity", "meal_preparation_seconds"])
+
+        prior_guest = self.person
+        next_guest = run.people.filter(role=Person.Role.GUEST).exclude(pk=prior_guest.pk).order_by("code").first()
+        self.assertIsNotNone(next_guest)
+        Activity.objects.filter(
+            run=run, person=next_guest, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        prior_guest.location = self.location
+        prior_guest.save(update_fields=["location"])
+        next_guest.location = self.location
+        next_guest.save(update_fields=["location"])
+
+        self.activity.status = Activity.Status.WAITING_RESOURCE
+        self.activity.stage = ActivityStageName.SERVICE.value
+        self.activity.service_window_code = MealWindowName.DINNER.value
+        self.activity.wait_reason = ActivityWaitReasonName.MEAL_PREPARATION.value
+        self.activity.duration_seconds = 600
+        self.activity.remaining_seconds = 600
+        self.activity.open_token = prior_guest.code
+        self.activity.save(update_fields=[
+            "status", "stage", "service_window_code", "wait_reason", "duration_seconds",
+            "remaining_seconds", "open_token",
+        ])
+        next_activity = Activity.objects.create(
+            run=run, person=next_guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.EAT.value, status=Activity.Status.WAITING_RESOURCE,
+            origin=self.location, target=self.location, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=902,
+            started_at=now, due_at=now + 600, duration_seconds=600, remaining_seconds=600,
+            service_window_code=MealWindowName.DINNER.value,
+            wait_reason=ActivityWaitReasonName.MEAL_PREPARATION.value,
+            open_token=next_guest.code,
+        )
+
+        def add_pending_request(activity, guest, sequence):
+            event_sequence = (run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1
+            order_event = WorldEvent.objects.create(
+                run=run, sequence=event_sequence, simulation_time=now,
+                kind=MealServiceEventName.ORDER_PLACED.value, actors=[guest.code],
+                location=self.location,
+                payload={"activity_id": str(activity.pk),
+                         "service_window": MealWindowName.DINNER.value},
+            )
+            return MealRequest.objects.create(
+                run=run, person=guest, activity=activity, service_location=self.location,
+                service_window=MealWindowName.DINNER.value, requested_at=now,
+                sequence=sequence, status=MealRequestStatusName.PENDING.value,
+                causal_event=order_event,
+            )
+
+        prior_request = add_pending_request(self.activity, prior_guest, 1)
+        next_request = add_pending_request(next_activity, next_guest, 2)
+        prior_request.status = MealRequestStatusName.PREPARING.value
+        prior_request.save(update_fields=["status"])
+
+        cook = run.people.filter(job_code=StaffJobName.COOK.value).order_by("code").first()
+        kitchen = run.locations.get(code="kitchen")
+        cook.location = kitchen
+        cook.save(update_fields=["location"])
+        task = StaffTask.objects.create(
+            run=run, code="meal-runtime-refill-task",
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.CLAIMED, target=kitchen, meal_service_location=self.location,
+            meal_service_window=MealWindowName.DINNER.value,
+            available_at=now, expires_at=now + 7_200, owner=cook, causal_event=self.event,
+        )
+        cook_activity = Activity.objects.create(
+            run=run, person=cook, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.KITCHEN_PREPARATION.value, staff_task=task,
+            status=Activity.Status.RUNNING, origin=kitchen, target=kitchen,
+            route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=903, started_at=now, due_at=now + 7_200,
+            duration_seconds=7_200, remaining_seconds=7_200, open_token=cook.code,
+        )
+        start_event = WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=now, kind=MealServiceEventName.PREPARATION_STARTED.value,
+            actors=[cook.code], location=kitchen,
+            payload={"task_id": task.code, "task_code": task.template_code,
+                     "activity_id": str(cook_activity.pk)},
+        )
+        slot = run.meal_cook_slots.get(cook=cook, slot_number=1)
+        prior_preparation = MealPreparation.objects.create(
+            run=run, code="meal-runtime-refill-prior", sequence=1,
+            request=prior_request, active_request=prior_request, task=task, slot=slot,
+            status=MealPreparation.Status.PREPARING, started_at=now,
+            due_at=now + run.meal_preparation_seconds,
+            duration_seconds=run.meal_preparation_seconds,
+            remaining_seconds=run.meal_preparation_seconds, causal_event=start_event,
+        )
+        slot.current_preparation = prior_preparation
+        slot.save(update_fields=["current_preparation"])
+
+        task_start_count = run.events.filter(
+            kind=MealServiceEventName.PREPARATION_STARTED.value,
+            payload__task_id=task.code,
+        ).count()
+        runtime = create_run_runtime(run)
+        with patch("world.services.freeze_decisions", return_value=None):
+            advance_result = advance_run(run, runtime=runtime)
+
+        self.assertEqual(advance_result["new_decisions"], 0)
+        prior_preparation.refresh_from_db()
+        next_request.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(prior_preparation.status, MealPreparation.Status.COMPLETE)
+        self.assertEqual(next_request.status, MealRequestStatusName.PREPARING.value)
+        replacement = MealPreparation.objects.get(request=next_request)
+        self.assertEqual(replacement.status, MealPreparation.Status.PREPARING.value)
+        self.assertEqual(replacement.started_at, run.simulation_time)
+        self.assertEqual(
+            replacement.due_at, run.simulation_time + run.meal_preparation_seconds,
+        )
+        self.assertEqual(replacement.slot.current_preparation_id, replacement.pk)
+        self.assertEqual(run.events.filter(
+            kind=MealServiceEventName.PREPARATION_STARTED.value,
+            payload__task_id=task.code,
+        ).count(), task_start_count)
+        assigned = run.events.get(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value,
+            payload__request_id=next_request.pk,
+        )
+        self.assertEqual(assigned.causal_event_sequence, next_request.causal_event.sequence)
+
+        rebuilt = create_run_runtime(run)
+        from dataclasses import replace
+        from world.kitchen.runtime_projection import project_committed_kitchen_preparations
+        duplicate_projection = project_committed_kitchen_preparations(
+            run, revision=run.revision,
+        )
+        source_revision = run.revision - 1
+        runtime.owner_id = "current-runtime-owner"
+        runtime.fencing_generation = 7
+        wrong_owner_projection = replace(
+            duplicate_projection, owner_id="stale-runtime-owner", fencing_generation=8,
+        )
+        with patch.object(runtime.engine, "deliver_committed_meal_preparations") as deliver:
+            with self.assertRaisesRegex(RuntimeError, "stale owner generation"):
+                runtime.reconcile_committed_meal_preparations(
+                    wrong_owner_projection, source_revision=source_revision,
+                    owner_id="stale-runtime-owner", fencing_generation=8,
+                )
+            deliver.assert_not_called()
+        runtime.owner_id = None
+        runtime.fencing_generation = None
+        runtime.reconcile_committed_meal_preparations(
+            duplicate_projection, source_revision=source_revision,
+        )
+
+        def next_ready_events(candidate):
+            for _ in range(8):
+                state = candidate.advance_one_boundary(run_id=run.pk, revision=candidate.revision)
+                events = [item for item in state["events"]
+                          if item["kind"] in (
+                              MealServiceEventName.ORDER_READY.value,
+                              MealServiceEventName.PREPARATION_BURNT.value,
+                          ) and item.get("preparation_id") == replacement.code]
+                if events or state["simulation_time"] >= replacement.due_at:
+                    return events
+            return []
+
+        warm_events = next_ready_events(runtime)
+        rebuilt_events = next_ready_events(rebuilt)
+        self.assertEqual(len(rebuilt_events), 1,
+                         "the SQL rebuild must schedule one committed refill outcome")
+        self.assertEqual(len(warm_events), 1,
+                         "duplicate delivery must not schedule a second refill outcome")
+        self.assertEqual(
+            warm_events,
+            rebuilt_events,
+            "the retained runtime must observe the same replacement preparation outcome as SQL rebuild",
+        )
+
+        self.assertEqual(warm_events[0]["kind"], MealServiceEventName.ORDER_READY.value)
+        self.assertEqual(warm_events[0]["preparation_id"], replacement.code)
+        conflicting_fact = replace(
+            duplicate_projection.preparations[0], due_at=duplicate_projection.preparations[0].due_at + 1,
+        )
+        conflicting_projection = replace(
+            duplicate_projection, preparations=(conflicting_fact,),
+        )
+        with self.assertRaisesRegex(RuntimeError, "Conflicting committed kitchen facts"):
+            runtime.reconcile_committed_meal_preparations(
+                conflicting_projection, source_revision=source_revision,
+            )
+        self.assertTrue(runtime.invalidated)
+
+        run.refresh_from_db()
+        delivery_failure_runtime = create_run_runtime(run)
+        source_time = run.simulation_time
+        source_revision = run.revision
+        with (
+            patch("world.services.freeze_decisions", return_value=None),
+            patch(
+                "world.run_runtime.RunRuntime.reconcile_committed_meal_preparations",
+                side_effect=RuntimeError("injected post-commit delivery failure"),
+            ) as failed_delivery,
+        ):
+            committed_result = advance_run(run, runtime=delivery_failure_runtime)
+        failed_delivery.assert_called_once()
+        run.refresh_from_db()
+        self.assertFalse(committed_result["no_future_work"])
+        self.assertTrue(delivery_failure_runtime.invalidated)
+        self.assertGreater(run.simulation_time, source_time)
+        self.assertEqual(run.revision, source_revision + 1)
+        recovered = create_run_runtime(run)
+        self.assertEqual(recovered.initial_snapshot["simulation_time"], run.simulation_time)
+        replacement.refresh_from_db()
+        if replacement.status == MealPreparation.Status.PREPARING:
+            self.assertTrue(any(
+                item["id"] == replacement.code
+                for item in recovered.initial_snapshot["meal_preparations"]
+            ))
+        else:
+            self.assertEqual(run.events.filter(
+                kind=MealServiceEventName.ORDER_READY.value,
+                payload__preparation_id=replacement.code,
+            ).count(), 1)
     def test_preparing_meal_survives_database_boundary_reconstruction(self):
         guest = self.person
         guest.location = self.location

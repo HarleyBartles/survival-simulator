@@ -165,6 +165,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
     env = simpy.Environment(initial_time=now)
     if runtime_state is not None:
         runtime_state["environment"] = env
+        runtime_state["state"] = state
     people = {person["id"]: person for person in state["people"]}
     locations = {location["id"]: location for location in state["locations"]}
     work_tasks = {task["id"]: task for task in state.get("staff_tasks", [])}
@@ -435,6 +436,12 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         for activity_id, meal_request in meal_requests.items()
         if meal_request["status"] != MealRequestStatusName.READY.value
     }
+    scheduled_meal_preparation_ids = set()
+    if runtime_state is not None:
+        runtime_state["meal_preparations"] = meal_preparations
+        runtime_state["meal_requests"] = meal_requests
+        runtime_state["meal_ready_events"] = meal_ready_events
+        runtime_state["scheduled_meal_preparation_ids"] = scheduled_meal_preparation_ids
     meal_window_closes = {}
     for activity in active:
         if (activity.get("staff_task_id") is None
@@ -1138,6 +1145,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
             yield env.timeout(remaining)
 
         env.process(prepare_order())
+        scheduled_meal_preparation_ids.add(preparation["id"])
 
     for interrupt in sorted(state.get("interruptions", []), key=lambda item: (item["time"], item["sequence"])):
         def interrupt_at(item=interrupt):
@@ -1713,6 +1721,7 @@ class EngineRuntime:
         self._advance_lock = Lock()
         self.state = None
         self.closed = False
+        self._meal_preparation_deliveries = {}
 
     @property
     def environment(self):
@@ -1739,6 +1748,97 @@ class EngineRuntime:
         if self.state.get("no_future_work") or self.state.get("observation_window_ended"):
             self.closed = True
         return self.state
+
+    def deliver_committed_meal_preparations(self, projection):
+        """Reconcile committed active preparation facts into this paused stream."""
+        if self.closed:
+            raise RuntimeError("Cannot deliver kitchen facts to a closed runtime")
+        if not self._advance_lock.acquire(blocking=False):
+            raise RuntimeError("Run runtime cannot reconcile concurrently")
+        try:
+            runtime_state = self._runtime_state
+            env = runtime_state.get("environment")
+            internal_state = runtime_state.get("state")
+            internal_preparations = runtime_state.get("meal_preparations")
+            internal_requests = runtime_state.get("meal_requests")
+            ready_events = runtime_state.get("meal_ready_events")
+            scheduled_ids = runtime_state.get("scheduled_meal_preparation_ids")
+            if any(value is None for value in (
+                    env, internal_state, internal_preparations, internal_requests,
+                    ready_events, scheduled_ids, self.state)):
+                raise RuntimeError("Run runtime has no paused kitchen graph to reconcile")
+
+            for fact in projection.preparations:
+                fact_key = (projection.revision, fact.preparation_id)
+                prior_fact = self._meal_preparation_deliveries.get(fact_key)
+                if prior_fact is not None:
+                    if prior_fact != fact:
+                        raise RuntimeError("Conflicting committed kitchen facts for one revision")
+                    continue
+
+                activity_id = str(fact.activity_id)
+                request = internal_requests.get(activity_id)
+                if request is None:
+                    raise RuntimeError("Committed preparation has no retained meal request")
+                if request.get("request_id") not in (None, fact.request_id):
+                    raise RuntimeError("Committed preparation conflicts with its retained request")
+                if (request.get("status") != MealRequestStatusName.READY.value
+                        and ready_events.get(activity_id) is None):
+                    raise RuntimeError("Committed preparation has no retained meal-ready event")
+
+                item = next((candidate for candidate in internal_preparations
+                             if candidate["id"] == fact.preparation_id), None)
+                is_new = item is None
+                if is_new:
+                    item = {"id": fact.preparation_id}
+                    internal_preparations.append(item)
+                previous_due_at = item.get("due_at")
+                if (not is_new and fact.preparation_id in scheduled_ids
+                        and previous_due_at != fact.due_at):
+                    raise RuntimeError("A scheduled preparation changed its absolute due time")
+                item.update({
+                    "sequence": fact.sequence,
+                    "task_id": fact.task_id,
+                    "request_id": fact.request_id,
+                    "activity_id": activity_id,
+                    "person_id": fact.person_id,
+                    "cook_person_id": fact.cook_person_id,
+                    "location_id": fact.location_id,
+                    "status": fact.status,
+                    "slot_number": fact.slot_number,
+                    "due_at": fact.due_at,
+                    "remaining_seconds": fact.remaining_seconds,
+                    "duration_seconds": fact.duration_seconds,
+                    "causal_event_sequence": fact.causal_event_sequence,
+                })
+                request.update({
+                    "request_id": fact.request_id,
+                    "preparation_id": fact.preparation_id,
+                    "status": fact.request_status,
+                })
+
+                self_item = next((candidate for candidate in self.state.get("meal_preparations", [])
+                                  if candidate["id"] == fact.preparation_id), None)
+                if self_item is None:
+                    self_item = {"id": fact.preparation_id}
+                    self.state.setdefault("meal_preparations", []).append(self_item)
+                self_item.update(item)
+                visible_request = next((candidate for candidate in self.state.get("meal_requests", [])
+                                        if str(candidate.get("activity_id")) == activity_id), None)
+                if visible_request is None:
+                    raise RuntimeError("Committed preparation has no visible retained request")
+                visible_request.update(request)
+
+                if is_new:
+                    def prepare_order(preparation=item):
+                        remaining = max(0, preparation["due_at"] - env.now)
+                        yield env.timeout(remaining)
+
+                    env.process(prepare_order())
+                    scheduled_ids.add(fact.preparation_id)
+                self._meal_preparation_deliveries[fact_key] = fact
+        finally:
+            self._advance_lock.release()
 
     def discard(self):
         self.closed = True
