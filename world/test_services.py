@@ -3779,6 +3779,47 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         )
         return run, manager, housekeeper, task, offer
 
+    def test_declining_category_offer_resolves_offer_and_records_bounded_cooldown(self):
+        run, manager, housekeeper, task, offer = self._pending_category_offer()
+        source_event_sequence = offer.causal_event.sequence
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
+        request = boundary.decisions.get(person=housekeeper)
+        packet = DecisionPacket.model_validate(request.packet)
+        decline = next(option for option in packet.options
+                       if isinstance(option, StaffTaskOfferOption)
+                       and option.offer_id == offer.code
+                       and option.action == StaffTaskOfferActionName.DECLINE)
+        request.answer = {"option_id": decline.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        offer.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(offer.status, StaffWorkOfferStatusName.DECLINED.value)
+        self.assertIsNone(offer.active_key)
+        self.assertEqual(offer.resolved_by_decision_id, request.pk)
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        declined = run.events.get(
+            kind=StaffWorkEventName.OFFER_DECLINED.value,
+            causal_decision=request,
+            payload__category_offer_id=offer.code,
+        )
+        self.assertEqual(declined.actors, sorted([manager.code, housekeeper.code]))
+        self.assertEqual(declined.causal_event_sequence, source_event_sequence)
+        self.assertEqual(declined.payload["outcome"], StaffWorkOfferStatusName.DECLINED.value)
+        cooldowns = list(StaffWorkOfferCooldown.objects.filter(source_offer=offer).order_by("person__code"))
+        expected_until = min(
+            run.simulation_time + STAFF_WORK_DEFINITIONS[
+                StaffWorkName.GUEST_ROOM_CLEANING].review_interval_seconds,
+            task.expires_at,
+        )
+        self.assertEqual(sorted(cooldown.person_id for cooldown in cooldowns),
+                         sorted([manager.pk, housekeeper.pk]))
+        self.assertTrue(all(cooldown.deferred_until == expected_until for cooldown in cooldowns))
+
     def test_expired_category_offer_rolls_back_then_recovers_once_with_bounded_cooldown(self):
         run, manager, housekeeper, task, offer = self._pending_category_offer()
         initial_time = run.simulation_time
