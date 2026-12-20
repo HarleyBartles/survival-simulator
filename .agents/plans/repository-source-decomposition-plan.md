@@ -269,7 +269,7 @@ Line counts were measured on exact base `353674406c05616a59d072d11ce016cc87655b2
 | File | Lines | Current disposition |
 | --- | ---: | --- |
 | `world/test_services.py` | 7424 | Split only with matching service slices; 149 tests/14 classes span persistence domains and RunRuntime reconciliation. |
-| `world/test_api.py` | 3553 | Defer: 85 tests/4 classes; map endpoint groups and shared fixtures before a split. |
+| `world/test_api.py` | 3553 | Historical audit baseline: 85 tests/4 classes at base `35367440`. At PR #358 head `96c3074b`, after the disjoint bedroom-admission coordinator update, the reduced file remains 999 lines/14 tests in two classes. The exact test-ownership JIT `.agents/plans/run-and-knowledge-read-test-packages-jit.md` maps notice-knowledge reads to `world/service_domains/tests/` and composite Run/People response checks to `world/runs/tests/`, preserving service fixtures and route behavior. |
 | `world/test_engine.py` | 3051 | Retain one reconstructed-SimPy boundary suite (87 tests/2 classes); align only to a justified engine seam. |
 | `world/test_reception_service.py` | 2689 | Retain cohesive reception service coverage (56 tests/7 classes). |
 | `world/test_rules.py` | 2046 | Defer: 95 tests/9 rule behavior classes; align to a domain-local rules extraction only. |
@@ -297,8 +297,8 @@ Line counts were measured on exact base `353674406c05616a59d072d11ce016cc87655b2
 | `world/test_bedroom_occupancy.py` | 407 | Retain related occupancy behavior. |
 | `frontend/src/app/simulationApi.test.ts` | 349 | Retain endpoint/validator behavior tests with API boundary. |
 | `world/test_staff_roster_coverage.py` | 363 | Retain focused typed roster contract; candidate extraction keeps these tests in place. |
-| `world/test_person_history_api.py` | 328 | Move its history-owned behavior tests under `world/history/tests/`; preserve the person-detail bounded-history route integration. |
-| `world/test_history_api.py` | 283 | Move its event/state-at behavior tests under `world/history/tests/`; preserve event ordering, cursors and response contracts. |
+| `world/test_person_history_api.py` | 328 | Moved to `world/history/tests/test_person_history_api.py` in the first PR #358 API-package batch; preserve bounded-history route integration. |
+| `world/test_history_api.py` | 283 | Moved to `world/history/tests/test_history_api.py` in the first PR #358 API-package batch; event ordering, cursors and response contracts remain covered. |
 
 ## Review checklist
 
