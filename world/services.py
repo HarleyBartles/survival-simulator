@@ -124,6 +124,10 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           ProviderInvocation, ProviderSubmission, Run, StaffTask, StaffTaskResponse, StaffWorkOffer,
                           StaffWorkOfferCooldown, WorldEvent)
 from world.restaurant.party_meal_choices import apply_party_meal_choice
+from world.restaurant.entrance_information import (
+    apply_restaurant_entrance_sign_read,
+    latest_restaurant_entrance_sign_event,
+)
 from world.staff_work_offer_choices import (
     StaffTaskOfferCollaborators, apply_staff_task_offer_choice,
 )
@@ -970,11 +974,7 @@ def _latest_restaurant_entrance_lock_sequence(run):
 
 
 def _latest_restaurant_entrance_sign_event(run):
-    return run.events.filter(kind__in=(
-        NoticeEventName.RESTAURANT_ENTRANCE_SIGN_POSTED.value,
-        NoticeEventName.RESTAURANT_ENTRANCE_SIGN_UPDATED.value,
-    ), payload__board_id=NoticeBoardId.RESTAURANT_ENTRANCE.value,
-       payload__audience=NoticeAudience.PUBLIC.value).order_by("-sequence").first()
+    return latest_restaurant_entrance_sign_event(run)
 
 
 def _latest_reception_notice_event(run):
@@ -3515,44 +3515,12 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                        "posted_event_sequence": selected.posted_event_sequence,
                                        "reason_code": selected.reason_code.value})
             elif isinstance(selected, RestaurantEntranceSignReadOption):
-                sign = _latest_restaurant_entrance_sign_event(run)
-                if (person.role not in {Person.Role.GUEST, Person.Role.STAFF}
-                        or person.location.code != "corridor-f0"
-                        or sign is None or sign.sequence != selected.sign_event_sequence
-                        or sign.run_id != run.pk
-                        or sign.payload.get("board_id") != NoticeBoardId.RESTAURANT_ENTRANCE.value
-                        or sign.payload.get("audience") != NoticeAudience.PUBLIC.value
-                        or sign.payload.get("door_state") not in ("closed", "open")):
-                    raise DecisionError("stale_restaurant_sign_read",
-                                        "The public restaurant entrance sign changed before the read")
-                sign_read = WorldEvent.objects.create(
-                    run=run, person=person, sequence=next_event_sequence,
-                    simulation_time=run.simulation_time,
-                    kind=NoticeEventName.RESTAURANT_ENTRANCE_SIGN_READ.value,
-                    actors=[person.code], location=person.location,
-                    causal_event_sequence=sign.sequence, causal_decision=request,
-                    payload={"board_id": NoticeBoardId.RESTAURANT_ENTRANCE.value,
-                             "audience": NoticeAudience.PUBLIC.value,
-                             "reader_code": person.code,
-                             "sign_event_sequence": sign.sequence,
-                             "door_state": sign.payload["door_state"],
-                             "text": sign.payload["text"]},
-                )
+                option_payload.update(apply_restaurant_entrance_sign_read(
+                    run=run, person=person, selected=selected, request=request,
+                    sequence=next_event_sequence,
+                    sign=_latest_restaurant_entrance_sign_event(run),
+                ))
                 next_event_sequence += 1
-                Evidence.objects.create(
-                    run=run, owner=person, event=sign_read,
-                    subject_kind=EvidenceSubjectKind.EVENT.value,
-                    subject_code=str(sign.sequence),
-                    predicate=EvidencePredicate.RESTAURANT_ENTRANCE_SIGN_READ.value,
-                    value={"sign_event_sequence": sign.sequence,
-                           "door_state": sign.payload["door_state"],
-                           "text": sign.payload["text"]},
-                    kind=EvidenceKind.OBSERVED.value,
-                    source="explicit_restaurant_entrance_sign_read",
-                    learned_at=run.simulation_time, effective_at=run.simulation_time,
-                )
-                option_payload.update({"sign_event_sequence": sign.sequence,
-                                       "door_state": sign.payload["door_state"]})
                 if person.intention == IntentionName.HANDLE_NOTICE.value:
                     person.intention = ""
                     person.save(update_fields=["intention"])
