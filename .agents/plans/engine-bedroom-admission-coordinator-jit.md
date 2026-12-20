@@ -43,7 +43,7 @@ Do not add import-shape or snapshot-only tests. Before extraction, run the focus
 
 ## Validation and handoff
 
-1. Obtain fresh exact-plan review of this JIT and parent-plan route against PR #358 head `eb2ccfb53b06c0f9b0746501de5fb92d51a04afa`. Previous plan review and validation at d42/5e08 are historical for this refresh.
+1. Fresh exact-plan review of this JIT and parent-plan route against PR #358 head `eb2ccfb53b06c0f9b0746501de5fb92d51a04afa` passed on owner HEAD `0183884cb89582ab9f1aae88d37fea59d2cbd766`. Previous plan review and validation at d42/5e08 are historical for this refresh.
 2. The reversed-priority mutation failed on the intended winner/rejection assertion against the source-identical `7e30c03e` engine; focused bedroom tests passed 12/12 and full serial Django passed 999/999 on 5e08. Re-run focused and full validation on `eb2ccfb5` before handoff.
 3. Move only the coordinator and its private same-time travel predicate. Keep the engine call site and compatibility surfaces unchanged; use a named failure callback rather than duplicating activity transition/event code.
 4. Run the focused `world.test_bedroom_occupancy` module, relevant `world.test_engine` behavior group if its fixtures are affected, and the full serial Django suite required by the active rolling goal. Run Ruff and `git diff --check` on the exact candidate. Do not persist baseline receipts or mutation artifacts.
