@@ -89,6 +89,7 @@ from world.runtime.advance import prepare_advance_boundary
 from world.runtime.snapshot import build_run_snapshot
 from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.reception.arrivals import persist_reception_arrivals
+from world.reception.expiries import apply_staff_room_expiries
 from world.reception.service_execution import apply_reception_service_transitions
 from world.reception.service_delivery import deliver_completed_reception_services
 from world.runtime.advance_persistence import persist_advance_snapshot_state
@@ -3212,85 +3213,12 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 current_run, notice_watermark, notices_by_board, arrivals,
                 people_by_code, {NOTICE_BOARD_ID: reception} if reception is not None else {},
             )
-        for item in result["events"]:
-            if item["kind"] != "staff_room_coallocation_expired":
-                continue
-            recipient = StaffRoomCoallocationRecipient.objects.select_for_update().select_related(
-                "request",
-            ).filter(
-                run=current_run, pk=item["recipient_id"], request__code=item["request_id"],
-                status=StaffRoomCoallocationRecipient.Status.DELIVERED,
-                response_deadline_at=item["time"],
-            ).first()
-            if recipient is None or item["time"] != current_run.simulation_time:
-                raise DecisionError("stale_staff_room_coallocation_expiry",
-                                    "The delivered holder proposal is no longer pending at its deadline")
-            recipient.status = StaffRoomCoallocationRecipient.Status.EXPIRED
-            recipient.save(update_fields=["status"])
-            _finish_staff_room_coallocation(
-                recipient.request, StaffRoomCoallocationRequest.Status.NOT_APPROVED,
-                item["time"],
-            )
-        for item in result["events"]:
-            if item["kind"] == "staff_room_time_share_consent_expired":
-                consent = StaffRoomTimeShareConsent.objects.select_for_update().select_related(
-                    "request",
-                ).filter(
-                    request__run=current_run, request__code=item["request_id"],
-                    pk=item["consent_id"], status=StaffRoomTimeShareConsent.Status.DELIVERED,
-                    response_deadline_at=item["time"],
-                ).first()
-                if consent is None or item["time"] != current_run.simulation_time:
-                    raise DecisionError("stale_staff_room_time_share_expiry",
-                                        "The consent is no longer pending at its recorded deadline")
-                consent.status = StaffRoomTimeShareConsent.Status.EXPIRED
-                consent.save(update_fields=["status"])
-                _finish_staff_room_time_share(
-                    consent.request, StaffRoomTimeShareRequest.Status.EXPIRED, item["time"],
-                )
-            elif item["kind"] == "staff_room_time_share_interval_expired":
-                proposal = StaffRoomTimeShareRequest.objects.select_for_update().filter(
-                    run=current_run, code=item["request_id"],
-                    status__in=[StaffRoomTimeShareRequest.Status.PENDING_HOLDER,
-                                StaffRoomTimeShareRequest.Status.PENDING_REQUESTER,
-                                StaffRoomTimeShareRequest.Status.APPROVED],
-                    interval_end_at=item["time"],
-                ).first()
-                if proposal is None or item["time"] != current_run.simulation_time:
-                    raise DecisionError("stale_staff_room_time_share_interval_expiry",
-                                        "The proposed interval is no longer active at its endpoint")
-                _finish_staff_room_time_share(
-                    proposal, StaffRoomTimeShareRequest.Status.EXPIRED, item["time"],
-                )
-        for item in result["events"]:
-            if item["kind"] != StaffAccommodationEventName.ROOM_EXPIRED.value:
-                continue
-            source_sequence = item["causal_event_sequence"]
-            expiry_sequence = room_offer_expiry_sequences.get(source_sequence)
-            if expiry_sequence is None:
-                raise DecisionError("staff_room_expiry_event_missing",
-                                    "A room expiry event was not persisted")
-            offer = StaffRoomOffer.objects.select_for_update().select_related("owner").filter(
-                run=current_run, causal_event__sequence=source_sequence,
-                status=StaffRoomOffer.Status.PENDING, expires_at=item["time"],
-            ).first()
-            if offer is None or item["time"] != current_run.simulation_time:
-                raise DecisionError("stale_staff_room_expiry",
-                                    "The staff room offer is no longer pending at its deadline")
-            offer.status = StaffRoomOffer.Status.EXPIRED
-            offer.save(update_fields=["status"])
-            expiry_event = current_run.events.get(sequence=expiry_sequence)
-            Evidence.objects.get_or_create(
-                run=current_run, owner=offer.owner, event=expiry_event,
-                subject_kind=EvidenceSubjectKind.EVENT.value, subject_code=offer.code,
-                predicate=EvidencePredicate.STAFF_ACCOMMODATION_OUTCOME.value,
-                defaults={
-                    "value": {"offer_id": offer.code, "outcome": "no_response"},
-                    "kind": EvidenceKind.EXPERIENCED.value,
-                    "source": StaffAccommodationEventName.ROOM_EXPIRED.value,
-                    "learned_at": item["time"], "effective_at": item["time"],
-                },
-            )
+        apply_staff_room_expiries(
+            run=current_run, result=result,
+            room_offer_expiry_sequences=room_offer_expiry_sequences,
+            finish_staff_room_coallocation=_finish_staff_room_coallocation,
+            finish_staff_room_time_share=_finish_staff_room_time_share,
+        )
         if result.get("observation_window_ended"):
             current_run.status = Run.Status.PAUSED
             current_run.save(update_fields=["status"])
