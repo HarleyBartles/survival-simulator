@@ -1,6 +1,6 @@
 # Activity-experience evidence writer extraction JIT
 
-Status: implementation is in the working tree and fresh exact-diff review passed against exact source base `baf389d2d9527bc52a4fa6d3c2a8b7e47b4e7fe1`. Existing `PersonalActivityExperienceTests` passed 8/8; Django checks, `py_compile`, `git diff --check`, and Ruff on the new module passed. Full-file Ruff reports 19 findings already present on the exact base, with none in the changed lines. Owner branch: `codex/world-services-activity-experiences-20261220`.
+Status: implementation is committed on this branch and refreshed to exact shared integration head `d4d40a30b579b300255cd37091348832f2bce836`. The reviewed implementation diff was authored at baf; the baf..d4 integration delta is limited to scenario bootstrap and planning files and does not touch the service/module/test hunk. Existing `PersonalActivityExperienceTests` passed 8/8 with clean Django checks on exact base d4. Fresh exact-diff review after this base refresh is pending. `py_compile`, `git diff --check`, and Ruff on the new module passed. Full-file Ruff reports 19 findings already present on the source base, with none in the changed lines. Owner branch: `codex/world-services-activity-experiences-20261220`.
 
 ## Bounded responsibility
 
