@@ -113,6 +113,7 @@ from world.reception.coallocation import (
     queue_staff_room_coallocation as _queue_staff_room_coallocation_impl,
     record_staff_room_coallocation_update as _record_staff_room_coallocation_update_impl,
 )
+from world.runtime.boundary_completion import complete_applied_boundary
 from world.activity_experiences import (
     ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT,
     record_activity_experiences as _record_activity_experiences_impl,
@@ -2634,56 +2635,36 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 retry_person_codes.add(person.code)
             request.status = DecisionRequest.Status.APPLIED
             request.save(update_fields=["status"])
-        resolution = resolve_touched_room_visits(
-            run=run, visit_codes=touched_room_visits,
-            next_event_sequence=next_event_sequence,
+        def complete_boundary_command(*args):
+            from world.run_runtime_commands import complete_run_command_locked
+
+            return complete_run_command_locked(*args)
+
+        return complete_applied_boundary(
+            run, boundary, next_event_sequence=next_event_sequence,
+            first_new_activity_sequence=first_new_activity_sequence,
+            activity_state_before=activity_state_before,
+            activity_history_causes=activity_history_causes,
+            applied_decision_ids=[item.pk for item in decisions],
+            touched_room_visits=touched_room_visits,
+            retry_person_codes=retry_person_codes,
+            reception_queue_changed=reception_queue_changed,
+            created_activity_count=created,
+            command_id=command_id, owner_id=runtime_owner_id,
+            fencing_generation=fencing_generation, domain_catalog=catalog,
+            resolve_touched_room_visits=resolve_touched_room_visits,
             cleaning_window_open=_cleaning_window_open,
             record_cleaning_window_skip=_record_cleaning_window_skip,
             record_room_visit_experience=_record_room_visit_experience,
             release_room_visit_task=_release_room_visit_task,
+            record_boundary_activity_history=record_boundary_activity_history,
+            ensure_front_reception_service_task=_ensure_front_reception_service_task,
+            reception_location_for_run=lambda current_run: Location.objects.get(
+                run=current_run, code="reception",
+            ),
+            freeze_decisions=freeze_decisions,
+            complete_command_locked=complete_boundary_command,
         )
-        next_event_sequence = resolution.next_event_sequence
-        retry_person_codes.update(resolution.retry_person_codes)
-        activity_history_causes.update(resolution.activity_history_causes)
-        boundary.status = Boundary.Status.APPLIED
-        boundary.save(update_fields=["status"])
-        applied_decision_ids = [item.pk for item in decisions]
-        next_event_sequence = record_boundary_activity_history(
-            run, first_new_activity_sequence, next_event_sequence, activity_state_before,
-            activity_history_causes, applied_decision_ids,
-        )
-        if run.history_contract_version == 1:
-            max_history_sequence = run.events.filter(
-                simulation_time=run.simulation_time,
-            ).aggregate(value=Max("sequence"))["value"] or 0
-            run.history_coverage_from = run.history_coverage_from or run.simulation_time
-            run.history_coverage_through = run.simulation_time
-            run.history_coverage_through_sequence = max_history_sequence
-        run.revision += 1
-        run.status = Run.Status.RUNNING
-        updates = ["revision", "status"]
-        if run.history_contract_version == 1:
-            updates.extend(["history_coverage_from", "history_coverage_through",
-                            "history_coverage_through_sequence"])
-        run.save(update_fields=updates)
-        if reception_queue_changed:
-            reception_retry_codes = _ensure_front_reception_service_task(
-                run, Location.objects.get(run=run, code="reception"),
-            )
-            retry_person_codes.update(reception_retry_codes)
-        if retry_person_codes:
-            freeze_decisions(
-                run, person_codes=retry_person_codes, domain_catalog=catalog,
-                runtime_owner_id=runtime_owner_id, fencing_generation=fencing_generation,
-            )
-        if command_id is not None:
-            from world.run_runtime_commands import complete_run_command_locked
-            complete_run_command_locked(
-                run, command_id, runtime_owner_id, fencing_generation,
-                {"applied": True, "waiting_for_provider": False,
-                 "activities_started": created},
-            )
-        return created
 
 
 def resolve_decisions(run, domain_catalog=None, *, runtime_owner_id=None,
