@@ -5,7 +5,8 @@ from django.test.utils import CaptureQueriesContext
 from world.codex import NoticeEventName
 from world.models import Evidence, Person, WorldEvent
 from world.scenario import create_storm_hotel_run
-from world.services import _notice_interpretations_for_people, freeze_decisions
+from world.people.knowledge_reads import _notice_interpretations_for_people
+from world.services import freeze_decisions
 
 
 class NoticeInterpretationProjectionTests(TestCase):

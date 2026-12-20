@@ -4909,7 +4909,7 @@ from world.history.person_payloads import (  # noqa: E402, F401
 STAFF_TASK_OFFER_EVENT_NAMES = _STAFF_TASK_OFFER_EVENT_NAMES
 
 # Keep owner-scoped read helpers available at the historical service import path.
-from world.service_domains.person_knowledge_reads import (  # noqa: E402, F401
+from world.people.knowledge_reads import (  # noqa: E402, F401
     _current_evidence_for_people,
     _evidence_record,
     _knowledge,

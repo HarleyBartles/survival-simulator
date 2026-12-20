@@ -20,7 +20,7 @@ from world.models import Activity, ReceptionServiceRequest, StaffTask
 from world.history.person_payloads import (
     _person_meal_history_payload,
 )
-from world.service_domains.person_knowledge_reads import (
+from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
 )
