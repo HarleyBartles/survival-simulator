@@ -86,6 +86,7 @@ from world.run_lifecycle import (
 )
 from world.run_unit_of_work import RunOperationContext, run_unit_of_work
 from world.runtime.advance import prepare_advance_boundary
+from world.runtime.advance_delivery import reconcile_committed_advance_runtime
 from world.runtime.snapshot import build_run_snapshot
 from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.reception.arrivals import persist_reception_arrivals
@@ -3550,28 +3551,16 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 owner_id=owner_id, fencing_generation=fencing_generation,
             )
     persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
-    if runtime is not None:
-        # Explicit start boundaries still use the established rebuild path. The
-        # projection delivery below covers refill-created active preparations.
-        if command_result["new_decisions"] or meal_preparation_started:
-            runtime.invalidate()
-        else:
-            # freeze_decisions can persist revision-only intention corrections on a
-            # separately loaded Run. That changes the authoritative projection, so
-            # discard this environment instead of blessing it with the newer revision.
-            current_run.refresh_from_db(fields=["revision"])
-            if current_run.revision == source_revision + 1:
-                try:
-                    runtime.reconcile_committed_meal_preparations(
-                        committed_kitchen_projection,
-                        source_revision=source_revision,
-                        owner_id=owner_id,
-                        fencing_generation=fencing_generation,
-                    )
-                except Exception:
-                    runtime.invalidate()
-            else:
-                runtime.invalidate()
+    reconcile_committed_advance_runtime(
+        current_run,
+        runtime,
+        source_revision=source_revision,
+        new_decision_count=command_result["new_decisions"],
+        meal_preparation_started=meal_preparation_started,
+        committed_kitchen_projection=committed_kitchen_projection,
+        runtime_owner_id=owner_id,
+        fencing_generation=fencing_generation,
+    )
     return command_result
 
 
