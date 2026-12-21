@@ -806,6 +806,106 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertIsNotNone(later_task)
         self.assertGreater(later_task.causal_event.sequence, late_order_event.sequence)
 
+    def test_diners_enter_service_and_one_accepted_cook_prepares_orders_in_fifo_order(self):
+        from world.services import _eligible_staff_codes, _ensure_meal_work
+
+        run = self.run
+        run.meal_slot_capacity = 2
+        run.save(update_fields=["meal_slot_capacity"])
+        restaurant = run.locations.get(code="restaurant")
+        kitchen = run.locations.get(code="kitchen")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+
+        for index, guest in enumerate(guests, start=1):
+            Activity.objects.filter(
+                run=run, person=guest, status__in=OPEN_ACTIVITY_STATUSES,
+            ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+            guest.location = restaurant
+            guest.save(update_fields=["location"])
+            Activity.objects.create(
+                run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+                activity_code=ActivityName.EAT.value, status=Activity.Status.RUNNING,
+                origin=restaurant, target=restaurant, route=[], route_index=0,
+                stage=ActivityStageName.SERVICE.value, created_sequence=20_000 + index,
+                started_at=run.simulation_time, due_at=run.simulation_time + 600,
+                duration_seconds=600, remaining_seconds=600,
+                service_window_code=MealWindowName.DINNER.value, open_token=guest.code,
+            )
+
+        with patch("world.services.freeze_decisions", return_value=None):
+            advance_run(run)
+
+        requests = list(run.meal_requests.select_related("person", "activity", "causal_event")
+                        .order_by("sequence"))
+        self.assertEqual([request.person_id for request in requests],
+                         [guest.pk for guest in guests])
+        self.assertEqual([request.status for request in requests],
+                         [MealRequestStatusName.PENDING.value] * 2)
+        self.assertTrue(all(request.causal_event.kind == MealServiceEventName.ORDER_PLACED.value
+                            for request in requests))
+
+        task = run.staff_tasks.filter(
+            template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            status=StaffTask.Status.AVAILABLE, meal_service_location=restaurant,
+        ).order_by("code").first()
+        if task is None:
+            _ensure_meal_work(run)
+            task = run.staff_tasks.get(
+                template_code=StaffWorkName.KITCHEN_PREPARATION.value,
+                status=StaffTask.Status.AVAILABLE, meal_service_location=restaurant,
+            )
+        actors = set(task.causal_event.actors)
+        on_shift_cooks = set(_eligible_staff_codes(
+            run, STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION],
+        ))
+        cook = run.people.filter(
+            code__in=actors & on_shift_cooks, job_code=StaffJobName.COOK.value,
+        ).order_by("code").first()
+        self.assertIsNotNone(cook, f"actors={actors}, on_shift_cooks={sorted(on_shift_cooks)}")
+        Activity.objects.filter(
+            run=run, person=cook, status__in=OPEN_ACTIVITY_STATUSES,
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        cook.location = kitchen
+        cook.save(update_fields=["location"])
+        boundary = freeze_legacy_decisions(run, person_codes=[cook.code])
+        decision = boundary.decisions.get(person=cook)
+        packet = DecisionPacket.model_validate(decision.packet)
+        accept = next(option for option in packet.options
+                      if isinstance(option, StaffWorkOption)
+                      and option.task_id == task.code
+                      and option.action == StaffWorkActionName.ACCEPT)
+        decision.answer = {"option_id": accept.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        runtime = None
+        for _ in range(8):
+            if runtime is None or runtime.invalidated:
+                runtime = create_run_runtime(run)
+            advance_run(run, runtime=runtime)
+            run.refresh_from_db()
+            preparations = list(run.meal_preparations.filter(task=task).select_related(
+                "request", "slot",
+            ).order_by("sequence"))
+            if preparations:
+                break
+        self.assertEqual([item.request_id for item in preparations],
+                         [request.pk for request in requests])
+        self.assertEqual([item.request.sequence for item in preparations],
+                         [request.sequence for request in requests])
+        self.assertEqual({item.slot.cook_id for item in preparations}, {cook.pk})
+        self.assertEqual({item.status for item in preparations}, {MealPreparation.Status.PREPARING})
+        assignments = list(run.events.filter(
+            kind=MealServiceEventName.ORDER_ASSIGNED.value,
+            payload__task_id=task.code,
+        ).order_by("sequence"))
+        self.assertEqual([event.payload["request_id"] for event in assignments],
+                         [request.pk for request in requests])
+        for request in requests:
+            request.refresh_from_db()
+            self.assertEqual(request.status, MealRequestStatusName.PREPARING.value)
+
     def test_pending_orders_use_free_slots_of_an_already_claimed_cook(self):
         from world.services import _ensure_meal_work
 
@@ -3746,19 +3846,30 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
                                 "history_coverage_through_sequence"])
     def test_manager_category_offer_keeps_tasks_open_until_housekeeper_accepts(self):
         run = create_storm_hotel_run(person_count=20, seed=202612133, provider="scripted")
-        self._rewind_fixture_run(run, 13 * 3_600)  # manager's paid break, housekeeper remains on shift
+        demand_at = SECONDS_PER_DAY + 6 * 3_600
+        run.simulation_time = demand_at
+        run.history_coverage_through = demand_at
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=demand_at, kind="housekeeping_demand_generation_due",
+        )
+        generated, _actors = _ensure_housekeeping_work(run)
+        self.assertTrue(generated)
+
+        # At 13:00 the manager is on break while housekeeping remains on duty.
+        offer_at = demand_at + 7 * 3_600
+        run.simulation_time = offer_at
+        run.history_coverage_through = offer_at
+        run.save(update_fields=["simulation_time", "history_coverage_through"])
         manager = run.people.get(code="staff-manager")
         housekeeper = run.people.get(code="staff-housekeeping")
-        rooms = list(run.locations.filter(code__startswith="room-").order_by("code")[:2])
         housekeeper.known_location_codes = sorted(set(housekeeper.known_location_codes)
-                                                   | {room.code for room in rooms})
+                                                   | {task.target.code for task in generated})
         housekeeper.save(update_fields=["known_location_codes"])
-        tasks = [StaffTask.objects.create(
-            run=run, code=f"room-cleaning:category-{index}",
-            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
-            status=StaffTask.Status.AVAILABLE, target=room,
-            available_at=run.simulation_time, expires_at=run.simulation_time + 3_600,
-        ) for index, room in enumerate(rooms, start=1)]
+        tasks = list(StaffTask.objects.filter(pk__in=[task.pk for task in generated]))
 
         manager_boundary = freeze_legacy_decisions(run, person_codes=[manager.code])
         manager_request = manager_boundary.decisions.get(person=manager)
@@ -3800,7 +3911,7 @@ class StaffWorkOpportunityTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(claimed.status, StaffTask.Status.CLAIMED)
         self.assertEqual(claimed.activities.count(), 1)
         self.assertEqual(StaffTask.objects.filter(pk__in=[item.pk for item in tasks],
-                                                  status=StaffTask.Status.AVAILABLE).count(), 1)
+                                                  status=StaffTask.Status.AVAILABLE).count(), len(tasks) - 1)
         with self.assertRaisesRegex(DecisionError, "already applied"):
             _apply_boundary(housekeeper_request.boundary_id)
         self.assertEqual(claimed.activities.count(), 1)

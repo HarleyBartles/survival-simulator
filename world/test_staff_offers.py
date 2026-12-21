@@ -314,7 +314,7 @@ class StaffTaskOfferPacketTests(LegacyJointChoiceServiceTests, TestCase):
         decision.status = DecisionRequest.Status.ANSWERED
         decision.save(update_fields=["answer", "status"])
 
-    def test_supervisor_accepted_meal_task_claims_fifo_orders_for_the_selected_cook(self):
+    def test_supervisor_accepted_meal_task_leaves_single_order_pending_for_selected_cook(self):
         run = create_storm_hotel_run(person_count=20, seed=20261212, provider="scripted")
         _set_fixture_time(run, 17 * 3_600)
         guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
