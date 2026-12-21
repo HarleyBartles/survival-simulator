@@ -5,7 +5,7 @@ from world.codex import CONTRACT_ID, CONTRACT_VERSION
 
 
 class CodexApiTests(TestCase):
-    def test_codex_endpoint_explains_profile_scales_and_activity_effects(self):
+    def test_codex_endpoint_exposes_the_complete_public_contract(self):
         response = self.client.get(reverse("catalog:codex"))
 
         self.assertEqual(response.status_code, 200)
@@ -32,17 +32,11 @@ class CodexApiTests(TestCase):
         self.assertEqual(codex["activities"]["rest"]["duration_seconds"], 1200)
         self.assertEqual(codex["intentions"]["recreation"]["label"], "Find recreation")
         self.assertEqual(codex["settings"]["private"]["privacy"], 0.95)
-
-    def test_codex_exposes_typed_roster_catalogs_and_family_crosswalk(self):
-        response = self.client.get(reverse("catalog:codex"))
-        payload = response.json()
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("first_aid_attendant", payload["staff_jobs"])
-        self.assertIn("restaurant_bar_attendant", payload["staff_jobs"])
-        self.assertIn("maintenance_technician", payload["staff_jobs"])
-        self.assertEqual(payload["staff_job_families"]["head_chef"], "kitchen")
-        self.assertEqual(payload["staff_job_families"]["cook"], "kitchen")
-        self.assertIn("r_overnight_cook", payload["staff_schedules"])
-        self.assertIn("r_overnight_head_chef", payload["staff_schedules"])
-        self.assertIn("coverage_overnight", payload["staff_shifts"])
+        self.assertIn("first_aid_attendant", codex["staff_jobs"])
+        self.assertIn("restaurant_bar_attendant", codex["staff_jobs"])
+        self.assertIn("maintenance_technician", codex["staff_jobs"])
+        self.assertEqual(codex["staff_job_families"]["head_chef"], "kitchen")
+        self.assertEqual(codex["staff_job_families"]["cook"], "kitchen")
+        self.assertIn("r_overnight_cook", codex["staff_schedules"])
+        self.assertIn("r_overnight_head_chef", codex["staff_schedules"])
+        self.assertIn("coverage_overnight", codex["staff_shifts"])

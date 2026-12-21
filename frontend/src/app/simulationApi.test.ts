@@ -249,6 +249,8 @@ test('scenario parser accepts current Django nullable counts and setup choices',
   expect(configuration).toMatchObject({
     meal_slot_capacity_values: [1, 2, 3, 4, 6],
     meal_preparation_duration_seconds: [600, 900, 1200],
+    default_reception_service_capacity: 1,
+    reception_service_capacity_values: [1, 2],
   })
 })
 
@@ -270,20 +272,6 @@ test('provider and scenario parsers keep malformed fields rejected', async () =>
 
   await expect(listDecisionProviders()).rejects.toThrow('invalid response')
   await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
-})
-
-test('scenario configuration accepts the advertised reception capacity default and choices', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
-    scenarios: [], profiler_scenarios: [],
-    default_meal_slot_capacity: 4, default_meal_preparation_seconds: 900,
-    meal_slot_capacity_values: [1, 2, 3, 4, 6], meal_preparation_duration_seconds: [600, 900, 1200],
-    default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
-    default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
-  })))
-
-  await expect(getScenarioConfiguration()).resolves.toMatchObject({
-    default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
-  })
 })
 
 test('reception capacity editor sends only the Run-owned partial setting', async () => {

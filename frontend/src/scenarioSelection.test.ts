@@ -40,7 +40,7 @@ test('run creation sends the selected scenario and exact fixed coverage populati
   })
 })
 
-test('run creation forwards the selected room-cleaning duration', () => {
+test('ordinary run request combines selected population and editable per-run settings', () => {
   const request = buildRunCreationRequest({
     provider: 'scripted',
     scenarioCode: ordinary.code,
@@ -49,35 +49,14 @@ test('run creation forwards the selected room-cleaning duration', () => {
     mealSlotCapacity: 4,
     mealPreparationSeconds: 900,
     guestRoomCleaningSeconds: 900,
-    seed: '',
-  })
-
-  assert.equal(request.guest_room_cleaning_seconds, 900)
-})
-
-test('run creation persists the selected reception service capacity', () => {
-  const request = buildRunCreationRequest({
-    provider: 'scripted', scenarioCode: ordinary.code, personCount: 12,
-    scenarioDefinition: ordinary, mealSlotCapacity: 4, mealPreparationSeconds: 900,
     receptionServiceCapacity: 2, seed: '',
   })
 
-  assert.equal(request.reception_service_capacity, 2)
-})
-
-test('ordinary scenario creation keeps its selected population', () => {
-  const request = buildRunCreationRequest({
-    provider: 'scripted',
-    scenarioCode: ordinary.code,
-    personCount: 12,
-    scenarioDefinition: ordinary,
-    mealSlotCapacity: 4,
-    mealPreparationSeconds: 900,
-    seed: '',
+  assert.deepEqual(request, {
+    provider: 'scripted', scenario: 'storm_hotel', person_count: 12,
+    meal_slot_capacity: 4, meal_preparation_seconds: 900,
+    guest_room_cleaning_seconds: 900, reception_service_capacity: 2,
   })
-
-  assert.equal(request.scenario, 'storm_hotel')
-  assert.equal(request.person_count, 12)
 })
 
 test('time sharing is an explicit default-off coverage-run setting', () => {

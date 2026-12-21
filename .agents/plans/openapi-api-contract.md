@@ -1,9 +1,11 @@
 # OpenAPI API-contract JIT plan
 
-- Status: implementation JIT refreshed for the assigned slice
-- Refreshed against: exact current `origin/main` at `cec4b6ec66ae25198a0cde0e5fd40963425636c3` (includes merged PR #293 API behavior, documentation-only PRs #297, #299, #300 and #302, and PR #301's compact completed manager-queue summary)
+- Status: delivered implementation plan retained through later API/test maintenance; this is not an active OpenAPI implementation assignment
+- Current review base: `main@34a9dd7282e5a32aabe26caffafafbc172b18ed0`. The original implementation audit at `cec4b6ec66ae25198a0cde0e5fd40963425636c3` and its listed PR ancestry are historical. Reconfirm operation inventory and drift tests before changing the maintained contract.
 - Scope: document the existing Django API's request, response, error and authentication contracts, and make representative implementation/schema drift fail CI. The manager-dashboard completed queue rows use their own compact `{work_item, verified_at?}` shape and must not be conflated with open `DashboardQueueItem` rows.
 - Implementation preserves application behavior, dependency surface beyond the two focused validation packages, React transport/runtime guards, database behavior, Runs, and provider behavior; only the OpenAPI contract/check tooling is added.
+
+The schema/checker/representative contract suite were delivered by the OpenAPI implementation PR. This document is retained as the implementation plan and compatibility rationale; it is not a new schema implementation assignment. Exact-main follow-up evidence at `34a9dd7282e5a32aabe26caffafafbc172b18ed0` includes `docs/api/openapi.yaml`, `tools/check_openapi_contract.py`, `world/test_openapi_contract.py`, the route inventory drift check, and manager-dashboard completed-row validation. The repository's current PR workflow invokes the checker and then Django tests, and separately runs the Vitest and tools pytest suites. The historical source inventory and acceptance steps below remain the original design and should be refreshed before any new contract change. OpenAPI type generation and framework migration remain deferred.
 
 ## Current contract inventory
 

@@ -8,7 +8,7 @@ import django
 from django.apps import apps
 from django.http import HttpResponse
 from django.test import RequestFactory, SimpleTestCase, override_settings
-from django.urls import Resolver404, resolve
+from django.urls import reverse
 
 if not apps.ready:
     django.setup()
@@ -23,21 +23,11 @@ class ManagerDashboardApiTests(SimpleTestCase):
         self.assertTrue(callable(view), "manager dashboard API view is missing")
         return view
 
-    def test_dashboard_path_resolves_to_the_read_only_view(self):
-        try:
-            match = resolve("/api/manager-dashboard/")
-        except Resolver404:
-            match = None
-        self.assertIsNotNone(match, "manager dashboard endpoint is not routed")
-        self.assertEqual(match.func, self._view())
-
-    def test_loopback_get_returns_the_snapshot_without_cache(self):
-        view = self._view()
-        request = RequestFactory().get("/api/manager-dashboard/", REMOTE_ADDR="127.0.0.1")
+    def test_routed_loopback_get_returns_the_view_snapshot_without_cache(self):
         expected = {"roadmap": {"available": True}, "warnings": [{"code": "fixture"}]}
         with override_settings(DEBUG=True), patch(
                 "world.management.views.build_dashboard_snapshot", return_value=expected) as builder:
-            response = view(request)
+            response = self.client.get(reverse("management:dashboard"), REMOTE_ADDR="127.0.0.1")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.content), expected)
