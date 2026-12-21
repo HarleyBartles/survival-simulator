@@ -7,7 +7,8 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
 
-from world.codex import (PREVIOUS_CONTRACT_VERSION, STAFF_WORK_DEFINITIONS, ActivityKindName, ActivityName,
+from world.codex import (PREVIOUS_CONTRACT_VERSION, STAFF_WORK_DEFINITIONS, ActivityEventName,
+                         ActivityKindName, ActivityName,
                          DecisionEventName,
                          ActivityStageName, DecisionPacket, MealRequestStatusName, MealServiceEventName,
                          MealWindowName, StaffTaskOfferActionName,
@@ -313,6 +314,84 @@ class StaffTaskOfferPacketTests(LegacyJointChoiceServiceTests, TestCase):
         decision.answer = {"option_id": option["id"]}
         decision.status = DecisionRequest.Status.ANSWERED
         decision.save(update_fields=["answer", "status"])
+
+    def test_new_worker_accepting_carried_cleaning_obligation_starts_full_new_attempt(self):
+        _set_fixture_time(self.run, 10 * 3_600)
+        room = self.run.locations.filter(party_code__gt="").order_by("code").first()
+        previous_worker = self.run.people.get(job_code="housekeeper")
+        manager = self.run.people.get(code="staff-manager")
+        next_worker = Person.objects.create(
+            run=self.run, code="fixture:next-housekeeper", name="Next Housekeeper",
+            role=Person.Role.STAFF, job_code="housekeeper", staff_schedule_code="day_housekeeper",
+            supervisor=manager, age=36, gender="female", location=room,
+            known_location_codes=[room.code],
+        )
+        service_seconds = self.run.guest_room_cleaning_seconds
+        task = StaffTask.objects.create(
+            run=self.run, code="fixture:carried-cleaning-obligation",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.AVAILABLE, target=room,
+            available_at=self.run.simulation_time, expires_at=self.run.simulation_time + 3_600,
+        )
+        old_activity = Activity.objects.create(
+            id=987_654_321,
+            run=self.run, person=previous_worker, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.INTERRUPTED, origin=room, target=room,
+            route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=900, started_at=self.run.simulation_time - 600,
+            due_at=self.run.simulation_time + 137, duration_seconds=600,
+            remaining_seconds=137, open_token=None, interrupted_at=self.run.simulation_time - 60,
+            staff_task=task,
+        )
+        last_event_sequence = self.run.events.order_by("-sequence").values_list("sequence", flat=True).first()
+        interruption_event = WorldEvent.objects.create(
+            run=self.run, person=previous_worker, activity_pk=old_activity.pk,
+            sequence=last_event_sequence + 1, simulation_time=self.run.simulation_time - 60,
+            kind=ActivityEventName.INTERRUPTED.value, actors=[previous_worker.code], location=room,
+            payload={"activity_id": str(old_activity.pk), "activity_code": old_activity.activity_code,
+                     "remaining_seconds": old_activity.remaining_seconds},
+        )
+        carry_event = WorldEvent.objects.create(
+            run=self.run, sequence=last_event_sequence + 2, simulation_time=self.run.simulation_time,
+            kind=StaffWorkEventName.AVAILABLE.value, location=room,
+            causal_event_sequence=interruption_event.sequence,
+            payload={"task_id": task.code, "activity_id": str(old_activity.pk),
+                     "reason": "unfinished_paused_attempt_carried_forward",
+                     "outcome": "unfinished_obligation_retained"},
+        )
+        task.causal_event = carry_event
+        task.save(update_fields=["causal_event"])
+
+        boundary = freeze_decisions(self.run, person_codes=[next_worker.code])
+        decision = boundary.decisions.get(person=next_worker)
+        packet = decision.packet
+        serialized_packet = json.dumps(packet, sort_keys=True)
+        self.assertNotIn(previous_worker.code, serialized_packet)
+        self.assertNotIn(str(old_activity.pk), serialized_packet)
+        cleaning_option = next(
+            option for option in packet["options"]
+            if option.get("kind") == "task"
+            and option.get("task_code") == StaffWorkName.GUEST_ROOM_CLEANING.value
+            and task.code in option.get("candidate_task_ids", [])
+        )
+        self._answer(decision, cleaning_option)
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        old_activity.refresh_from_db()
+        new_activity = task.activities.exclude(pk=old_activity.pk).get()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, next_worker.pk)
+        self.assertEqual(old_activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(old_activity.person_id, previous_worker.pk)
+        self.assertEqual(old_activity.remaining_seconds, 137)
+        self.assertEqual(old_activity.stage, ActivityStageName.SERVICE.value)
+        self.assertEqual(new_activity.person_id, next_worker.pk)
+        self.assertEqual(new_activity.status, Activity.Status.RUNNING)
+        self.assertEqual(new_activity.duration_seconds, service_seconds)
+        self.assertEqual(new_activity.remaining_seconds, service_seconds)
 
     def test_supervisor_accepted_meal_task_leaves_single_order_pending_for_selected_cook(self):
         run = create_storm_hotel_run(person_count=20, seed=20261212, provider="scripted")

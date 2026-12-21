@@ -1487,7 +1487,7 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertLessEqual(len(packet.options), 255)
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in cook_options))
 
-    def test_guest_room_cleaning_is_suppressed_when_the_room_is_unknown_or_unreachable(self):
+    def test_guest_room_cleaning_is_suppressed_when_the_room_is_unknown_unreachable_or_inaccessible(self):
         housekeeper = PersonState(
             id="housekeeper-1", name="Casey", role="staff", age=30, gender="female",
             location_id="corridor", known_location_codes=["corridor"],
@@ -1513,6 +1513,25 @@ class DriveDrivenOptionsTests(SimpleTestCase):
 
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in unknown))
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in unreachable))
+
+        on_shift_housekeeper = PersonState.model_validate({
+            **housekeeper.model_dump(mode="python"),
+            "known_location_codes": ["corridor", "room-001"],
+            "staff_profile": {
+                "job_code": "housekeeper", "title": "Housekeeper", "department": "housekeeping",
+                "reports_to": {"id": "manager", "name": "Manager", "job_code": "hotel_manager"},
+                "schedule_code": "day_housekeeper", "shift_code": "day",
+                "duty_state": "on_shift", "remaining_shift_seconds": 25_200,
+            },
+        })
+        inaccessible = evaluate_options(
+            on_shift_housekeeper,
+            [{"id": "room-001", "name": "Room 1", "activities": [],
+              "access_roles": ["guest"], "party_code": "party-001", "setting": "private"}],
+            reachable_location_codes={"room-001"}, simulation_time=11 * 3_600,
+            staff_tasks=[task],
+        )
+        self.assertFalse(any(isinstance(option, StaffWorkOption) for option in inaccessible))
 
     def test_room_visit_response_options_require_the_persons_own_prompt(self):
         packet = freeze_packet(
