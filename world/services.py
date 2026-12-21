@@ -86,7 +86,6 @@ from world.run_lifecycle import (
 )
 from world.run_unit_of_work import RunOperationContext, run_unit_of_work
 from world.runtime.advance import prepare_advance_boundary
-from world.runtime.advance_delivery import reconcile_committed_advance_runtime
 from world.runtime.snapshot import build_run_snapshot
 from world.runtime.advance_completion import complete_advance_when_no_future_work
 from world.reception.arrivals import persist_reception_arrivals
@@ -3023,9 +3022,8 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
     source_activity_snapshots = outcome.source_activity_snapshots
     source_person_locations = outcome.source_person_locations
     result = outcome.result
-    if outcome.disposition == "replayed":
-        return outcome.replay_response
-    if result.get("no_future_work"):
+
+    def complete_no_future_work():
         with _invalidate_runtime_on_error(runtime):
             complete_advance_when_no_future_work(
                 run,
@@ -3040,17 +3038,13 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 finish_staff_room_coallocation=_finish_staff_room_coallocation,
                 finish_staff_room_time_share=_finish_staff_room_time_share,
             )
-        if runtime is not None:
-            runtime.invalidate()
         return {"simulation_time": run.simulation_time, "event_count": 0, "no_future_work": True}
-    committed_kitchen_projection = None
-    with _invalidate_runtime_on_error(runtime), transaction.atomic():
-        current_run = Run.objects.select_for_update().get(pk=run.pk)
-        if current_run.revision != source_revision:
-            raise DecisionError("stale_state", "The run changed while SimPy was advancing")
-        if owner_id is not None:
-            from world.run_runtime_commands import assert_run_lease_locked
-            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+
+    from world.runs.advance_coordinator import AdvanceCommitOutcome, coordinate_prepared_advance
+
+    def persist_boundary(current_run):
+        """Apply the existing cross-domain SQL projection inside the coordinator UOW."""
+        committed_kitchen_projection = None
         snapshot_state = persist_advance_snapshot_state(
             current_run,
             result,
@@ -3230,14 +3224,12 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                               "event_count": persisted_engine_event_count,
                               "new_decisions": 0, "no_future_work": False,
                               "observation_window_ended": True}
-            if command_id is not None:
-                from world.run_runtime_commands import complete_run_command_locked
-                complete_run_command_locked(
-                    current_run, command_id, owner_id, fencing_generation, command_result,
-                )
-            if runtime is not None:
-                runtime.invalidate()
-            return command_result
+            return AdvanceCommitOutcome(
+                response=command_result,
+                new_decision_count=0,
+                meal_preparation_started=False,
+                invalidate_runtime=True,
+            )
         for offer_code, sequence in category_offer_event_sequences.items():
             offer = work_offers[offer_code]
             offer.causal_event = WorldEvent.objects.get(run=current_run, sequence=sequence)
@@ -3534,11 +3526,6 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                           "event_count": persisted_engine_event_count,
                           "new_decisions": new_boundary.decisions.count() if new_boundary else 0,
                           "no_future_work": False}
-        if command_id is not None:
-            from world.run_runtime_commands import complete_run_command_locked
-            complete_run_command_locked(
-                current_run, command_id, owner_id, fencing_generation, command_result,
-            )
         meal_preparation_started = any(
             item["kind"] == MealServiceEventName.PREPARATION_STARTED.value
             and not item.get("_skip_persist")
@@ -3550,18 +3537,23 @@ def advance_run(run, domain_catalog=None, *, runtime=None, owner_id=None, fencin
                 current_run, revision=source_revision + 1,
                 owner_id=owner_id, fencing_generation=fencing_generation,
             )
-    persisted_engine_event_count = sum(not item.get("_skip_persist") for item in result["events"])
-    reconcile_committed_advance_runtime(
-        current_run,
-        runtime,
-        source_revision=source_revision,
-        new_decision_count=command_result["new_decisions"],
-        meal_preparation_started=meal_preparation_started,
-        committed_kitchen_projection=committed_kitchen_projection,
-        runtime_owner_id=owner_id,
+        return AdvanceCommitOutcome(
+            response=command_result,
+            new_decision_count=command_result["new_decisions"],
+            meal_preparation_started=meal_preparation_started,
+            committed_kitchen_projection=committed_kitchen_projection,
+        )
+
+    return coordinate_prepared_advance(
+        run,
+        outcome,
+        runtime=runtime,
+        owner_id=owner_id,
         fencing_generation=fencing_generation,
+        command_id=command_id,
+        persist_boundary=persist_boundary,
+        complete_no_future_work=complete_no_future_work,
     )
-    return command_result
 
 
 

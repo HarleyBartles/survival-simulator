@@ -16,7 +16,7 @@ class RunOperationContext:
 
     run_id: int | None
     operation: Literal["continue", "runtime_reconstruction", "apply_boundary",
-                       "advance_completion"]
+                       "advance_completion", "advance"]
     expected_revision: int | None = None
     owner_id: UUID | None = None
     fencing_generation: int | None = None
