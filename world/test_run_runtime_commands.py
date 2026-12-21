@@ -415,9 +415,29 @@ class RunCommandTests(TestCase):
             started_at=run.simulation_time, due_at=run.simulation_time + 1,
             duration_seconds=1, remaining_seconds=1,
         )
+        second_guest = run.people.exclude(pk=guest.pk).order_by("code").first()
+        self.assertIsNotNone(second_guest, "fixture needs a second person for reconstructed work")
+        Activity.objects.filter(
+            run=run, person=second_guest,
+            status__in=(Activity.Status.QUEUED, Activity.Status.RUNNING,
+                        Activity.Status.WAITING_RESOURCE, Activity.Status.WAITING_ACCESS),
+        ).update(status=Activity.Status.CANCELLED, open_token=None, wait_reason="")
+        second_guest.location = lounge
+        second_guest.save(update_fields=["location"])
+        Activity.objects.create(
+            run=run, person=second_guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.WATCH_TV.value, status=Activity.Status.RUNNING,
+            origin=lounge, target=lounge, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=next_activity_sequence + 1,
+            started_at=run.simulation_time, due_at=run.simulation_time + 2,
+            duration_seconds=2, remaining_seconds=2,
+        )
         before = (run.revision, run.simulation_time, run.events.count())
         command, _ = submit_run_command(
             run.pk, idempotency_key="ack-lost-after-commit", kind=RunCommand.Kind.ADVANCE,
+        )
+        followup_command, _ = submit_run_command(
+            run.pk, idempotency_key="after-reconstruction", kind=RunCommand.Kind.ADVANCE,
         )
         first_worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
@@ -438,11 +458,22 @@ class RunCommandTests(TestCase):
 
         next_worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
-            self.assertFalse(next_worker.run_once())
+            self.assertGreater(next_worker.generation, first_worker.generation)
+            self.assertTrue(next_worker.run_once())
         finally:
             next_worker.close()
 
         run.refresh_from_db()
         command.refresh_from_db()
-        self.assertEqual((run.revision, run.simulation_time, run.events.count()), committed)
+        followup_command.refresh_from_db()
+        self.assertEqual(run.revision, committed[0] + 1)
+        self.assertGreater(run.simulation_time, committed[1])
+        self.assertGreater(run.events.count(), committed[2])
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(followup_command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(followup_command.owner_generation, next_worker.generation)
+        second_guest.refresh_from_db()
+        self.assertEqual(
+            Activity.objects.get(run=run, person=second_guest).status,
+            Activity.Status.COMPLETE,
+        )
