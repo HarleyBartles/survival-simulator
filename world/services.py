@@ -125,13 +125,14 @@ from world.activity_experiences import (
     ACTIVITY_EXPERIENCE_OUTCOME_BY_EVENT,
     record_activity_experiences as _record_activity_experiences_impl,
 )
-from world.notice_observations import (
+from world.notices.observations import (
     notice_audience_allows_owner as _notice_audience_allows_owner_impl,
     physical_exposure_candidate_inputs_for_run as _physical_exposure_candidate_inputs_impl,
     record_candidate_notice_observations as _record_candidate_notice_observations_impl,
     record_guest_notice_read_history as _record_guest_notice_read_history_impl,
     record_notice_observation as _record_notice_observation_impl,
     record_typed_notice_observations as _record_typed_notice_observations_impl,
+    notice_observations_for_people as _notice_observations_for_people_impl,
 )
 from world.notices.exposure_candidates import (
     record_notice_exposure_candidates as _record_notice_exposure_candidates_impl,
@@ -155,8 +156,7 @@ from world.notices.work_detection import (
     has_notice_provider_work as _has_notice_provider_work_impl,
 )
 from world.knowledge import (ActivityExperienceOutcome, ClaimPredicate, EvidenceKind,
-                             EvidencePredicate, EvidenceSubjectKind, NoticeObservation,
-                             NoticeObservationProjection,
+                             EvidencePredicate, EvidenceSubjectKind,
                              RoomVisitExperienceOutcome)
 from world.map_layout import doorway_between, marker_grid_for  # noqa: F401
 from world.movement import route_between
@@ -427,163 +427,11 @@ def _water_source_contexts_for_people(run, people, locations, graph, as_of):
 
 
 def _notice_observations_for_people(run, people, as_of):
-    """Project bounded owner-only notice text after a persisted physical trigger."""
-    person_by_id = {person.pk: person for person in people}
-    known_board_ids = {item.value for item in NoticeBoardId}
-    projected = {person.code: [] for person in people}
-    older = {person.code: False for person in people}
-    active_ids = set(person_by_id)
-    cursors = {}
-    while active_ids:
-        candidate_filter = Q()
-        for owner_id in sorted(active_ids):
-            cursor = cursors.get(owner_id)
-            owner_filter = Q(owner_id=owner_id)
-            if cursor is not None:
-                event_sequence, evidence_id = cursor
-                if event_sequence is None:
-                    owner_filter &= Q(event__sequence__isnull=True, id__lt=evidence_id)
-                else:
-                    owner_filter &= (Q(event__sequence__lt=event_sequence)
-                                     | Q(event__sequence=event_sequence, id__lt=evidence_id)
-                                     | Q(event__sequence__isnull=True))
-            candidate_filter |= owner_filter
-        page = list(Evidence.objects.filter(
-            candidate_filter, run=run, owner_id__in=active_ids,
-            predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
-            learned_at__lte=as_of,
-        ).annotate(owner_rank=Window(
-            expression=RowNumber(), partition_by=[F("owner_id")],
-            order_by=[F("event__sequence").desc(nulls_last=True), F("id").desc()],
-        )).filter(owner_rank__lte=30).select_related("owner", "event", "event__location")
-            .order_by("owner_id", F("event__sequence").desc(nulls_last=True), "-id"))
-        if not page:
-            break
-        post_ids = set()
-        trigger_sequences = set()
-        rows_by_owner = {}
-        for evidence in page:
-            rows_by_owner.setdefault(evidence.owner_id, []).append(evidence)
-            cursors[evidence.owner_id] = (
-                evidence.event.sequence if evidence.event_id else None, evidence.pk,
-            )
-            event = evidence.event
-            if event is not None:
-                if type(event.payload.get("post_id")) is int:
-                    post_ids.add(event.payload["post_id"])
-                if type(event.payload.get("trigger_event_sequence")) is int:
-                    trigger_sequences.add(event.payload["trigger_event_sequence"])
-        posts = {post.pk: post for post in NoticeBoardPost.objects.filter(
-            run=run, pk__in=post_ids,
-        ).select_related("posted_event", "source_report_event")}
-        triggers = {event.sequence: event for event in WorldEvent.objects.filter(
-            run=run, sequence__in=trigger_sequences,
-        ).select_related("location")}
-        for evidence in page:
-            owner = person_by_id[evidence.owner_id]
-            event = evidence.event
-            value = evidence.value if isinstance(evidence.value, dict) else {}
-            payload = event.payload if event is not None else {}
-            post = posts.get(payload.get("post_id"))
-            trigger_sequence = payload.get("trigger_event_sequence")
-            trigger = triggers.get(trigger_sequence)
-            trigger_kind = payload.get("trigger_kind")
-            try:
-                subject_post_id = int(evidence.subject_code)
-            except (TypeError, ValueError):
-                continue
-            valid_trigger = False
-            trigger_key = None
-            if trigger is not None and type(trigger_sequence) is int and post is not None:
-                if (trigger_kind == "restaurant_passage_attempt"
-                        and trigger.kind == NoticeEventName.PASSAGE_ATTEMPTED.value
-                        and {trigger.payload.get("from_location_code"),
-                             trigger.payload.get("to_location_code")} == {"corridor-f0", "restaurant"}
-                        and isinstance(trigger.payload.get("attempt_key"), str)
-                        and trigger.payload["attempt_key"]):
-                    valid_trigger = True
-                    trigger_key = trigger.payload["attempt_key"]
-                elif (trigger_kind == "reception_presence"
-                      and ((trigger.kind == "person_arrived" and trigger.location is not None
-                            and trigger.location.code == "reception")
-                           or (trigger.kind == NoticeEventName.BOARD_POSTED.value
-                               and trigger.location is not None and trigger.location.code == "reception"))):
-                    valid_trigger = True
-                    trigger_key = (f"activity:{trigger.payload.get('activity_id')}"
-                                   if trigger.kind == "person_arrived" else f"post:{post.pk}")
-                elif (trigger_kind == "staff-room_presence"
-                      and _notice_audience_allows_owner(owner, NoticeAudience.STAFF.value)
-                      and ((trigger.kind == "person_arrived" and trigger.location is not None
-                            and trigger.location.code == "staff-room")
-                           or (trigger.kind == NoticeEventName.BOARD_POSTED.value
-                               and trigger.location is not None and trigger.location.code == "staff-room"))):
-                    valid_trigger = True
-                    trigger_key = (f"activity:{trigger.payload.get('activity_id')}"
-                                   if trigger.kind == "person_arrived" else f"post:{post.pk}")
-                elif (trigger_kind == "explicit_guest_read"
-                      and owner.role == Person.Role.GUEST
-                      and trigger.kind == NoticeEventName.READ.value
-                      and trigger.payload.get("reader_code") == owner.code
-                      and trigger.payload.get("board_id") == NOTICE_BOARD_ID
-                      and post is not None
-                      and trigger.payload.get("notice_event_sequence") == post.posted_event.sequence
-                      and post.board_id == NoticeBoardId.RECEPTION.value
-                      and post.audience == NoticeAudience.PUBLIC.value):
-                    valid_trigger = True
-                    trigger_key = f"activity:{trigger.payload.get('activity_id')}"
-            if (evidence.owner_id != owner.pk or evidence.run_id != run.pk
-                    or evidence.kind != EvidenceKind.OBSERVED.value
-                    or evidence.source != "noticeboard_physical_observation"
-                    or evidence.subject_kind != EvidenceSubjectKind.EVENT.value
-                    or event is None or trigger is None or type(trigger_sequence) is not int
-                    or event.run_id != run.pk
-                    or event.kind != NoticeEventName.OBSERVED.value or owner.code not in event.actors
-                    or event.simulation_time > as_of or evidence.effective_at > as_of
-                    or post is None or post.run_id != run.pk
-                    or post.board_id not in known_board_ids
-                    or post.audience != NOTICE_BOARD_DEFINITIONS[NoticeBoardId(post.board_id)]["audience"].value
-                    or post.pk != subject_post_id
-                    or payload.get("board_id") != post.board_id
-                    or payload.get("posted_event_sequence") != post.posted_event.sequence
-                    or post.posted_event.sequence > trigger_sequence
-                    or payload.get("trigger_event_sequence") != event.causal_event_sequence
-                    or payload.get("semantic_operation_key") !=
-                    f"notice-observation:{owner.pk}:{post.pk}:{trigger_kind}:{trigger_key}"
-                    or payload.get("trigger_key") != trigger_key
-                    or trigger_key is None
-                    or not valid_trigger
-                    or (trigger.kind != NoticeEventName.BOARD_POSTED.value
-                        and owner.code not in trigger.actors)
-                    or not _notice_audience_allows_owner(owner, post.audience)
-                    or value.get("board_id") != post.board_id
-                    or value.get("audience") != post.audience
-                    or value.get("posted_event_sequence") != post.posted_event.sequence
-                    or value.get("trigger_event_sequence") != trigger_sequence):
-                continue
-            item = NoticeObservation(
-                board_id=post.board_id, audience=post.audience, text=post.text,
-                observation_kind=trigger_kind,
-                posted_event_sequence=post.posted_event.sequence,
-                observed_event_sequence=event.sequence,
-                trigger_event_sequence=trigger.sequence,
-                observed_at=event.simulation_time,
-            )
-            owner_rows = projected[owner.code]
-            if len(owner_rows) < 30:
-                owner_rows.append((event.sequence, evidence.pk, item))
-            else:
-                older[owner.code] = True
-                active_ids.discard(owner.pk)
-        for owner_id in tuple(active_ids):
-            if len(rows_by_owner.get(owner_id, ())) < 30:
-                active_ids.discard(owner_id)
-    return {
-        person.code: NoticeObservationProjection(
-            items=[row[2] for row in sorted(projected[person.code], reverse=True)],
-            has_older_observations=older[person.code],
-        ) for person in people
-    }
-
+    """Keep the service patch point while delegating the owner-only projection."""
+    return _notice_observations_for_people_impl(
+        run, people, as_of, evidence_model=Evidence, notice_post_model=NoticeBoardPost,
+        world_event_model=WorldEvent, audience_allows_owner=_notice_audience_allows_owner,
+    )
 
 
 
