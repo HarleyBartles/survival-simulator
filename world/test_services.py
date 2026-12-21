@@ -1534,7 +1534,7 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
             "preparation_seconds": preparation.duration_seconds,
         })
 
-    def test_completed_preparation_refill_matches_rebuilt_runtime_outcome(self):
+    def test_worker_completed_preparation_refill_matches_rebuilt_runtime_outcome(self):
         run = self.run
         now = run.simulation_time
         run.meal_slot_capacity = 1
@@ -1637,11 +1637,38 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
             kind=MealServiceEventName.PREPARATION_STARTED.value,
             payload__task_id=task.code,
         ).count()
-        runtime = create_run_runtime(run)
-        with patch("world.services.freeze_decisions", return_value=None):
-            advance_result = advance_run(run, runtime=runtime)
+        from world.run_runtime_commands import submit_run_command
+        from world.run_runtime_worker import RunRuntimeWorker
 
-        self.assertEqual(advance_result["new_decisions"], 0)
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        self.addCleanup(worker.close)
+        source_revision = run.revision
+        runtime = create_run_runtime(
+            run, owner_id=worker.owner_id, fencing_generation=worker.generation,
+        )
+        worker.runtime = runtime
+        advance_command, created = submit_run_command(
+            run.pk, idempotency_key="meal-preparation-slot-refill-worker",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        self.assertTrue(created)
+        self.assertTrue(worker.run_once())
+
+        run.refresh_from_db()
+        advance_command.refresh_from_db()
+        self.assertEqual(run.revision, source_revision + 1)
+        self.assertEqual(advance_command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(advance_command.result["new_decisions"], 0)
+        self.assertEqual(advance_command.result["simulation_time"], run.simulation_time)
+        duplicate_command, created = submit_run_command(
+            run.pk, idempotency_key="meal-preparation-slot-refill-worker",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        self.assertFalse(created)
+        self.assertEqual(duplicate_command.pk, advance_command.pk)
+        self.assertIs(worker.runtime, runtime)
+        self.assertFalse(runtime.invalidated)
+        self.assertEqual(runtime.revision, run.revision)
         prior_preparation.refresh_from_db()
         next_request.refresh_from_db()
         run.refresh_from_db()
@@ -1668,11 +1695,9 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         from dataclasses import replace
         from world.kitchen.runtime_projection import project_committed_kitchen_preparations
         duplicate_projection = project_committed_kitchen_preparations(
-            run, revision=run.revision,
+            run, revision=run.revision, owner_id=worker.owner_id,
+            fencing_generation=worker.generation,
         )
-        source_revision = run.revision - 1
-        runtime.owner_id = "current-runtime-owner"
-        runtime.fencing_generation = 7
         wrong_owner_projection = replace(
             duplicate_projection, owner_id="stale-runtime-owner", fencing_generation=8,
         )
@@ -1683,15 +1708,17 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
                     owner_id="stale-runtime-owner", fencing_generation=8,
                 )
             deliver.assert_not_called()
-        runtime.owner_id = None
-        runtime.fencing_generation = None
         runtime.reconcile_committed_meal_preparations(
             duplicate_projection, source_revision=source_revision,
+            owner_id=worker.owner_id, fencing_generation=worker.generation,
         )
 
-        def next_ready_events(candidate):
+        def next_ready_events(candidate, *, owner_id=None, fencing_generation=None):
             for _ in range(8):
-                state = candidate.advance_one_boundary(run_id=run.pk, revision=candidate.revision)
+                state = candidate.advance_one_boundary(
+                    run_id=run.pk, revision=candidate.revision, owner_id=owner_id,
+                    fencing_generation=fencing_generation,
+                )
                 events = [item for item in state["events"]
                           if item["kind"] in (
                               MealServiceEventName.ORDER_READY.value,
@@ -1701,7 +1728,9 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
                     return events
             return []
 
-        warm_events = next_ready_events(runtime)
+        warm_events = next_ready_events(
+            runtime, owner_id=worker.owner_id, fencing_generation=worker.generation,
+        )
         rebuilt_events = next_ready_events(rebuilt)
         self.assertEqual(len(rebuilt_events), 1,
                          "the SQL rebuild must schedule one committed refill outcome")
@@ -1724,6 +1753,7 @@ class MealServicePersistenceTests(LegacyJointChoiceServiceTests, TestCase):
         with self.assertRaisesRegex(RuntimeError, "Conflicting committed kitchen facts"):
             runtime.reconcile_committed_meal_preparations(
                 conflicting_projection, source_revision=source_revision,
+                owner_id=worker.owner_id, fencing_generation=worker.generation,
             )
         self.assertTrue(runtime.invalidated)
 
