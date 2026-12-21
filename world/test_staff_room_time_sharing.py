@@ -536,6 +536,11 @@ class StaffRoomTimeSharingLifecycleTests(LegacyJointChoiceServiceTests, TestCase
 
         holder_boundary = freeze_decisions(self.run, person_codes=[self.holder.code])
         holder_decision = holder_boundary.decisions.get(person=self.holder)
+        self.assertEqual(
+            [item["action"] for item in holder_decision.packet["options"]
+             if item["kind"] == "staff_room_time_sharing"],
+            ["holder_accept", "holder_decline", "cancel"],
+        )
         holder_accept = next(item for item in holder_decision.packet["options"]
                              if item["kind"] == "staff_room_time_sharing"
                              and item["action"] == "holder_accept")
