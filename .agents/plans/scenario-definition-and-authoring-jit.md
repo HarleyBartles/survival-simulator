@@ -80,8 +80,8 @@ The five package test files contain 56 test methods: process and persisted-run b
 
 **Files:** `world/scenarios/tests/test_bootstrap.py` only. No production extraction is planned because the remaining SimPy process closures do not have an independently meaningful collaborator boundary.
 
-1. Add a test that calls the public `world.scenario.create_storm_hotel_run` with a small supported population and fixed seed, then injects a failure at the `ordered_event_specs` boundary. This happens after `persist_run_and_layout` writes the Run, tables, locations, rooms and connections and after bootstrap simulation has produced in-memory results, but before event/people persistence completes.
-2. Assert the injected failure propagates and the database has no Run, RestaurantTable, Location, Connection or StaffRoomSleepingPlace rows from the failed call. This distinguishes outer-transaction rollback from input rejection or a failure before any writes.
+1. Add a test that calls the public `world.scenario.create_storm_hotel_run` with a small supported population and fixed seed, then injects a failure at the `ordered_event_specs` boundary. This happens after `persist_run_and_layout` writes the Run, tables, locations, rooms and connections, and after `persist_bootstrap` writes Person and MealCookSlot rows, but before event, task and Evidence persistence completes.
+2. Assert the injected failure propagates and the database has no Run, RestaurantTable, Location, Connection, StaffRoomSleepingPlace, Person or MealCookSlot rows from the failed call. This distinguishes outer-transaction rollback from input rejection or a failure before any writes.
 3. Prove the test fails under a temporary targeted mutation removing `transaction.atomic` from `create_storm_hotel_run`, then restore the source and confirm the test passes. Keep the mutation out of the final diff.
 4. Run the complete `world.scenarios.tests` suite and focused affected test. Retain all existing tests unless a specific assertion is shown to be tautological or redundant while every independent behavior remains covered.
 
