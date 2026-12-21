@@ -1,6 +1,6 @@
 # SimPy domain operation and retained-runtime delivery design
 
-Status: architecture direction is accepted in [ADR-0058](../../docs/decisions/0058-domain-owned-operations-in-run-simpy-runtime.md). This is the capability-sized plan for the single Run-owned SimPy runtime and its domain-operation boundary. Current source and test ownership are refreshed from exact `main@57d153db5cc6e9171cda55598f587bc71c67563c` (PR #373; docs/map-only after the source checkpoint). This plan is the durable home for shared runtime, operation and recovery contracts; transient batch receipts and test transcripts remain in owner cards. It does not authorize product behavior changes, simulation Runs, provider/model work, or a generic operation framework.
+Status: architecture direction is accepted in [ADR-0058](../../docs/decisions/0058-domain-owned-operations-in-run-simpy-runtime.md). This is the capability-sized plan for the single Run-owned SimPy runtime and its domain-operation boundary. Current source and test ownership are refreshed from exact merged `main@3f18906ea5ca590f94252b84625209b020eae61e` (PR #374). This plan is the durable home for shared runtime, operation and recovery contracts; transient batch receipts and test transcripts remain in owner cards. It does not authorize product behavior changes, simulation Runs, provider/model work, or a generic operation framework.
 
 ## Direction
 
@@ -75,7 +75,7 @@ The detailed comparison and operation plans are completed artifacts whose durabl
 
 Do not copy stale run counts, SQL timings, old profile setup, test receipts, or workflow/branch ownership into a current contract. Preserve historical measurement and qualifiers where the source artifact still carries its own evidence scope. A performance artifact or diagnostic is not an architecture gate. The water-travel and intentions/travel plans are not automatically runtime plans; retain their current historical disposition pending full-scope and inbound-link proof.
 
-Completed Artifact Custody: source artifacts remained through their completing PRs. This successor slice confirms the promoted outcomes on main `57d153db` and retires only completed scope with no remaining deliverable, after retargeting inbound links. Preserve every artifact with historical evidence or active, future, mixed or uncertain scope.
+Completed Artifact Custody: source artifacts remained through their completing PRs. Successor PR #375 confirms the promoted outcomes on main `3f18906e` and retires only the four completed capability JITs with no remaining deliverable, after verifying inbound links. Preserve every artifact with historical evidence or active, future, mixed or uncertain scope.
 
 ## Consolidation and artifact custody
 
