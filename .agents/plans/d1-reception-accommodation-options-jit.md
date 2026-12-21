@@ -44,4 +44,4 @@ Commit this capability JIT before source edits and obtain fresh independent exac
 
 ## Plan custody checkpoint
 
-The predecessor `.agents/plans/d1-reception-decision-composition-jit.md` describes the already-promoted Reception inquiry/service-wait option extraction present in this exact base. Its inbound links were audited and none remain. The manager-owned PR #373 checkpoint commit `d897c1a68b7ada8439d7148ae2dbdcc9e21830da` retires that completed JIT; this owner branch does not duplicate the manager's deletion. Preserve `.agents/plans/06e-reception-service-capacity-setting-jit.md`, which is future capacity-setting work and is not promoted by this option-ownership slice.
+The Reception inquiry/service-wait option extraction is already present in this base under `world/reception/decision_options.py`, with `world.rules` retaining general composition and packet ownership. Preserve `.agents/plans/06e-reception-service-capacity-setting-jit.md`, which is future capacity-setting work and is not promoted by this option-ownership slice.

@@ -32,7 +32,7 @@ The user resolved these design choices for the first scenario-system release; th
 
 ## Historical source audit and current disposition
 
-The source table below records the audit that informed the delivered catalog/resolver. It is not an exact-current-main source map or an instruction to reimplement shipped catalog behavior. Current Run creation and Sandbox-settings HTTP ownership and focused route tests are covered by the [Run setup HTTP boundary JIT](run-setup-http-boundary-jit.md). The persisted scenario constructor decomposition is integrated in PR #372 at `dac261353ea14ed429ebdbff25a192836add77e9`; refresh this historical source table before any later catalog adoption slice.
+The source table below records the audit that informed the delivered catalog/resolver. It is not an exact-current-main source map or an instruction to reimplement shipped catalog behavior. Current Run creation and Sandbox-settings HTTP ownership lives in `world.runs.setup.views` and its route/API tests under `world/runs/setup/` and `world/runs/tests/`. The persisted scenario constructor decomposition is integrated in PR #372 at `dac261353ea14ed429ebdbff25a192836add77e9`; refresh this historical source table before any later catalog adoption slice.
 
 | Concern | Current evidence at `45cccd3da4e6090fa603a4f44c767c93463a6a79` | Planning consequence |
 | --- | --- | --- |
