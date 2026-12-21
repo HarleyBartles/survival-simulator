@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-13
-- Supersedes: None
+- Amended by: [ADR-0059](0059-housekeeping-active-cleaning-rollover-and-recovery.md)
 - Amends: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md)
 
 ## Context
