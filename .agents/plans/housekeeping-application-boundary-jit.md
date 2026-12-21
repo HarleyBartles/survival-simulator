@@ -1,7 +1,9 @@
 # Housekeeping application boundary JIT
 
-**Status:** Active implementation plan  
-**Exact source base:** `ef0b7f586bb07ee549c91729c43a06e80a55e497`  
+**Status:** Active implementation plan
+
+**Exact source base:** `ef0b7f586bb07ee549c91729c43a06e80a55e497`
+
 **Scope:** one housekeeping application boundary across the current Run-owned decision path. This plan does not change housekeeping product behavior.
 
 ## Purpose and accepted contracts
