@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` (recommended) or `executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give notice physical-observation recording and owner-only projection a cohesive `world.notices` home while preserving current behavior, legacy service hooks, and advance transaction ownership.
+**Goal:** Give notice physical-observation recording and owner-only projection a cohesive `world.notices` home, and project candidate-backed bystander observation only when its exact persisted source candidate exists.
 
-**Architecture:** Move the implementation currently in `world.notice_observations` and the owner-only observation projection currently in `world.services` into `world.notices.observations`. Keep `world.notice_observations` as a thin import-compatible facade and keep `world.services` adapters as the injected model/patch boundary. Move the two notice behavior test modules into `world.notices.tests` without dropping distinct assertions, then add one real persisted journey from an arrival opportunity through owner-only observation and safe packet projection.
+**Architecture:** Move the implementation currently in `world.notice_observations` and the owner-only observation projection currently in `world.services` into `world.notices.observations`. Keep `world.notice_observations` as a thin import-compatible facade and keep `world.services` adapters as the injected model/patch boundary. In projection, accept a co-present bystander only when a persisted `PhysicalExposureCandidate` exactly matches the Run, owner, arrival source event, location and event time; retain actor identity checks for direct arrival/entrance reads. Move the two notice behavior test modules into `world.notices.tests` without dropping distinct assertions.
 
 **Tech Stack:** Python, Django ORM, Django `TestCase`, typed notice and Evidence contracts.
 
@@ -17,6 +17,7 @@
 - Keep `world.runs.advance_persistence` and `world.runtime.advance_completion` transaction, lock, event-sequence, and callback ordering unchanged.
 - Keep existing `world.services` names and model/callback injection behavior; `world.notice_observations` remains a compatibility facade.
 - Candidate opportunity, physical observation, explicit reading, interpretation, belief, and wakeup remain separate concepts.
+- A candidate by itself remains an opportunity, not a projected observation. Bystander packet data requires both the typed owner-scoped notice observation and its exact persisted candidate/source relationship.
 - Preserve exact source event identity/order, Run scoping, board/audience eligibility, owner-only Evidence, and idempotent semantic keys.
 - Do not change housekeeping, staff work, Run setup/advance behavior, public routes, or simulation behavior.
 - Do not call an operational Run, study, provider, or model.
@@ -38,6 +39,7 @@ Base for this plan: `a33d90af59ad47d5aa9a4e0ec40058c746cefcca`.
 - `world.notice_observations.py` owns audience checks, source-linked `NOTICE_OBSERVED` event/Evidence writes, guest-read history materialization, physical candidate-to-observation validation, and typed observation trigger matching.
 - `world.notices.exposure_candidates.py` already owns the separate notice-arrival candidate writer. It remains in place.
 - `world.services._notice_observations_for_people` owns a substantial bounded, owner-scoped, paginated validation and projection of observation Evidence. Move its implementation beside the observation writers, but retain the service name as an adapter that supplies the current service model bindings.
+- Current source-backed gap: the projector validates the exact trigger, post, owner, causal payload and semantic key, but rejects a valid candidate-backed bystander because it universally requires the trigger actor list to contain the observation owner for non-board-post triggers. The typed candidate consumer explicitly supports a distinct owner after validating the candidate. The projector must allow this path only after checking the exact persisted candidate tuple, not by weakening source validation for all arrivals.
 - `world.services` also owns compatibility wrappers for all notice-observation operations. Keep each wrapper and route it to `world.notices.observations`; preserve injection of `WorldEvent`, `Evidence`, `NoticeBoardPost`, `Person`, `Location`, candidate query, and recorder callbacks where currently used.
 - `world.runs.advance_persistence` calls injected guest-read, candidate, and typed-observation hooks within its existing transaction. `world.runtime.advance_completion` calls the typed-observation hook within `run_unit_of_work`. These call sites and their ordering stay unchanged.
 - `world/test_notice_distribution.py` contains notice-distribution and observation/read/projection behavior. Move the module intact to `world/notices/tests/test_distribution_and_observations.py`; retain all assertions and existing patch targets.
@@ -55,7 +57,7 @@ At this successor slice's first substantive commit, classify these related artif
 - Preserve `.agents/plans/07e2-per-run-provider-permissions.md`: provider permissions and raw/prompt evidence work are separate future scope.
 - Preserve `.agents/plans/world-services-run-lifecycle-decision-orchestration-jit.md`: it covers multiple lifecycle operations and retains a durable notice writer/read-history ownership summary; this slice does not complete the whole plan.
 - Preserve `.agents/plans/repository-source-decomposition-plan.md` and its shared map: manager-owned broad decomposition authority is live and outside this task's edit scope.
-- Preserve the accepted ADRs and simulation invariants listed above; this slice changes module/test ownership only and does not change durable behavior.
+- Preserve the accepted ADRs and simulation invariants listed above; the only behavior correction is to project an already persisted, exact candidate-backed observation to its own owner. No durable concept or public contract changes.
 
 No related artifact is retired in this slice. None is fully completed or explicitly abandoned by this package extraction, and the future study/provider plans retain independent acceptance work.
 
@@ -76,11 +78,12 @@ No related artifact is retired in this slice. None is fully completed or explici
 - The moved projection receives model dependencies explicitly through its service adapter, retaining current owner and Run filters, 30-item paging/cursor ordering, provenance validation, and typed output.
 
 - [ ] **Step 1: Add a routed candidate-to-packet acceptance assertion.** Extend `test_advance_consumes_persisted_candidate_for_co_present_bystander` to freeze a later decision packet after the persisted arrival and assert that the exact post text/sequence appears only for the bystander owner, not the traveler or an unrelated guest. Keep its current candidate identity, causal source, and idempotency assertions.
-- [ ] **Step 2: Run the focused test on the unchanged source before moving the module in Task 2.** At this point in the task sequence the path is still `world.test_notice_distribution`; run `python manage.py test world.test_notice_distribution.ManagerNoticeDistributionTests.test_advance_consumes_persisted_candidate_for_co_present_bystander`. The expected result is PASS, establishing that this is added end-to-end coverage for a previously split proof, not a claimed production bug fix. After Task 2, use `world.notices.tests.test_distribution_and_observations.ManagerNoticeDistributionTests.test_advance_consumes_persisted_candidate_for_co_present_bystander`.
-- [ ] **Step 3: Prove the new assertion is sensitive.** Temporarily alter the observation projection path in the isolated worktree so that valid notice observation items are omitted, rerun the focused test, and confirm it fails at the owner packet assertion. Restore the original source exactly and verify the focused test passes again. Do not commit the mutation.
-- [ ] **Step 4: Move the implementation and keep facades.** Move the body into `world/notices/observations.py`, reduce `world/notice_observations.py` to aliases/re-exports, and make the existing service wrappers delegate to the domain implementation. Update the current-owner paths in the design note and broad lifecycle JIT while retaining historical receipts. Do not edit either advance-persistence caller.
-- [ ] **Step 5: Run the observation and existing compatibility tests.** Run the two current notice modules and the unchanged `world.test_services.PhysicalExposureCandidatePersistenceTests` class. Confirm the legacy service names, injected Evidence patch and callback lookup still work.
-- [ ] **Step 6: Commit the owner move.** Commit only the new domain module, facade, service adapters, and new acceptance test after focused checks pass.
+- [ ] **Step 2: Verify the exact gap on unchanged source before Task 2.** Run `python tools/run.py worktree-python -- manage.py test world.test_notice_distribution.ManagerNoticeDistributionTests.test_advance_consumes_persisted_candidate_for_co_present_bystander --parallel 1`. Expected result: failure at the packet assertion although the exact candidate row and owner Evidence exist, because projection discards a valid bystander trigger. This is the intended baseline defect, not setup failure. After Task 2, use the package path for focused reruns.
+- [ ] **Step 3: Implement exact candidate-backed projection validation and the module move.** For each non-actor `person_arrived` observation, require a same-Run `PhysicalExposureCandidate` matching observation owner, exact trigger event, trigger location and candidate time. Batch candidate lookup for the current projection page rather than adding an unbounded query per Evidence row. Continue requiring direct actor identity for non-board-post triggers that are not candidate-backed. Keep role/audience, exact post, causal sequence, semantic key, as-of, and owner privacy validation unchanged. Move the implementation into `world/notices/observations.py`, reduce `world.notice_observations.py` to aliases/re-exports, and preserve existing `world.services` adapters/model bindings. Do not edit either advance-persistence caller.
+- [ ] **Step 4: Prove the new assertion is sensitive after the fix.** Temporarily mutate candidate-backed projection to reject the exact candidate/owner pair, rerun the package-path focused test, and confirm it fails at the owner packet assertion while candidate/Evidence persistence assertions still pass. Restore source exactly and rerun green. Do not commit the mutation.
+- [ ] **Step 5: Update the current ownership references.** Update current-owner paths in the design note and broad lifecycle JIT while retaining historical receipts and broader lifecycle scope.
+- [ ] **Step 6: Run the observation and existing compatibility tests before moving their files.** Run the two root notice modules and `world.test_services.PhysicalExposureCandidatePersistenceTests`. Confirm the legacy service names, injected Evidence patch and callback lookup still work.
+- [ ] **Step 7: Commit the observation-domain implementation.** Commit only the moved domain implementation, facade, service adapters and routed acceptance test after focused checks pass.
 
 ## Task 2: Group the existing notice behavior tests under `world.notices`
 
@@ -96,16 +99,16 @@ No related artifact is retired in this slice. None is fully completed or explici
 
 - [ ] **Step 1: Search references before moving.** Search tracked Python, Markdown, and workflow files for both current test paths and any `world.notice_observations` import. Update only active-path references required by this move; retain historical plan statements as historical or update active assertions to the new package path.
 - [ ] **Step 2: Move both test modules without reducing assertions.** Preserve the distribution configuration, privacy, read/history, source/audience, no-wakeup, rollback/retry, replay/idempotency, and Run-scoping coverage in the new domain test package.
-- [ ] **Step 3: Run exact package and compatibility suites.** Run `python manage.py test world.notices.tests world.test_services.PhysicalExposureCandidatePersistenceTests` and verify discovery includes the moved classes.
+- [ ] **Step 3: Run exact package and compatibility suites.** Run `python tools/run.py worktree-python -- manage.py test world.notices.tests world.test_services.PhysicalExposureCandidatePersistenceTests --parallel 1` and verify discovery includes the moved classes.
 - [ ] **Step 4: Validate changes and commit.** Run `git diff --check`, inspect the full rename-aware diff, and commit the test ownership move separately from Task 1.
 
 ## Acceptance and completion boundary
 
-- The exact owner journey proves a qualifying persisted arrival creates an observation linked to the exact prior public post, and the later packet exposes the observation only to its owner.
+- The exact owner journey proves a qualifying persisted arrival creates a source-linked candidate, the typed path writes an observation for its co-present owner, and the later packet exposes the exact prior public post only to that owner. Traveler and unrelated guest do not receive it.
 - Distinct existing tests still prove direct public entrance attempts, staff-only board eligibility, wrong audience/source/Run rejection, candidate-only no-wakeup, exact event source identity, post-before-arrival ordering, idempotency/replay, and rollback with successful retry.
 - Existing `world.services` import/patch behavior and `world.notice_observations` imports continue to work. `world.runs.advance_persistence` and `world.runtime.advance_completion` remain unchanged.
 - Distribution configuration coverage and tests for exact board-set persistence remain intact; no test is removed solely to reduce method/file size.
-- No new ADR or roadmap change is required because this is an implementation ownership move with no contract or evidence-status change.
+- No new ADR or roadmap change is required because candidate-backed observations and their owner-only projection are already accepted contracts; this slice repairs their current end-to-end projection and changes module/test ownership without changing the contract or evidence status.
 - Run relevant Django tests and repository lint/static checks prescribed for changed Python. Obtain a fresh independent exact-diff review after the final commit, verify no operational Run/provider/model activity occurred, and provide the clean owner commit/base/head and helper cleanup receipt. Close the active goal after that handoff.
 
 ## Stop conditions
