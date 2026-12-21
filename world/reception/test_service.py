@@ -1090,6 +1090,12 @@ class ReceptionServiceJourneyTests(LegacyJointChoiceServiceTests, TestCase):
         self.assertEqual(service_request.observed_queue_ahead, 0)
         self.assertIsNotNone(service_request.service_task_id)
         queue_boundary = Boundary.objects.filter(run=run).order_by('-sequence').first()
+        queue_packet = queue_boundary.decisions.get(person=guest).packet
+        self.assertEqual(
+            [option['id'] for option in queue_packet['options']],
+            [f'reception-service:{service_request.code}:wait',
+             f'reception-service:{service_request.code}:leave'],
+        )
         self.answer_boundary(queue_boundary, guest_action=ReceptionServiceWaitActionName.WAIT.value)
         wait_decision = queue_boundary.decisions.get(person=guest)
         wait_event = run.events.get(

@@ -11,7 +11,8 @@ from world import scenario
 from world.codex import ActivityEventName
 from world.decision import DecisionError
 from world.map_layout import grid_capacity
-from world.models import Activity, Boundary, Connection, DecisionRequest, Location, Person, Run, StaffTask
+from world.models import (Activity, Boundary, Connection, DecisionRequest, Location, Person,
+                          RestaurantTable, Run, StaffTask)
 from world.room_inventory import (
     RoomSlot,
     make_exact_room_slots,
@@ -557,6 +558,14 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
                 return OversizedPartyRandom()
             return original_rng_factory(seed, namespace)
 
+        before = {
+            "runs": Run.objects.count(),
+            "tables": RestaurantTable.objects.count(),
+            "locations": Location.objects.count(),
+        }
         with patch.object(scenario, "_scenario_rng", side_effect=oversized_party_rng):
             with self.assertRaisesRegex(ValueError, "sleeping capacity"):
                 self.make_test_run(person_count=16)
+        self.assertEqual(Run.objects.count(), before["runs"])
+        self.assertEqual(RestaurantTable.objects.count(), before["tables"])
+        self.assertEqual(Location.objects.count(), before["locations"])
