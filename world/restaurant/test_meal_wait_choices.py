@@ -308,6 +308,48 @@ class SeatWaitApplicationTests(LegacyJointChoiceServiceTests, TestCase):
 
 
 class PreServiceMealWaitTests(TestCase):
+    def test_frozen_guest_eat_choice_applies_to_owner_activity_with_window(self):
+        run = create_storm_hotel_run(
+            person_count=12, seed=202612181, provider="scripted"
+        )
+        owner = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        owner.location = restaurant
+        owner.known_location_codes = sorted(
+            set(owner.known_location_codes) | {restaurant.code}
+        )
+        owner.intention = IntentionName.OBTAIN_FOOD.value
+        owner.hunger = 0.9
+        owner.thirst = owner.fatigue = owner.recreation = owner.perceived_danger = 0
+        owner.save(update_fields=[
+            "location", "known_location_codes", "intention", "hunger", "thirst", "fatigue",
+            "recreation", "perceived_danger",
+        ])
+
+        boundary = freeze_decisions(
+            run, person_codes=[owner.code], decision_phase_enabled=True
+        )
+        self.assertIsNotNone(boundary, "eligible dinner meal choice should be frozen for its owner")
+        request = boundary.decisions.get(person=owner)
+        packet = DecisionPacket.model_validate(request.packet)
+        meal = next(
+            option for option in packet.options
+            if isinstance(option, DecisionOption) and option.activity_code == ActivityName.EAT.value
+        )
+        self.assertEqual(meal.service_window, MealWindowName.DINNER)
+        self.assertIn(meal.id, packet.decision_envelope.candidate_ids)
+        request.answer = {"option_id": meal.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+
+        _apply_boundary(boundary.pk)
+
+        activity = Activity.objects.get(causal_decision=request, person=owner)
+        self.assertEqual(activity.activity_code, ActivityName.EAT.value)
+        self.assertEqual(activity.service_window_code, MealWindowName.DINNER.value)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertFalse(MealRequest.objects.filter(person=owner).exists())
+
     def test_pre_service_wait_is_rejected_if_frozen_route_becomes_unreachable(self):
         run = create_storm_hotel_run(
             person_count=12, seed=202612172, provider="scripted"
