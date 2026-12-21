@@ -92,6 +92,11 @@ from world.reception.arrivals import persist_reception_arrivals
 from world.reception.expiries import apply_staff_room_expiries
 from world.reception.service_execution import apply_reception_service_transitions
 from world.reception.service_delivery import deliver_completed_reception_services
+from world.housekeeping.application import (
+    HousekeepingBoundaryChoice,
+    HousekeepingBoundaryCollaborators,
+    apply_housekeeping_boundary_choice,
+)
 from world.runtime.advance_persistence import persist_advance_snapshot_state
 from world.runtime.advance_events import materialize_advance_events
 from world.runtime.advance_candidates import (
@@ -2490,30 +2495,53 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                 event_kind = offer_result.event_kind
                 event_actors = offer_result.event_actors
                 option_payload = offer_result.option_payload
-            elif isinstance(selected, RoomVisitAccessOption):
-                choice = apply_room_visit_access_choice(
-                    run=run, person=person, selected=selected, decision=request,
-                    next_event_sequence=next_event_sequence,
-                    activity_state_before=activity_state_before,
-                    release_room_visit_task=_release_room_visit_task,
+            elif (isinstance(selected, (RoomVisitAccessOption, RoomVisitResponseOption))
+                  or (isinstance(selected, StaffWorkOption)
+                      and selected.task_code == StaffWorkName.GUEST_ROOM_CLEANING)):
+                housekeeping_result = apply_housekeeping_boundary_choice(
+                    HousekeepingBoundaryChoice(
+                        run=run, person=person, decision=request, selected=selected, graph=graph,
+                        next_event_sequence=next_event_sequence,
+                        next_activity_sequence=next_activity_sequence,
+                        created_activity_count=created, retry_person_codes=frozenset(retry_person_codes),
+                        event_kind=event_kind, event_actors=event_actors, option_payload=option_payload,
+                        activity_state_before=activity_state_before,
+                        staff_break_windows=staff_break_windows,
+                        collaborators=HousekeepingBoundaryCollaborators(
+                            release_room_visit_task=_release_room_visit_task,
+                            record_room_visit_experience=_record_room_visit_experience,
+                            select_room_cleaning_task=_select_room_cleaning_task,
+                            apply_room_visit_access_choice=apply_room_visit_access_choice,
+                            apply_room_visit_response_choice=apply_room_visit_response_choice,
+                            apply_staff_work_task_choice=apply_staff_work_task_choice,
+                            staff_work_task_choice=StaffWorkTaskChoiceCollaborators(
+                                validate_staff_task_scope=_validate_staff_task_scope,
+                                staff_task_service_seconds=_staff_task_service_seconds,
+                                staff_task_shift_conflict=_staff_task_shift_conflict,
+                                paused_task_service_seconds=_paused_task_service_seconds,
+                                rostered_for_meal_task=_rostered_for_meal_task,
+                                reception_request_has_open_slot=_reception_request_has_open_slot,
+                                eligible_staff_codes=_eligible_staff_codes,
+                                interrupt_for_decision=_interrupt_for_decision,
+                                route_between=route_between,
+                                staff_duty_context=staff_duty_context,
+                                staff_work_definitions=STAFF_WORK_DEFINITIONS,
+                                notice_claim_bundles=NOTICE_CLAIM_BUNDLES,
+                            ),
+                        ),
+                    )
                 )
-                next_event_sequence = choice.next_event_sequence
-                retry_person_codes.update(choice.retry_person_codes)
-                if choice.activity_history_cause is not None:
-                    activity, cause_decision, event_sequence, cause = choice.activity_history_cause
-                    activity_history_causes[activity.pk] = (cause_decision, event_sequence, cause)
-                event_kind = choice.event_kind
-                option_payload.update(choice.option_payload)
-            elif isinstance(selected, RoomVisitResponseOption):
-                choice = apply_room_visit_response_choice(
-                    run=run, person=person, selected=selected, decision=request,
-                    next_event_sequence=next_event_sequence, option_payload=option_payload,
-                    record_room_visit_experience=_record_room_visit_experience,
-                )
-                next_event_sequence = choice.next_event_sequence
-                option_payload = choice.option_payload
-                event_kind = choice.event_kind
-                touched_room_visits.add(choice.touched_room_visit_code)
+                next_event_sequence = housekeeping_result.next_event_sequence
+                if housekeeping_result.stale_choice_applied:
+                    continue
+                next_activity_sequence = housekeeping_result.next_activity_sequence
+                created = housekeeping_result.created_activity_count
+                retry_person_codes = set(housekeeping_result.retry_person_codes)
+                event_kind = housekeeping_result.event_kind
+                event_actors = housekeeping_result.event_actors
+                option_payload = housekeeping_result.option_payload
+                activity_history_causes.update(housekeeping_result.activity_history_causes)
+                touched_room_visits.update(housekeeping_result.touched_room_visit_codes)
             elif isinstance(selected, PressureDeferralOption):
                 existing = person.pressure_deferrals.get(selected.pressure.value, {})
                 repeat_count = existing.get("repeat_count", 0)
@@ -2533,28 +2561,6 @@ def _apply_boundary(boundary_id, domain_catalog=None, *, runtime_owner_id=None,
                                        "review_at": selected.review_at,
                                        "repeat_count": repeat_count + 1})
             elif isinstance(selected, StaffWorkOption):
-                if selected.task_id is None:
-                    category_task, _ = _select_room_cleaning_task(
-                        run, person, selected.candidate_task_ids, graph, selected.commitment,
-                    )
-                    if category_task is None:
-                        WorldEvent.objects.create(
-                            run=run, sequence=next_event_sequence,
-                            simulation_time=run.simulation_time,
-                            kind=StaffWorkEventName.CLAIM_CONFLICT.value,
-                            actors=[person.code], causal_decision=request,
-                            payload={"task_code": selected.task_code.value,
-                                     "task_action": selected.action.value,
-                                     "candidate_count": len(selected.candidate_task_ids),
-                                     "outcome": "no_eligible_work"},
-                        )
-                        next_event_sequence += 1
-                        request.status = DecisionRequest.Status.APPLIED
-                        request.save(update_fields=["status"])
-                        # Resolve this stale frozen choice once. An immediate retry would
-                        # present the same category before any new engine event can change eligibility.
-                        continue
-                    selected = selected.model_copy(update={"task_id": category_task.code})
                 choice_result = apply_staff_work_task_choice(
                     run=run, person=person, decision=request, selected=selected, graph=graph,
                     staff_break_windows=staff_break_windows,
