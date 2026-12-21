@@ -13,9 +13,11 @@ from world.codex import (
 )
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.housekeeping.rollover import (
+    available_event_actors,
     close_housekeeping_task,
     history_coverage_complete,
-    room_has_current_demand,
+    room_demand_state,
+    task_has_recorded_outcome,
 )
 from world.models import DecisionRequest, Person, Run, StaffTask, WorldEvent
 from world.staff_work.task_choices import StaffWorkTaskChoiceCollaborators
@@ -173,13 +175,13 @@ def apply_housekeeping_boundary_choice(
         task = StaffTask.objects.select_for_update().select_related("owner", "target").get(
             run=run, code=selected.task_id,
         )
-        if (task.status == StaffTask.Status.AVAILABLE
-                and not room_has_current_demand(
-                    run,
-                    task.target,
-                    run.simulation_time,
-                    history_complete=history_coverage_complete(run, run.simulation_time),
-                )):
+        demand_state = room_demand_state(
+            run, task.target, run.simulation_time,
+            history_complete=history_coverage_complete(run, run.simulation_time),
+        )
+        if (not task_has_recorded_outcome(run, task)
+                and task.status in (StaffTask.Status.AVAILABLE, StaffTask.Status.EXPIRED)
+                and demand_state is False):
             release_event = WorldEvent.objects.filter(
                 run=run,
                 sequence=result.next_event_sequence - 1,
@@ -211,6 +213,38 @@ def apply_housekeeping_boundary_choice(
             )
             if closed is not None:
                 next_event_sequence = sequence
+        elif (not task_has_recorded_outcome(run, task)
+              and task.status == StaffTask.Status.EXPIRED and demand_state is None):
+            release_event = WorldEvent.objects.filter(
+                run=run,
+                sequence=result.next_event_sequence - 1,
+                kind=StaffWorkEventName.RELEASED.value,
+                causal_decision=choice.decision,
+                payload__task_id=task.code,
+            ).first()
+            if release_event is None:
+                raise ValueError("housekeeping release did not persist its causal event")
+            event = WorldEvent.objects.create(
+                run=run,
+                sequence=result.next_event_sequence,
+                simulation_time=run.simulation_time,
+                kind=StaffWorkEventName.AVAILABLE.value,
+                actors=sorted(set(available_event_actors(
+                    run, run.simulation_time, OPEN_ACTIVITY_STATUSES,
+                )) | {person.code}),
+                location=task.target,
+                causal_event_sequence=release_event.sequence,
+                payload={"task_id": task.code,
+                         "task_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                         "available_at": run.simulation_time,
+                         "reason": "released_obligation_carried_forward",
+                         "outcome": "unfinished_obligation_retained"},
+            )
+            task.status = StaffTask.Status.AVAILABLE
+            task.expires_at = run.simulation_time + 86_400
+            task.causal_event = event
+            task.save(update_fields=["status", "expires_at", "causal_event"])
+            next_event_sequence = result.next_event_sequence + 1
     return HousekeepingBoundaryResult(
         next_event_sequence=next_event_sequence,
         next_activity_sequence=result.next_activity_sequence,

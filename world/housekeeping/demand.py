@@ -3,16 +3,18 @@
 from django.db.models import Q
 
 from world.codex import ActivityFailureReason, StaffWorkEventName, StaffWorkName
-from world.models import Location, StaffTask, WorldEvent
+from world.models import Activity, Location, StaffTask, WorldEvent
 from world.housekeeping.rollover import (
     close_housekeeping_task,
     available_event_actors,
     generation_due,
     history_coverage_complete,
     failed_cleaning_attempt_event,
+    carry_forward_paused_cleaning_task,
+    room_demand_state,
     reconcile_failed_cleaning_tasks,
-    room_has_current_demand,
     running_service_activity,
+    task_has_recorded_outcome,
 )
 
 
@@ -30,9 +32,10 @@ def ensure_housekeeping_work(run, *, next_event_sequence, open_activity_statuses
     history_complete = history_coverage_complete(run, now)
     created = list(recovered)
     for room in Location.objects.filter(run=run).exclude(party_code="").order_by("code"):
-        needs_replacement = room_has_current_demand(
+        demand_state = room_demand_state(
             run, room, now, history_complete=history_complete,
         )
+        needs_replacement = demand_state is True
         code = f"guest_room_cleaning:{room.code}:{now:010d}"
         if StaffTask.objects.filter(run=run, code=code).exists():
             continue
@@ -40,7 +43,8 @@ def ensure_housekeeping_work(run, *, next_event_sequence, open_activity_statuses
             run=run, target=room, template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
         ).filter(Q(status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
                                StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED))
-                 | Q(status=StaffTask.Status.EXPIRED, expires_at=now)).select_related("owner"))
+                 | Q(status=StaffTask.Status.EXPIRED, expires_at=now))
+                 .select_related("owner").order_by("code", "pk"))
         running = next((task for task in old_tasks if running_service_activity(task) is not None), None)
         if running is not None:
             if running.expires_at != now + 86_400:
@@ -55,6 +59,59 @@ def ensure_housekeeping_work(run, *, next_event_sequence, open_activity_statuses
                         next_event_sequence=next_event_sequence,
                         replacement_task_code=running.code,
                         open_activity_statuses=open_activity_statuses,
+                    )
+            continue
+
+        if demand_state is None:
+            unresolved = []
+            for task in old_tasks:
+                if task_has_recorded_outcome(run, task):
+                    continue
+                if task.status in (StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                                   StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED,
+                                   StaffTask.Status.PAUSED, StaffTask.Status.EXPIRED):
+                    unresolved.append(task)
+            if unresolved:
+                retained = unresolved[0]
+                if retained.status == StaffTask.Status.PAUSED:
+                    interrupted = retained.activities.filter(
+                        person_id=retained.owner_id,
+                        activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                        status=Activity.Status.INTERRUPTED,
+                    ).order_by("-id").first()
+                    if interrupted is not None:
+                        carry_forward_paused_cleaning_task(
+                            run, retained, interrupted, at=now,
+                            next_event_sequence=next_event_sequence,
+                            open_activity_statuses=open_activity_statuses,
+                        )
+                elif retained.expires_at <= now and retained.status != StaffTask.Status.EXPIRED:
+                    retained.expires_at = now + 86_400
+                    retained.save(update_fields=["expires_at"])
+                elif retained.status == StaffTask.Status.EXPIRED:
+                    retained.status = StaffTask.Status.AVAILABLE
+                    retained.expires_at = now + 86_400
+                    retained.causal_event = WorldEvent.objects.create(
+                        run=run, sequence=next_event_sequence(run), simulation_time=now,
+                        kind=StaffWorkEventName.AVAILABLE.value,
+                        actors=available_event_actors(run, now, open_activity_statuses),
+                        location=room,
+                        causal_event_sequence=(retained.causal_event.sequence
+                                               if retained.causal_event_id else None),
+                        payload={"task_id": retained.code,
+                                 "task_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                                 "available_at": now,
+                                 "reason": "unresolved_obligation_carried_forward",
+                                 "outcome": "unfinished_obligation_retained"},
+                    )
+                    retained.save(update_fields=["status", "expires_at", "causal_event"])
+                for duplicate in unresolved[1:]:
+                    close_housekeeping_task(
+                        run, duplicate, at=now,
+                        next_event_sequence=next_event_sequence,
+                        replacement_task_code=retained.code,
+                        open_activity_statuses=open_activity_statuses,
+                        closure_reason="duplicate_unknown_history_obligation_closed",
                     )
             continue
 
