@@ -6,6 +6,7 @@ from unittest.mock import patch
 from world.codex import (ActivityKindName, ActivityName, ActivityStageName,
                          NoticeEventName, NOTICE_BOARD_ID)
 from world.engine import advance_to_next_boundary
+from world.knowledge import EvidencePredicate
 from world.models import Activity, DecisionRequest, Evidence, Person, Run, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.services import advance_run, _record_notice_exposure_candidates
@@ -163,6 +164,16 @@ class NoticeExposureCandidateBoundaryTests(TestCase):
         candidate_model = apps.get_model("world", "NoticeExposureCandidate")
         self.assertTrue(candidate_model.objects.filter(run=run, recipient=guest).exists())
         self.assertFalse(DecisionRequest.objects.filter(boundary__run=run, person=guest).exists())
+        self.assertFalse(candidate_model.objects.filter(run=run, recipient=other).exists())
+        self.assertFalse(Evidence.objects.filter(
+            run=run, owner=other, predicate=EvidencePredicate.NOTICE_OBSERVATION.value,
+        ).exists())
+        other_decisions = DecisionRequest.objects.filter(boundary__run=run, person=other)
+        self.assertFalse(any(
+            option.get("kind") == "notice_read"
+            for decision in other_decisions
+            for option in decision.packet.get("options", [])
+        ))
 
     def test_staff_arrival_and_wrong_board_or_audience_do_not_create_candidates(self):
         run, guest, reception, _activity = self._arrival_fixture(2026121405)

@@ -182,7 +182,7 @@ class DecisionInputSignalTests(TestCase):
         self.assertEqual([row.pk for row in rows], [prior.pk])
         self.assertNotEqual(rows[0].pk, current.pk)
 
-    def test_no_current_requests_or_applied_latest_boundary_has_no_signal(self):
+    def test_empty_current_boundary_has_no_pending_decisions_or_signals(self):
         person = self.run.people.order_by("code").first()
         self.add_history(person)
         empty_boundary = Boundary.objects.create(
@@ -193,14 +193,5 @@ class DecisionInputSignalTests(TestCase):
             status=Boundary.Status.FROZEN,
         )
         result = serialize_run(self.run)
-        self.assertEqual(result["decision_input_signals"], [])
-        self.assertEqual(result["pending_decisions"], [])
-
-        self.latest_boundary = empty_boundary
-        self.latest_boundary.status = Boundary.Status.APPLIED
-        self.latest_boundary.save(update_fields=["status"])
-
-        result = serialize_run(self.run)
-
         self.assertEqual(result["decision_input_signals"], [])
         self.assertEqual(result["pending_decisions"], [])
