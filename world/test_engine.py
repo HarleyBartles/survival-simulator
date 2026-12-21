@@ -1792,6 +1792,77 @@ class ReconstructedSimPyTests(SimpleTestCase):
             "intention_completed", StaffWorkEventName.AVAILABLE.value,
         })
 
+    def test_running_cleaning_completion_matches_rebuilt_runtime_after_intermediate_boundary(self):
+        initial = {
+            "simulation_time": 100,
+            "people": [
+                {"id": "housekeeper", "role": "staff", "job_code": "housekeeper",
+                 "location_id": "room-1", "needs": {
+                     "hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+                {"id": "guest", "role": "guest", "location_id": "lounge",
+                 "needs": {"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0}},
+            ],
+            "locations": [
+                {"id": "room-1", "activities": [], "capacities": {}},
+                {"id": "lounge", "activities": ["read"], "capacities": {}},
+            ],
+            "connections": [],
+            "staff_tasks": [{
+                "id": "clean-room-1", "template_code": "guest_room_cleaning",
+                "status": "claimed", "target_location_id": "room-1", "available_at": 0,
+                "expires_at": 1000, "owner_person_id": "housekeeper", "responses": [],
+            }],
+            "activities": [
+                {"id": 1, "person_id": "housekeeper", "activity_code": "guest_room_cleaning",
+                 "staff_task_id": "clean-room-1", "target_location_id": "room-1",
+                 "route": [], "route_index": 0, "stage": "service", "status": "running",
+                 "remaining_seconds": 20, "duration_seconds": 20, "due_at": 120,
+                 "created_sequence": 1, "started_at": 100, "wait_reason": ""},
+                {"id": 2, "person_id": "guest", "activity_code": "read",
+                 "target_location_id": "lounge", "route": [], "route_index": 0,
+                 "stage": "service", "status": "running", "remaining_seconds": 10,
+                 "duration_seconds": 10, "created_sequence": 2, "started_at": 100,
+                 "wait_reason": ""},
+            ],
+        }
+        warm = EngineRuntime(initial)
+
+        intermediate = warm.advance_one_boundary()
+
+        self.assertEqual(intermediate["simulation_time"], 110)
+        cleaning = next(item for item in intermediate["activities"] if item["id"] == 1)
+        self.assertEqual(cleaning["status"], "running")
+        self.assertEqual(cleaning["remaining_seconds"], 10)
+        rebuilt = EngineRuntime(deepcopy(intermediate))
+
+        warm_completed = warm.advance_one_boundary()
+        rebuilt_completed = rebuilt.advance_one_boundary()
+
+        warm_cleaning = next(item for item in warm_completed["activities"] if item["id"] == 1)
+        rebuilt_cleaning = next(item for item in rebuilt_completed["activities"] if item["id"] == 1)
+        warm_task = warm_completed["staff_tasks"][0]
+        rebuilt_task = rebuilt_completed["staff_tasks"][0]
+        self.assertEqual(warm_completed["simulation_time"], 120)
+        self.assertEqual(rebuilt_completed["simulation_time"], 120)
+        self.assertEqual((warm_cleaning["id"], warm_cleaning["status"],
+                          warm_cleaning["remaining_seconds"], warm_cleaning["due_at"]),
+                         (1, "complete", 0, 120))
+        self.assertEqual((rebuilt_cleaning["id"], rebuilt_cleaning["status"],
+                          rebuilt_cleaning["remaining_seconds"], rebuilt_cleaning["due_at"]),
+                         (1, "complete", 0, 120))
+        self.assertEqual((warm_task["id"], warm_task["status"], warm_task["owner_person_id"]),
+                         ("clean-room-1", "complete", None))
+        self.assertEqual((rebuilt_task["id"], rebuilt_task["status"],
+                          rebuilt_task["owner_person_id"]),
+                         ("clean-room-1", "complete", None))
+        self.assertEqual(warm_completed["events"], rebuilt_completed["events"])
+        completion = next(event for event in warm_completed["events"]
+                          if event["kind"] == StaffWorkEventName.COMPLETED.value)
+        self.assertEqual((completion["time"], completion["task_id"], completion["person_id"]),
+                         (120, "clean-room-1", "housekeeper"))
+        warm.discard()
+        rebuilt.discard()
+
     def test_pending_room_visit_deadline_is_a_simulation_boundary(self):
         state = {
             "simulation_time": 100,

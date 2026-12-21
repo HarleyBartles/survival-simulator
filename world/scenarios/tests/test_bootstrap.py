@@ -704,10 +704,16 @@ class HotelBootstrapKnowledgeTests(TestCase):
     def test_offsite_guest_meals_are_need_grounded_and_stay_off_hotel_map(self):
         profiles, locations, connections = bootstrap_fixture()
         meal_records = []
+        offsite_choices = []
         for seed in range(48):
             result = simulate_bootstrap_day(profiles, locations, connections, seed=seed)
             event_keys = {event["key"] for event in result["events"]}
-            meal_records.extend((event, event_keys) for event in result["events"]
+            offsite_choices.extend((event, result["people"], result["events"])
+                                   for event in result["events"]
+                                   if event["kind"] == EVENT["CHOICE"]
+                                   and event["payload"].get("basis")
+                                   == "offsite_meal_need_pressure_seeded_choice")
+            meal_records.extend((event, event_keys, result["events"]) for event in result["events"]
                                 if event["kind"] == "bootstrap_activity_completed"
                                 and event["payload"].get("activity_code") == ActivityName.EAT.value
                                 and event["payload"].get("location_code") == "offsite")
@@ -715,13 +721,57 @@ class HotelBootstrapKnowledgeTests(TestCase):
         self.assertTrue(meal_records, "the fixed seed range should include need-driven offsite meals")
         meal_duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
         hunger_threshold = PRESSURE_DEFINITIONS["hunger"].offers_at
-        for event, event_keys in meal_records:
+        for event, event_keys, events in meal_records:
             self.assertIsNone(event["location"])
             self.assertGreaterEqual(event["payload"]["needs_before"]["hunger"], hunger_threshold)
             self.assertTrue(any(start <= event["payload"]["meal_time"]
                                 and event["payload"]["meal_time"] + meal_duration <= end
                                 for start, end in (BREAKFAST_WINDOW, LUNCH_WINDOW)))
-            self.assertIn(event["causal_key"], event_keys)
+            self.assertIn(event["causal_key"], event_keys,
+                          "completed offsite meal refers to its recorded activity start")
+            event_by_key = {item["key"]: item for item in events}
+            activity_start = event_by_key[event["causal_key"]]
+            meal_choice = event_by_key[activity_start["causal_key"]]
+            self.assertEqual(activity_start["kind"], EVENT["ACTIVITY_STARTED"])
+            self.assertEqual(activity_start["payload"]["activity_code"], ActivityName.EAT.value)
+            self.assertEqual(meal_choice["kind"], EVENT["CHOICE"])
+            self.assertEqual(meal_choice["payload"]["selected"], BootstrapOpportunityName.OFFSITE_MEAL.value)
+
+        call_paths = set()
+        for choice, people, events in offsite_choices:
+            event_by_key = {event["key"]: event for event in events}
+            person_code = choice["actors"][0]
+            person = people[person_code]
+
+            def ancestor_keys(event):
+                ancestors = set()
+                cause_key = event.get("causal_key")
+                while cause_key is not None and cause_key not in ancestors:
+                    ancestors.add(cause_key)
+                    cause = event_by_key.get(cause_key)
+                    cause_key = cause.get("causal_key") if cause is not None else None
+                return ancestors
+
+            if person["bootstrap_mode"] == "same_day_checkin":
+                wake_keys = {event["key"] for event in events
+                             if event["kind"] == EVENT["WOKE"] and person_code in event["actors"]}
+                self.assertTrue(wake_keys.intersection(ancestor_keys(choice)),
+                                "same-day offsite choice retains its wake decision chain")
+                checkin = next(event for event in events
+                               if event["kind"] == EVENT["CHECKIN_STARTED"]
+                               and person_code in event["actors"])
+                self.assertIn(choice["key"], ancestor_keys(checkin),
+                              "same-day check-in retains each offsite meal choice in its causal chain")
+                call_paths.add("same_day_checkin")
+            else:
+                outing = next(event for event in events
+                              if event["kind"] == EVENT["OUTING_STARTED"]
+                              and person_code in event["actors"])
+                self.assertIn(outing["key"], ancestor_keys(choice),
+                              "offsite meal choice retains the resident's outing-start cause")
+                call_paths.add("resident_day_outing")
+
+        self.assertEqual(call_paths, {"same_day_checkin", "resident_day_outing"})
 
     def test_new_runs_get_fresh_seeds_and_explicit_seed_can_replay(self):
         def create(seed=None):

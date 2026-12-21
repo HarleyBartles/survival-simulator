@@ -1,28 +1,16 @@
 """Coordinate the commit and runtime-recovery phases of one prepared Run advance."""
 
-from dataclasses import dataclass
 from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
 from world.decision import DecisionError
-from world.kitchen.runtime_projection import CommittedKitchenPreparationProjection
 from world.models import Run
 from world.run_runtime import RunRuntime
+from world.runs.advance_persistence import AdvancePersistenceResult
 from world.runtime.advance import AdvanceBoundaryOutcome
 from world.runtime.advance_delivery import reconcile_committed_advance_runtime
 from world.runtime.unit_of_work import RunOperationContext, run_unit_of_work
-
-
-@dataclass(frozen=True)
-class AdvanceCommitOutcome:
-    """Domain persistence facts required after its Run transaction commits."""
-
-    response: dict[str, Any]
-    new_decision_count: int
-    meal_preparation_started: bool
-    committed_kitchen_projection: CommittedKitchenPreparationProjection | None = None
-    invalidate_runtime: bool = False
 
 
 def coordinate_prepared_advance(
@@ -33,14 +21,14 @@ def coordinate_prepared_advance(
     owner_id: UUID | None,
     fencing_generation: int | None,
     command_id: int | None,
-    persist_boundary: Callable[[Run], AdvanceCommitOutcome],
+    persist_boundary: Callable[[Run], AdvancePersistenceResult],
     complete_no_future_work: Callable[[], dict[str, Any]],
 ) -> dict[str, Any]:
     """Commit a prepared boundary and reconcile its process-local runtime.
 
-    `persist_boundary` applies the current service-owned SQL and domain projection
-    sequence to the locked Run. This coordinator owns the transaction, revision
-    and fence check, atomic command receipt, and post-commit runtime disposition.
+    `persist_boundary` applies the current cross-domain SQL projection sequence
+    to the locked Run. This coordinator owns the transaction, revision and fence
+    check, atomic command receipt, and post-commit runtime disposition.
     """
     if outcome.disposition == "replayed":
         return outcome.replay_response

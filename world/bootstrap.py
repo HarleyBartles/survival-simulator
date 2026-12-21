@@ -31,6 +31,7 @@ from world.scenarios.bootstrap_initial_state import (DAY_SECONDS as DAY_SECONDS,
                                                      SLEEP_FATIGUE_EFFECT_PER_HOUR,
                                                      _initial_history, _person_rng as _person_rng,
                                                      initialize_bootstrap_state)
+from world.scenarios.offsite_meal import offsite_meal as simulate_offsite_meal
 
 
 _RATES_PER_HOUR = {name.value: definition.growth_per_hour
@@ -194,82 +195,6 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
                  payload={"intention_code": profile["intention"], "pressure": need_name,
                           "pressure_value": profile["needs"][need_name], "threshold": threshold})
             profile["intention"] = None
-        return completion_key
-
-    def offsite_meal(profile, meal_window, latest_completion_at, decision_parent):
-        """Roll a need-weighted meal choice while the person is outside the hotel."""
-        window_start, window_end = dict(bootstrap_meal_windows)[meal_window]
-        duration = ACTIVITY_DEFINITIONS[ActivityName.EAT].duration_seconds
-        earliest = max(env.now, window_start)
-        latest = min(window_end - duration, latest_completion_at - duration)
-        if earliest > latest:
-            return None
-        meal_at = rngs[profile["code"]].randint(earliest, latest)
-        if env.now < meal_at:
-            yield env.timeout(meal_at - env.now)
-            accrue(profile["code"], env.now)
-        pressure_name = PressureName.HUNGER.value
-        pressure = profile["needs"][pressure_name]
-        threshold = PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
-        if pressure < threshold:
-            return None
-        meal_weight = max(0.02, pressure)
-        skip_weight = max(0.02, 1 - pressure)
-        options = [
-            {"id": BootstrapOpportunityName.OFFSITE_MEAL.value,
-             "activity_code": ActivityName.EAT.value,
-             "intention_code": IntentionName.OBTAIN_FOOD.value,
-             "weight": round(meal_weight, 4),
-             "reason": f"hunger pressure is {pressure:.2f}, above the meal threshold {threshold:.2f}"},
-            {"id": BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value,
-             "activity_code": None, "intention_code": None,
-             "weight": round(skip_weight, 4),
-             "reason": "continue the current offsite routine without stopping to eat"},
-        ]
-        total = meal_weight + skip_weight
-        selected = (options[0] if rngs[profile["code"]].random() * total < meal_weight else options[1])
-        choice_key = emit(
-            env.now, EVENT["CHOICE"], [profile["code"]], OUTSIDE,
-            causal_key=decision_parent,
-            payload={"offered": [{"id": item["id"], "weight": item["weight"]} for item in options],
-                     "eligible_pairs": options,
-                     "selected": selected["id"],
-                     "intention_code": selected["intention_code"],
-                     "activity_code": selected["activity_code"],
-                     "meal_window": meal_window,
-                     "basis": "offsite_meal_need_pressure_seeded_choice"})
-        if selected["id"] == BootstrapOpportunityName.SKIP_OFFSITE_MEAL.value:
-            return choice_key
-        profile["intention"] = IntentionName.OBTAIN_FOOD.value
-        profile["intention_cause_key"] = choice_key
-        start_key = emit(
-            env.now, EVENT["ACTIVITY_STARTED"], [profile["code"]], OUTSIDE,
-            causal_key=choice_key,
-            payload={"location_code": OUTSIDE, "activity_code": ActivityName.EAT.value,
-                     "meal_window": meal_window, "meal_time": int(env.now),
-                     "last_meal_reference": profile.get("_last_meal_reference"),
-                     "duration_seconds": duration})
-        yield env.timeout(duration)
-        accrue(profile["code"], env.now)
-        hunger_before = profile["needs"][pressure_name]
-        effect = _EFFECTS[ActivityName.EAT.value][pressure_name]
-        profile["needs"][pressure_name] = clamp_pressure(hunger_before + effect)
-        completion_key = emit(
-            env.now, EVENT["ACTIVITY_COMPLETED"], [profile["code"]], OUTSIDE,
-            causal_key=start_key,
-            payload={"location_code": OUTSIDE, "activity_code": ActivityName.EAT.value,
-                     "meal_window": meal_window, "meal_time": int(env.now - duration),
-                     "needs_before": {pressure_name: hunger_before},
-                     "needs_after": profile["needs"].copy(),
-                     "last_meal_reference": profile.get("_last_meal_reference")})
-        profile["_last_meal_reference"] = completion_key
-        if profile["needs"][pressure_name] < threshold:
-            emit(env.now, EVENT["INTENTION_COMPLETED"], [profile["code"]], OUTSIDE,
-                 causal_key=completion_key,
-                 payload={"intention_code": profile["intention"], "pressure": pressure_name,
-                          "pressure_value": profile["needs"][pressure_name], "threshold": threshold})
-            profile["intention"] = None
-            profile["intention_cause_key"] = None
         return completion_key
 
     def move_to(profile, destination, cause_key):
@@ -475,7 +400,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
             departure = max(env.now, completion - travel - 8 * 60)
             departure_parent = wake_key
             for meal_window, _ in bootstrap_meal_windows:
-                meal_key = yield from offsite_meal(profile, meal_window, departure, departure_parent)
+                meal_key = yield from simulate_offsite_meal(
+                    profile, meal_window, departure, departure_parent,
+                    env=env, rng=rngs[code], meal_windows=bootstrap_meal_windows,
+                    emit=emit, accrue=accrue)
                 if meal_key is not None:
                     departure_parent = meal_key
                 if env.now >= departure:
@@ -562,7 +490,10 @@ def simulate_bootstrap_day(profiles, locations, connections, seed,
             for meal_window, (window_start, window_end) in bootstrap_meal_windows:
                 if planned_return <= window_start or env.now >= window_end:
                     continue
-                meal_key = yield from offsite_meal(profile, meal_window, planned_return, meal_parent)
+                meal_key = yield from simulate_offsite_meal(
+                    profile, meal_window, planned_return, meal_parent,
+                    env=env, rng=rng, meal_windows=bootstrap_meal_windows,
+                    emit=emit, accrue=accrue)
                 if meal_key is not None:
                     meal_parent = meal_key
             if planned_return > STORM_START:

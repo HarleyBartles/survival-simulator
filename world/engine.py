@@ -13,6 +13,8 @@ from world.engine_bedroom_admission import BedroomAdmissionCoordinator
 from world.engine_staff_schedule_policy import (_break_window, _staff_is_on_shift,
                                                 _staff_schedule_transitions)
 from world.kitchen.operation_runtime import KitchenPreparationRuntime
+from world.housekeeping.activity_runtime import (HousekeepingActivityBindings,
+                                                 HousekeepingActivityRuntime)
 
 from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_DEFINITIONS,
                          ActivityEventName, ActivityName, ActivityFailureReason,
@@ -454,6 +456,13 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
         meal_ready_events=meal_ready_events,
         scheduled_preparation_ids=scheduled_meal_preparation_ids,
     )
+    housekeeping_runtime = HousekeepingActivityRuntime(HousekeepingActivityBindings(
+        environment=env,
+        events=state["events"],
+        record_activity_change=record_activity_change,
+        queue_person_location=queue_person_location,
+        completed_activities=completed_activities,
+    ))
     if runtime_state is not None:
         runtime_state["kitchen_operation_runtime"] = kitchen_runtime
     meal_window_closes = {}
@@ -629,12 +638,10 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                 if activity["route_index"] < len(route):
                     activity["remaining_seconds"] = route[activity["route_index"]]["seconds"]
                 else:
-                    record_activity_change(activity, stage=(ActivityStageName.ACCESS_CHECK.value)
-                                          if (staff_task
-                                              and staff_task["template_code"]
-                                              == StaffWorkName.GUEST_ROOM_CLEANING.value
-                                              and target.get("party_code"))
-                                          else ActivityStageName.SERVICE.value)
+                    record_activity_change(
+                        activity,
+                        stage=housekeeping_runtime.stage_after_arrival(staff_task, target),
+                    )
 
 
             if activity.get("kind") == ActivityKindName.RECEPTION_INQUIRY.value:
@@ -672,15 +679,7 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                 completed_activities.append(activity)
                 return
 
-            if (staff_task and staff_task["template_code"] == StaffWorkName.GUEST_ROOM_CLEANING.value
-                    and activity["stage"] == ActivityStageName.ACCESS_CHECK.value):
-                record_activity_change(activity, status=ActivityStatusName.WAITING_ACCESS.value)
-                activity["remaining_seconds"] = activity["duration_seconds"]
-                state["events"].append({
-                    "kind": RoomVisitEventName.ARRIVED.value, "time": env.now,
-                    "person_id": person["id"], "activity_id": activity["id"],
-                    "task_id": staff_task["id"], "location_id": activity["target_location_id"],
-                })
+            if housekeeping_runtime.record_room_visit_arrival(person, activity, staff_task):
                 return
 
             if (staff_task and staff_task["template_code"] == StaffWorkName.RECEPTION_SERVICE.value
@@ -953,6 +952,16 @@ def _engine_boundary_stream(snapshot, *, intention_completion_handler=None, runt
                         "activity_id": activity["id"],
                         "location_id": activity["target_location_id"],
                     })
+            if (staff_task
+                    and staff_task["template_code"] == StaffWorkName.GUEST_ROOM_CLEANING.value):
+                yield from housekeeping_runtime.run_cleaning_service(
+                    person,
+                    activity,
+                    staff_task,
+                    work_definition.completion_outcome,
+                    process_current_deadlines=process_current_deadlines,
+                )
+                return
             remaining = activity.get("remaining_seconds")
             if (not staff_task
                     and activity["activity_code"] == ActivityName.PRE_SERVICE_MEAL_WAIT.value):
