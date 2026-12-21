@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import httpx
 
-from world.communication import (MAX_NOTICE_WORDS, NoticeGenerationError,
+from world.notices.communication import (MAX_NOTICE_WORDS, NoticeGenerationError,
                                  generate_notice, generate_notice_composition,
                                  generate_notice_distribution, interpret_notice,
                                  notice_composition_prompt)

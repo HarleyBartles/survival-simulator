@@ -11,7 +11,7 @@ from world.codex import (NoticeAudience, NoticeBoardId, NoticeDistributionMode,
                          DecisionPacket,
                          DecisionPhaseName, IntentionName, NoticeIntentName, ActivityStageName,
                          ScenarioEventName)
-from world.communication import NoticeCompositionResult, NoticeInterpretationResult
+from world.notices.communication import NoticeCompositionResult, NoticeInterpretationResult
 from world.decision import DecisionError
 from world.knowledge import EvidencePredicate
 from world.models import (Activity, Boundary, DecisionRequest, Evidence,
