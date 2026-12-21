@@ -1,22 +1,26 @@
+from unittest.mock import patch
+
+from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.test import TestCase
 
 from world.codex import (
-    ActivityEventName, ActivityKindName, ActivityStageName, DecisionPacket,
+    ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityStageName, DecisionPacket,
     PersonHistoryEventName, RoomVisitEventName, StaffJobName, StaffScheduleName,
     StaffWorkActionName,
-    StaffWorkCommitmentName, StaffWorkName, StaffWorkOfferStatusName,
+    StaffWorkCommitmentName, StaffWorkEventName, StaffWorkName, StaffWorkOfferStatusName,
     StaffWorkOption,
 )
 from world.models import (
-    Activity, Location, Person, RoomVisitRequest, RoomVisitResponse, StaffTask,
+    Activity, Boundary, DecisionRequest, Location, Person, RoomVisitRequest, RoomVisitResponse, StaffTask,
     StaffWorkOffer, WorldEvent,
 )
 from world.scenario import create_storm_hotel_run
 from world.scenario_contract import SECONDS_PER_DAY
 from world.services import (
-    _adjacency, _ensure_housekeeping_work, _select_room_cleaning_task,
-    create_room_visit_request,
+    OPEN_ACTIVITY_STATUSES, _adjacency, _apply_boundary, _ensure_housekeeping_work,
+    _select_room_cleaning_task,
+    advance_run, create_room_visit_request, create_run_runtime,
 )
 from world.test_staff_fixtures import (
     LegacyJointChoiceServiceTests, freeze_legacy_decisions,
@@ -213,6 +217,563 @@ class HousekeepingDemandLifecycleTests(
         self.assertEqual(current_for_room[0].available_at, tick + SECONDS_PER_DAY)
         self.assertTrue(run.events.filter(kind="housekeeping_clean_missed",
                                           payload__task_id=target_task.code).exists())
+
+
+    def test_running_cleaning_crosses_daily_cutoff_without_restarting_or_duplicating(self):
+        run = create_storm_hotel_run(person_count=12, seed=20261231, provider="scripted")
+        room = run.people.filter(role=Person.Role.GUEST,
+                                 location__party_code__gt="").order_by("code").first().location
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        run.simulation_time = tick
+        run.history_coverage_through = tick
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        task = StaffTask.objects.create(
+            run=run, code=f"prior-running-clean:{room.code}",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.CLAIMED, target=room, available_at=tick - 600,
+            expires_at=tick, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.RUNNING, origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=tick - 300, due_at=tick + 300, duration_seconds=600,
+            remaining_seconds=300, open_token=housekeeper.code, staff_task=task,
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=tick, kind="housekeeping_demand_generation_due",
+        )
+
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, housekeeper.pk)
+        self.assertEqual(task.expires_at, tick + SECONDS_PER_DAY)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertEqual(activity.due_at, tick + 300)
+        self.assertEqual(activity.remaining_seconds, 300)
+        self.assertEqual(run.staff_tasks.filter(
+            target=room,
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                        StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        ).count(), 1)
+        self.assertFalse(run.events.filter(
+            kind="housekeeping_clean_missed", payload__task_id=task.code,
+        ).exists())
+
+        second_tick = tick + SECONDS_PER_DAY
+        run.simulation_time = second_tick
+        run.history_coverage_through = second_tick
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=second_tick, kind="housekeeping_demand_generation_due",
+        )
+
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, housekeeper.pk)
+        self.assertEqual(task.expires_at, second_tick + SECONDS_PER_DAY)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertEqual(activity.due_at, tick + 300)
+        self.assertEqual(run.staff_tasks.filter(
+            target=room,
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                        StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        ).count(), 1)
+        rebuilt = create_run_runtime(run)
+        rebuilt_activity = next(item for item in rebuilt.initial_snapshot["activities"]
+                                if item["id"] == activity.pk)
+        rebuilt_task = next(item for item in rebuilt.initial_snapshot["staff_tasks"]
+                            if item["id"] == task.code)
+        self.assertEqual(rebuilt_activity["due_at"], tick + 300)
+        self.assertEqual(rebuilt_task["expires_at"], second_tick + SECONDS_PER_DAY)
+
+        activity.status = Activity.Status.INTERRUPTED
+        activity.interrupted_at = second_tick
+        activity.open_token = None
+        activity.save(update_fields=["status", "interrupted_at", "open_token"])
+        task.status = StaffTask.Status.PAUSED
+        task.save(update_fields=["status"])
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
+        request = boundary.decisions.get(person=housekeeper)
+        packet = DecisionPacket.model_validate(request.packet)
+        release = next(option for option in packet.options
+                       if isinstance(option, StaffWorkOption)
+                       and option.task_id == task.code
+                       and option.action == StaffWorkActionName.RELEASE)
+        request.answer = {"option_id": release.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(task.expires_at, second_tick + SECONDS_PER_DAY)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(activity.staff_task_id, task.pk)
+        self.assertEqual(run.staff_tasks.filter(
+            target=room,
+            status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                        StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        ).count(), 1)
+        released = run.events.get(kind=StaffWorkEventName.RELEASED.value,
+                                  causal_decision=request)
+        self.assertEqual(released.payload["task_id"], task.code)
+        self.assertEqual(released.payload["task_action"], StaffWorkActionName.RELEASE.value)
+
+
+    def test_running_cleaning_continues_at_cutoff_even_without_current_demand(self):
+        run = create_run(person_count=12, seed=20261232, provider="scripted")
+        room = run.locations.filter(code__startswith="room-").order_by("code").first()
+        room.party_code = "unused-housekeeping-room"
+        room.save(update_fields=["party_code"])
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        run.simulation_time = tick
+        run.history_coverage_through = tick
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        task = StaffTask.objects.create(
+            run=run, code="continued-without-demand", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.CLAIMED, target=room, available_at=tick - 600,
+            expires_at=tick, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.RUNNING, origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=tick - 300, due_at=tick + 300, duration_seconds=600,
+            remaining_seconds=300, open_token=housekeeper.code, staff_task=task,
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=tick, kind="housekeeping_demand_generation_due",
+        )
+
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, housekeeper.pk)
+        self.assertEqual(activity.status, Activity.Status.RUNNING)
+        self.assertEqual(activity.due_at, tick + 300)
+        self.assertEqual(run.staff_tasks.filter(target=room).count(), 1)
+
+
+    def test_cleaning_completion_at_six_is_persisted_before_demand_generation(self):
+        run = create_run(person_count=12, seed=20261235, provider="scripted")
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        initial_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        for request in initial_boundary.decisions.select_related("person").order_by("person_id"):
+            packet = DecisionPacket.model_validate(request.packet)
+            request.answer = {"option_id": packet.options[0].id}
+            request.status = DecisionRequest.Status.ANSWERED
+            request.save(update_fields=["answer", "status"])
+        _apply_boundary(initial_boundary.pk)
+        run.refresh_from_db()
+        # Replace the fixture owner's bootstrap action with the explicit
+        # cleaning Activity below, retaining real runtime reconstruction.
+        Activity.objects.filter(run=run, person=housekeeper,
+                                status__in=OPEN_ACTIVITY_STATUSES).update(
+            status=Activity.Status.INTERRUPTED, open_token=None,
+        )
+        room = run.people.filter(role=Person.Role.GUEST,
+                                 location__party_code__gt="").order_by("code").first().location
+        tick = 2 * SECONDS_PER_DAY + 6 * 3_600
+        start = tick - 1
+        run.simulation_time = start
+        run.status = run.Status.RUNNING
+        run.save(update_fields=["simulation_time", "status"])
+        task = StaffTask.objects.create(
+            run=run, code="six-am-completion", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.CLAIMED, target=room, available_at=start,
+            expires_at=tick, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.RUNNING, origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=tick - 600, due_at=tick, duration_seconds=600,
+            remaining_seconds=1, open_token=housekeeper.code, staff_task=task,
+        )
+        # Advance through any intervening event boundaries until the exact
+        # cleaning finish, resolving ordinary choices as needed.
+        for _ in range(12):
+            boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+            if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+                for request in boundary.decisions.select_related("person").order_by("person_id"):
+                    packet = DecisionPacket.model_validate(request.packet)
+                    request.answer = {"option_id": packet.options[0].id}
+                    request.status = DecisionRequest.Status.ANSWERED
+                    request.save(update_fields=["answer", "status"])
+                _apply_boundary(boundary.pk)
+            run.refresh_from_db()
+            if run.simulation_time >= tick:
+                break
+            runtime = create_run_runtime(run)
+            advance_run(run, runtime=runtime)
+        else:
+            self.fail("The simulation did not reach the exact 06:00 cleaning finish")
+
+        run.refresh_from_db()
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        completed_rows = list(run.events.filter(kind=StaffWorkEventName.COMPLETED.value,
+                                                 payload__activity_id=activity.pk))
+        self.assertEqual(len(completed_rows), 1)
+        completed = completed_rows[0]
+        generation = run.events.get(
+            kind="housekeeping_demand_generation_due", simulation_time=tick,
+        )
+        self.assertEqual(run.simulation_time, tick)
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertEqual(activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(completed.simulation_time, tick)
+        self.assertLess(completed.sequence, generation.sequence)
+        self.assertEqual(run.staff_tasks.filter(
+            target=room, template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                        StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        ).count(), 0)
+
+
+    def test_paused_cleaning_closes_at_cutoff_without_demand_but_keeps_activity_history(self):
+        run = create_run(person_count=12, seed=20261233, provider="scripted")
+        room = run.locations.filter(code__startswith="room-").order_by("code").first()
+        room.party_code = "unused-paused-housekeeping-room"
+        room.save(update_fields=["party_code"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        run.simulation_time = tick
+        run.history_coverage_through = tick
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        task = StaffTask.objects.create(
+            run=run, code="paused-no-demand", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.PAUSED, target=room, available_at=tick - 600,
+            expires_at=tick, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.INTERRUPTED, origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=tick - 600, due_at=tick + 3_000, duration_seconds=3_600,
+            remaining_seconds=3_000, interrupted_at=tick - 60, open_token=None, staff_task=task,
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=tick, kind="housekeeping_demand_generation_due",
+        )
+
+        _ensure_housekeeping_work(run)
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(run.staff_tasks.filter(target=room).count(), 1)
+        missed = run.events.filter(kind="housekeeping_clean_missed",
+                                   payload__task_id=task.code, simulation_time=tick)
+        self.assertEqual(missed.count(), 1)
+        self.assertEqual(missed.get().payload["reason"], "daily_demand_closed_no_demand")
+
+
+    def test_missed_event_write_failure_rolls_back_cutoff_task_and_activity_state(self):
+        run = create_run(person_count=12, seed=20261236, provider="scripted")
+        room = run.locations.filter(code__startswith="room-").order_by("code").first()
+        room.party_code = "unused-rollback-room"
+        room.save(update_fields=["party_code"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        tick = SECONDS_PER_DAY + 6 * 3_600
+        run.simulation_time = tick
+        run.history_coverage_through = tick
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["simulation_time", "history_coverage_through",
+                                "history_coverage_through_sequence"])
+        task = StaffTask.objects.create(
+            run=run, code="paused-rollback-cleaning",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.PAUSED, target=room, available_at=tick - 600,
+            expires_at=tick, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.WAITING_ACCESS, origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.ACCESS_CHECK.value, created_sequence=1,
+            started_at=tick - 600, due_at=tick + 3_000, duration_seconds=3_600,
+            remaining_seconds=3_000, open_token=housekeeper.code, staff_task=task,
+        )
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=tick, kind="housekeeping_demand_generation_due",
+        )
+        save_event = WorldEvent.save
+
+        def fail_activity_cancellation(event, *args, **kwargs):
+            saved = save_event(event, *args, **kwargs)
+            if event.kind == "housekeeping_clean_missed":
+                raise IntegrityError("injected missed-event write failure")
+            return saved
+
+        with self.assertRaisesRegex(IntegrityError, "injected missed-event"):
+            with transaction.atomic(), patch(
+                "world.housekeeping.rollover.WorldEvent.save",
+                new=fail_activity_cancellation,
+            ):
+                _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.PAUSED)
+        self.assertEqual(task.owner_id, housekeeper.pk)
+        self.assertEqual(task.expires_at, tick)
+        self.assertEqual(activity.status, Activity.Status.WAITING_ACCESS)
+        self.assertFalse(run.events.filter(
+            kind="housekeeping_clean_missed", payload__task_id=task.code,
+        ).exists())
+
+
+    def test_locked_door_cleaning_failure_releases_one_obligation_with_causal_actor_and_cause(self):
+        run = create_run(person_count=12, seed=20261234, provider="scripted")
+        room = run.people.filter(role=Person.Role.GUEST,
+                                 location__party_code__gt="").order_by("code").first().location
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        at = SECONDS_PER_DAY + 7 * 3_600
+        run.simulation_time = at
+        run.save(update_fields=["simulation_time"])
+        task = StaffTask.objects.create(
+            run=run, code="failed-door-cleaning", template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.CLAIMED, target=room, available_at=at - 600,
+            expires_at=at + 3_600, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.FAILED, origin=housekeeper.location, target=room,
+            route=[], route_index=0, stage=ActivityStageName.TRAVEL.value, created_sequence=1,
+            started_at=at - 300, due_at=at, duration_seconds=600,
+            remaining_seconds=0, open_token=None, staff_task=task,
+        )
+        failure = WorldEvent.objects.create(
+            run=run, person=housekeeper, activity_pk=activity.pk,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=at - 1, kind=ActivityEventName.FAILED.value,
+            actors=[housekeeper.code], location=housekeeper.location,
+            payload={"activity_id": str(activity.pk),
+                     "reason_code": ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value},
+        )
+
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.AVAILABLE)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(activity.status, Activity.Status.FAILED)
+        self.assertEqual(activity.person_id, housekeeper.pk)
+        self.assertEqual(activity.staff_task_id, task.pk)
+        available = run.events.get(kind=StaffWorkEventName.AVAILABLE.value,
+                                   payload__task_id=task.code)
+        self.assertEqual(available.causal_event_sequence, failure.sequence)
+        self.assertEqual(available.payload["reason"], "physical_door_locked")
+        self.assertEqual(available.payload["failure_event_sequence"], failure.sequence)
+        self.assertIn(housekeeper.code, available.actors)
+        self.assertEqual(run.staff_tasks.filter(target=room,
+                                                status=StaffTask.Status.AVAILABLE).count(), 1)
+
+
+    def test_locked_door_failure_closes_when_no_room_demand_remains(self):
+        run = create_run(person_count=12, seed=20261237, provider="scripted")
+        room = run.locations.filter(code__startswith="room-", party_code="").order_by("code").first()
+        room.party_code = "unused-failed-cleaning-room"
+        room.save(update_fields=["party_code"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        at = SECONDS_PER_DAY + 7 * 3_600
+        run.simulation_time = at
+        run.save(update_fields=["simulation_time"])
+        task = StaffTask.objects.create(
+            run=run, code="failed-door-cleaning-no-demand",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.CLAIMED, target=room, available_at=at - 600,
+            expires_at=at + 3_600, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.FAILED, origin=housekeeper.location, target=room,
+            route=[], route_index=0, stage=ActivityStageName.TRAVEL.value, created_sequence=1,
+            started_at=at - 300, due_at=at, duration_seconds=600,
+            remaining_seconds=0, open_token=None, staff_task=task,
+        )
+        failure = WorldEvent.objects.create(
+            run=run, person=housekeeper, activity_pk=activity.pk,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=at - 1, kind=ActivityEventName.FAILED.value,
+            actors=[housekeeper.code], location=room,
+            payload={"activity_id": str(activity.pk),
+                     "reason_code": ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value},
+        )
+
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(activity.status, Activity.Status.FAILED)
+        self.assertFalse(run.events.filter(
+            kind=StaffWorkEventName.AVAILABLE.value, payload__task_id=task.code,
+        ).exists())
+        missed = run.events.get(kind="housekeeping_clean_missed", payload__task_id=task.code)
+        self.assertEqual(missed.actors, [housekeeper.code])
+        self.assertEqual(missed.causal_event_sequence, failure.sequence)
+        self.assertEqual(missed.payload["reason"], "physical_door_locked_no_demand")
+        self.assertEqual(missed.payload["failure_event_sequence"], failure.sequence)
+
+
+    def test_locked_door_failure_at_cutoff_keeps_cause_for_replacement_or_closure(self):
+        for demand_present in (False, True):
+            with self.subTest(demand_present=demand_present):
+                run = create_run(person_count=12, seed=20261239 + int(demand_present), provider="scripted")
+                if demand_present:
+                    room = run.people.filter(
+                        role=Person.Role.GUEST, location__party_code__gt="",
+                    ).order_by("code").first().location
+                else:
+                    room = run.locations.filter(code__startswith="room-", party_code="").order_by(
+                        "code").first()
+                    room.party_code = "unused-cutoff-failure-room"
+                    room.save(update_fields=["party_code"])
+                housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+                tick = 2 * SECONDS_PER_DAY + 6 * 3_600
+                run.simulation_time = tick
+                run.history_coverage_through = tick
+                run.history_coverage_through_sequence = run.events.aggregate(
+                    value=Max("sequence"))["value"] or 0
+                run.save(update_fields=["simulation_time", "history_coverage_through",
+                                        "history_coverage_through_sequence"])
+                task = StaffTask.objects.create(
+                    run=run, code=f"failed-at-cutoff-{demand_present}",
+                    template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                    status=StaffTask.Status.CLAIMED, target=room, available_at=tick - 600,
+                    expires_at=tick, owner=housekeeper,
+                )
+                activity = Activity.objects.create(
+                    run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+                    activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                    status=Activity.Status.FAILED, origin=housekeeper.location, target=room,
+                    route=[], route_index=0, stage=ActivityStageName.TRAVEL.value, created_sequence=1,
+                    started_at=tick - 300, due_at=tick, duration_seconds=600,
+                    remaining_seconds=0, open_token=None, staff_task=task,
+                )
+                failure = WorldEvent.objects.create(
+                    run=run, person=housekeeper, activity_pk=activity.pk,
+                    sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                    simulation_time=tick, kind=ActivityEventName.FAILED.value,
+                    actors=[housekeeper.code], location=room,
+                    payload={"activity_id": str(activity.pk),
+                             "reason_code": ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value},
+                )
+                WorldEvent.objects.create(
+                    run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+                    simulation_time=tick, kind="housekeeping_demand_generation_due",
+                )
+
+                _ensure_housekeeping_work(run)
+
+                task.refresh_from_db()
+                activity.refresh_from_db()
+                self.assertEqual(task.status, StaffTask.Status.EXPIRED)
+                self.assertIsNone(task.owner_id)
+                self.assertEqual(activity.status, Activity.Status.FAILED)
+                missed = run.events.get(kind="housekeeping_clean_missed",
+                                        payload__task_id=task.code, simulation_time=tick)
+                self.assertEqual(missed.actors, [housekeeper.code])
+                self.assertEqual(missed.causal_event_sequence, failure.sequence)
+                self.assertEqual(missed.payload["failure_event_sequence"], failure.sequence)
+                self.assertEqual(missed.payload["failure_reason_code"],
+                                 ActivityFailureReason.PHYSICAL_DOOR_LOCKED.value)
+                if demand_present:
+                    replacement = run.staff_tasks.get(target=room, status=StaffTask.Status.AVAILABLE)
+                    self.assertEqual(missed.payload["reason"], "daily_demand_replaced")
+                    self.assertEqual(missed.payload["replacement_task_id"], replacement.code)
+                    self.assertEqual(replacement.causal_event.causal_event_sequence, missed.sequence)
+                else:
+                    self.assertEqual(missed.payload["reason"], "physical_door_locked_no_demand")
+                    self.assertFalse(run.staff_tasks.filter(target=room).exclude(pk=task.pk).exists())
+
+
+    def test_unsupported_cleaning_failure_cause_does_not_release_claim(self):
+        run = create_run(person_count=12, seed=20261238, provider="scripted")
+        room = run.people.filter(role=Person.Role.GUEST,
+                                 location__party_code__gt="").order_by("code").first().location
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        at = SECONDS_PER_DAY + 7 * 3_600
+        run.simulation_time = at
+        run.save(update_fields=["simulation_time"])
+        task = StaffTask.objects.create(
+            run=run, code="unsupported-cleaning-failure",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.CLAIMED, target=room, available_at=at - 600,
+            expires_at=at + 3_600, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.FAILED, origin=housekeeper.location, target=room,
+            route=[], route_index=0, stage=ActivityStageName.TRAVEL.value, created_sequence=1,
+            started_at=at - 300, due_at=at, duration_seconds=600,
+            remaining_seconds=0, open_token=None, staff_task=task,
+        )
+        failure = WorldEvent.objects.create(
+            run=run, person=housekeeper, activity_pk=activity.pk,
+            sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=at - 1, kind=ActivityEventName.FAILED.value,
+            actors=[housekeeper.code], location=room,
+            payload={"activity_id": str(activity.pk),
+                     "reason_code": ActivityFailureReason.OFFERING_UNAVAILABLE.value},
+        )
+
+        _ensure_housekeeping_work(run)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, housekeeper.pk)
+        self.assertEqual(activity.status, Activity.Status.FAILED)
+        self.assertFalse(run.events.filter(
+            kind=StaffWorkEventName.AVAILABLE.value, payload__task_id=task.code,
+        ).exists())
+        persisted_failure = run.events.get(pk=failure.pk)
+        self.assertEqual(persisted_failure.actors, [housekeeper.code])
+        self.assertEqual(persisted_failure.payload["reason_code"],
+                         ActivityFailureReason.OFFERING_UNAVAILABLE.value)
 
 
     def test_housekeeping_replacement_cancels_pending_offer_and_room_visit(self):
