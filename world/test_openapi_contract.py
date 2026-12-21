@@ -371,7 +371,10 @@ class OpenApiResponseContractTests(TestCase):
     @staticmethod
     def mock_create_conflict():
         from unittest.mock import patch
-        return patch("world.runs.views.create_run", side_effect=DecisionError("test_conflict", "conflict"))
+        return patch(
+            "world.runs.setup.views.create_run",
+            side_effect=DecisionError("test_conflict", "conflict"),
+        )
 
 
 class OpenApiOperationalResponseTests(SimpleTestCase):
