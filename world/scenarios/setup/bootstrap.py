@@ -43,7 +43,7 @@ def build_bootstrap(inputs, layout, *, scenario, bootstrap_simulator, supervisor
         staff_bootstrap = simulate_bootstrap([
             profile for profile in profile_inputs if profile["role"] == Person.Role.STAFF
         ])
-        from world.scenario_bootstrap_events import _merge_capacity_study_bootstrap_lanes
+        from world.scenarios.bootstrap_events import _merge_capacity_study_bootstrap_lanes
         bootstrap, bootstrap_event_key_maps = _merge_capacity_study_bootstrap_lanes(
             guest_bootstrap, staff_bootstrap)
     else:

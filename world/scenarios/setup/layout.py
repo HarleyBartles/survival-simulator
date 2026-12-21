@@ -9,9 +9,9 @@ from world.models import Connection, Location, RestaurantTable, Run, StaffRoomSl
 from world.room_inventory import (ROOMS_PER_FLOOR as ROOM_SLOTS_PER_FLOOR,
                                   make_exact_room_slots,
                                   make_staff_room_inventory)
-from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
+from world.scenarios.contracts import (BOOTSTRAP_RULESET_ID,
                                      CAPACITY_STUDY_BOOTSTRAP_RULESET_ID, LIVE_START)
-from world.scenario_catalog import ScenarioName
+from world.scenarios.catalog import ScenarioName
 from world.scenarios.manifest import scenario_manifest_for_preset
 
 START_TIME = LIVE_START

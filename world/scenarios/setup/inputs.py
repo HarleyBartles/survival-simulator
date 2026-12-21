@@ -11,13 +11,13 @@ from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_P
 from world.room_inventory import STAFF_ROOM_COUNT_VALUES
 from world.restaurant_tables import DEFAULT_RESTAURANT_TABLE_CAPACITIES, restaurant_table_definitions
 from world.run_schedule import resolve_run_schedule
-from world.scenario_catalog import resolve_scenario
-from world.scenario_contract import (DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
+from world.scenarios.catalog import resolve_scenario
+from world.scenarios.contracts import (DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS, LIVE_START,
                                      RECEPTION_SERVICE_CAPACITY_VALUES,
                                      ScenarioName)
-from world.scenario_rosters import (MANAGEMENT_COVERAGE_SCENARIOS,
+from world.scenarios.rosters import (MANAGEMENT_COVERAGE_SCENARIOS,
                                     StaffRosterMember, staff_roster_for_scenario,
                                     validate_staff_roster)
 from world.people.roster_validation import StaffRosterEntry, analyze_staff_roster
@@ -97,7 +97,7 @@ def supervisor_first_roster(roster):
 
 
 def validate_population(scenario, person_count):
-    from world.scenario_rosters import MANAGEMENT_COVERAGE_PERSON_COUNT, MINIMUM_PERSON_COUNT
+    from world.scenarios.rosters import MANAGEMENT_COVERAGE_PERSON_COUNT, MINIMUM_PERSON_COUNT
     if type(person_count) is not int or not MINIMUM_PERSON_COUNT <= person_count <= MAX_SUPPORTED_PERSON_COUNT:
         raise ValueError(
             f"person_count must be between {MINIMUM_PERSON_COUNT} and {MAX_SUPPORTED_PERSON_COUNT}"

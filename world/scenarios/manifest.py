@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
 
-from world.scenario_catalog import SCENARIO_NAMES, ScenarioPreset
+from world.scenarios.catalog import SCENARIO_NAMES, ScenarioPreset
 
 
 class ScenarioManifest(BaseModel):

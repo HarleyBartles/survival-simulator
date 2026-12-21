@@ -10,7 +10,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, PRESSURE_DEFINITIONS, ActivityNam
                          PressureName, StaffScheduleName, STAFF_SCHEDULE_DEFINITIONS,
                          STAFF_SHIFT_DEFINITIONS)
 from world.pressures import integrate_pressure
-from world.scenario_contract import BOOTSTRAP_START, SECONDS_PER_DAY
+from world.scenarios.contracts import BOOTSTRAP_START, SECONDS_PER_DAY
 from world.scenarios.bootstrap_contract import EVENT
 
 
