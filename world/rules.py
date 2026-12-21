@@ -30,7 +30,6 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          StaffAccommodationRequestOption, next_staff_shift_start,
                          SECONDS_PER_DAY, STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS,
                          StaffScheduleName,
-                         ReceptionServiceWaitActionName,
                          PartyMealProposalOption,
                          PartyMealResponseOption, PartyMealCancellationOption,
                          activity_is_interruptible,
@@ -44,7 +43,6 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                           StaffWorkStatusName, StaffDutyStateName,
                          PressureName,
                          ReceptionInquiryNeedContext, ReceptionInquiryOption,
-                         ReceptionInquiryStatusName, ReceptionQuestionName,
                          staff_work_fits_shift)
 from world.knowledge import (EvidencePredicate, NoticeInterpretationProjection,
                              NoticeObservationProjection)
@@ -52,6 +50,7 @@ from world.knowledge.projections import project_knowledge, project_understanding
 from world.room_use import personal_room_use_allowed
 from world.staff_work import staff_task_fits_schedule_window
 from world.restaurant.decision_options import party_meal_decision_options
+from world.reception.decision_options import build_reception_decision_options
 from world.decision_composition import (
     ActionAdapter, ActionDefinition as DomainActionDefinition, CandidateContext,
     DomainCatalog, IntentionDefinition as DomainIntentionDefinition,
@@ -682,57 +681,15 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                     "another reception request."),
             label="Release your staff room", estimated_duration_seconds=0,
         ))
-    if (inquiry_need is not None and person.role == "guest"
-            and inquiry_need.owner_id == person.id
-            and inquiry_need.status == ReceptionInquiryStatusName.OPEN
-            and "reception" in person.known_location_codes
-            and "reception" in reachable_location_codes
-            and reception is not None
-            and "guest" in reception.get("access_roles", [])
-            and can_start_inquiry):
-        question = ReceptionQuestionName(inquiry_need.question_code)
-        question_labels = {
-            ReceptionQuestionName.ROAD_STATUS: "the latest road report",
-        }
-        options.append(ReceptionInquiryOption(
-            id=f"reception-inquiry:{inquiry_need.id}", kind="reception_inquiry",
-            inquiry_id=inquiry_need.id, question_code=question,
-            target_location_name=reception["name"], reason=inquiry_need.reason,
-            interrupts_activity=interruption,
-            label=f"Ask at reception for {question_labels[question]}",
-            estimated_duration_seconds=0,
-        ))
-    if reception_service_wait is not None:
-        wait_context = ReceptionServiceWaitContext.model_validate(reception_service_wait)
-        wait_for_role = ((person.role == "guest"
-                          and wait_context.question_code == ReceptionQuestionName.ROAD_STATUS)
-                         or (person.role == "staff"
-                             and wait_context.question_code in (ReceptionQuestionName.STAFF_ACCOMMODATION,
-                                                                ReceptionQuestionName.STAFF_ROOM_TIME_SHARING)))
-        if (wait_for_role and wait_context.owner_id == person.id
-                and wait_context.deadline_at > simulation_time
-                and "reception" in person.known_location_codes
-                and "reception" in reachable_location_codes):
-            busy_text = ("The desk appeared busy or unattended when you arrived. "
-                         if wait_context.observed_busy
-                         else "The desk appeared available when you arrived. ")
-            reason = (f"{busy_text}{wait_context.observed_queue_ahead} people were ahead at arrival; "
-                      f"your wait deadline is simulated second {wait_context.deadline_at}.")
-            wait_options = [
-                ReceptionServiceWaitOption(
-                    id=f"reception-service:{wait_context.request_id}:wait",
-                    kind="reception_service_wait", request_id=wait_context.request_id,
-                    action=ReceptionServiceWaitActionName.WAIT, reason=reason,
-                    label="Wait for the receptionist", estimated_duration_seconds=0,
-                ),
-                ReceptionServiceWaitOption(
-                    id=f"reception-service:{wait_context.request_id}:leave",
-                    kind="reception_service_wait", request_id=wait_context.request_id,
-                    action=ReceptionServiceWaitActionName.LEAVE, reason=reason,
-                    label="Leave the reception queue", estimated_duration_seconds=0,
-                ),
-            ]
-            options.extend(wait_options)
+    reception_options = build_reception_decision_options(
+        person=person, reception_location=reception,
+        reachable_location_codes=reachable_location_codes,
+        simulation_time=simulation_time, inquiry_need=inquiry_need,
+        service_wait=(ReceptionServiceWaitContext.model_validate(reception_service_wait)
+                      if reception_service_wait is not None else None),
+        interruption=interruption, can_start_inquiry=can_start_inquiry,
+    )
+    options.extend(reception_options.options)
     if seat_wait is not None:
         options.append(MealSeatWaitOption(
             id=f"meal-seat-wait:{seat_wait.activity_id}:continue",
@@ -1351,9 +1308,8 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
         invitations=party_meal_invitations,
         cancellable_plans=cancellable_party_meal_plans,
     ))
-    if reception_service_wait is not None:
-        if any(isinstance(option, ReceptionServiceWaitOption) for option in options):
-            return [option for option in options if isinstance(option, ReceptionServiceWaitOption)]
+    if reception_options.priority_wait_options:
+        return list(reception_options.priority_wait_options)
     if include_pressure_deferral and len(options) == 1 and isinstance(options[0], DecisionOption):
         activity_option = options[0]
         activity = ACTIVITY_DEFINITIONS[ActivityName(activity_option.activity_code)]
