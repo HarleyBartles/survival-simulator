@@ -692,7 +692,7 @@ class CapacityStudyRunApiTests(TestCase):
         for case, payload in enumerate(invalid_payloads):
             with self.subTest(case=case):
                 before = Run.objects.count()
-                with patch("world.runs.views.create_run") as create_run:
+                with patch("world.runs.setup.views.create_run") as create_run:
                     response = self.client.post(
                         reverse("runs:list"), data=json.dumps(payload),
                         content_type="application/json",
