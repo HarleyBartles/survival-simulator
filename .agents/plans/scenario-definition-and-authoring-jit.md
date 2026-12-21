@@ -32,7 +32,7 @@ The user resolved these design choices for the first scenario-system release; th
 
 ## Historical source audit and current disposition
 
-The source table below records the audit that informed the delivered catalog/resolver. It is not an exact-current-main source map or an instruction to reimplement shipped catalog behavior. Current Run creation and Sandbox-settings HTTP ownership and focused route tests are covered by the [Run setup HTTP boundary JIT](run-setup-http-boundary-jit.md); re-audit this table before any later catalog adoption slice.
+The source table below records the audit that informed the delivered catalog/resolver. It is not an exact-current-main source map or an instruction to reimplement shipped catalog behavior. Current Run creation and Sandbox-settings HTTP ownership and focused route tests are covered by the [Run setup HTTP boundary JIT](run-setup-http-boundary-jit.md). The source decomposition of persisted scenario construction is covered by the [Scenario Run construction decomposition JIT](scenario-run-construction-decomposition-jit.md); re-audit this table before any later catalog adoption slice.
 
 | Concern | Current evidence at `45cccd3da4e6090fa603a4f44c767c93463a6a79` | Planning consequence |
 | --- | --- | --- |
