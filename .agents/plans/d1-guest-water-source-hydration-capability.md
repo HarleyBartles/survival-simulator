@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python, Django, Pydantic domain models, unittest/Django test runner.
 
-**Spec:** [ADR-0019](../../docs/decisions/0019-personal-knowledge.md), [ADR-0020](../../docs/decisions/0020-action-offerings.md), [ADR-0027](../../docs/decisions/0027-physical-access-and-reachability.md), [ADR-0049](../../docs/decisions/0049-known-water-source-evidence-and-travel.md), [simulation invariants](../../docs/v2/simulation-invariants.md), and the Stage 5 / Stage 4 water-source feature and roadmap entries.
+**Spec:** [ADR-0019](../../docs/decisions/0019-time-bounded-person-evidence.md), [ADR-0020](../../docs/decisions/0020-person-specific-current-understanding.md), [ADR-0024](../../docs/decisions/0024-shared-spatial-geometry-for-simulation-and-display.md), [ADR-0027](../../docs/decisions/0027-event-scoped-personal-evidence-identity.md), [ADR-0035](../../docs/decisions/0035-personal-use-of-assigned-bedrooms.md), [ADR-0049](../../docs/decisions/0049-composable-intention-and-action-decisions.md), and the [simulation invariants](../../docs/v2/simulation-invariants.md). The current water-source disposition is recorded in the Stage 4 / Stage 5 feature-map and roadmap entries.
 
 **Execution Strategy:** One cohesive sequential extraction with focused domain tests and existing frozen-service journey validation.
 
@@ -29,7 +29,7 @@ Out of scope:
 ## Observable acceptance
 
 1. The same owner and same typed water offerings produce the same typed options, IDs and order as the current `world.rules` implementation.
-2. Travel is offered only when the owner has qualifying thirst and owner-linked completed-drink evidence, the source is known, visible and reachable, the route begins at the owner location and ends at the source with positive duration, the source exposes local `drink_water`, the owner has role/room/party access, and the source setting is eligible for that role. Due-work, deferral and non-interruptible-activity restrictions remain effective.
+2. Travel is offered only when the owner has qualifying thirst and owner-linked completed-drink evidence, the source is known, visible and reachable, the route begins at the owner location and ends at the source with positive duration, the source exposes local `drink_water`, the owner has role/room/party access, and the source setting is eligible for that role. Activity-specific due-work precedence, deferral and non-interruptible-activity rules remain unchanged.
 3. A different person's source evidence cannot be supplied to or leak through the owner projection. No qualifying source yields no travel option. Unreachable, inaccessible, foreign-party, staff sleeping-room, invalid-setting and invalid-route candidates yield no option.
 4. A frozen travel option is eligible only while its exact owner evidence ID, event sequence, target and route still match a current offering. A changed or removed offering is rejected before an Activity or hydration effect is applied by the existing service boundary.
 5. Travel remains effect-free for thirst. The existing real service journey still demonstrates a fresh local `drink_water` choice after arrival and thirst changes only when that local drink completes.
