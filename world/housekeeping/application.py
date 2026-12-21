@@ -5,15 +5,13 @@ from typing import Callable
 
 from world.codex import (
     RoomVisitAccessOption,
-    StaffWorkEventName,
     RoomVisitResponseOption,
+    StaffWorkEventName,
     StaffWorkName,
     StaffWorkOption,
 )
-from world.models import DecisionRequest, Run, WorldEvent
-from world.staff_work.task_choices import (
-    StaffWorkTaskChoiceCollaborators,
-)
+from world.models import DecisionRequest, Person, Run, WorldEvent
+from world.staff_work.task_choices import StaffWorkTaskChoiceCollaborators
 
 
 @dataclass(frozen=True)
@@ -34,10 +32,10 @@ class HousekeepingBoundaryChoice:
     """One frozen housekeeping choice and its current caller-owned accumulators."""
 
     run: Run
-    person: object
+    person: Person
     decision: DecisionRequest
     selected: RoomVisitAccessOption | RoomVisitResponseOption | StaffWorkOption
-    graph: object
+    graph: dict[str, list[tuple[str, int]]]
     next_event_sequence: int
     next_activity_sequence: int
     created_activity_count: int
@@ -66,7 +64,9 @@ class HousekeepingBoundaryResult:
     stale_choice_applied: bool = False
 
 
-def apply_housekeeping_boundary_choice(choice: HousekeepingBoundaryChoice) -> HousekeepingBoundaryResult:
+def apply_housekeeping_boundary_choice(
+    choice: HousekeepingBoundaryChoice,
+) -> HousekeepingBoundaryResult:
     """Apply visit/access or direct cleaning-task choice without owning the Run transaction."""
     run = choice.run
     person = choice.person
@@ -114,8 +114,11 @@ def apply_housekeeping_boundary_choice(choice: HousekeepingBoundaryChoice) -> Ho
             touched_room_visit_codes=frozenset({result.touched_room_visit_code}),
         )
 
-    if not isinstance(selected, StaffWorkOption) or selected.task_code != StaffWorkName.GUEST_ROOM_CLEANING:
-        raise ValueError("Housekeeping boundary accepts only room-visit or guest-room-cleaning choices")
+    if (not isinstance(selected, StaffWorkOption)
+            or selected.task_code != StaffWorkName.GUEST_ROOM_CLEANING):
+        raise ValueError(
+            "Housekeeping boundary accepts only room-visit or guest-room-cleaning choices"
+        )
 
     if selected.task_id is None:
         task, _route = choice.collaborators.select_room_cleaning_task(
