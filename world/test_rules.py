@@ -1039,6 +1039,65 @@ class DriveDrivenOptionsTests(SimpleTestCase):
         self.assertEqual(offers[0].target_person_id, "cook-1")
         self.assertFalse(any(isinstance(option, StaffWorkOption) for option in options))
 
+    def test_staff_work_options_keep_provider_visible_order_in_frozen_packet(self):
+        manager = PersonState(
+            id="manager", name="Morgan Manager", role="staff", age=44, gender="female",
+            location_id="staff-room",
+            known_location_codes=["staff-room", "reception", "kitchen", "room-001"],
+            needs={"hunger": 0, "thirst": 0, "fatigue": 0, "recreation": 0, "danger": 0},
+            traits={"composure": 0.7, "risk_tolerance": 0.4, "social_preference": 0.5},
+            staff_profile={"job_code": "hotel_manager", "title": "Hotel Manager",
+                           "department": "management", "reports_to": None,
+                           "schedule_code": "day_manager", "shift_code": "day",
+                           "duty_state": "on_shift", "remaining_shift_seconds": 25_200},
+        )
+        locations = [
+            {"id": "staff-room", "name": "Staff room", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+            {"id": "reception", "name": "Reception", "activities": [],
+             "access_roles": ["guest", "staff"], "setting": "quiet_public"},
+            {"id": "kitchen", "name": "Kitchen", "activities": [],
+             "access_roles": ["staff"], "setting": "staff_only"},
+            {"id": "room-001", "name": "Room 1", "activities": [],
+             "access_roles": ["guest", "staff"], "party_code": "party-001", "setting": "private"},
+        ]
+        tasks = [
+            {"code": "room-cleaning:room-001", "template_code": "guest_room_cleaning",
+             "status": "available", "target_location_id": "room-001",
+             "target_location_name": "Room 1", "owner_person_id": None},
+            {"code": "notice:breakfast", "template_code": "guest_notice_posting",
+             "status": "available", "target_location_id": "reception",
+             "target_location_name": "Reception", "owner_person_id": None,
+             "travel_seconds": 60, "service_seconds": 900, "expires_at": 50_000},
+            {"code": "kitchen-prep:day-1", "template_code": "kitchen_preparation",
+             "status": "available", "target_location_id": "kitchen",
+             "target_location_name": "Kitchen", "owner_person_id": None},
+        ]
+        reports = [
+            {"id": "cook-1", "name": "Morgan Cook", "job_code": "cook",
+             "eligible_task_codes": ["kitchen-prep:day-1"],
+             "report_estimates": {"kitchen-prep:day-1": 900}},
+            {"id": "housekeeper", "name": "Casey Housekeeper", "job_code": "housekeeper",
+             "eligible_task_codes": ["room-cleaning:room-001"],
+             "report_estimates": {"room-cleaning:room-001": 900}},
+        ]
+        packet = freeze_packet(
+            "staff-work-order", 36_000, manager, locations, [],
+            reachable_location_codes={"staff-room", "reception", "kitchen", "room-001"},
+            staff_tasks=tasks, direct_reports=reports,
+        )
+
+        self.assertEqual(
+            [option.id for option in packet.options if option.kind in {"task", "staff_task_offer"}],
+            [
+                "task:notice:breakfast:accept:status_only",
+                "task:notice:breakfast:accept:status_and_source",
+                "task:notice:breakfast:accept:status_source_and_unknown_reopening",
+                "task-offer:kitchen-prep:day-1:offer:cook-1",
+                "task-category-offer:guest_room_cleaning:housekeeper",
+            ],
+        )
+
     def test_housekeeping_supervisor_offers_do_not_grow_with_room_count(self):
         supervisor = PersonState(
             id="manager", name="Morgan Manager", role="staff", age=44, gender="female",

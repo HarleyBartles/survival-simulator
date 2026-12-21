@@ -13,8 +13,9 @@ from world.codex import (ACTIVITY_DEFINITIONS, INTENTION_DEFINITIONS, PRESSURE_D
                          ActivityName, IntentionName, PressureName, StaffScheduleName,
                          MealServiceEventName,
                          STAFF_SCHEDULE_DEFINITIONS, STAFF_SHIFT_DEFINITIONS)
-from world.models import Run
-from world.scenario import create_storm_hotel_run
+from world.models import (Connection, Location, MealCookSlot, Person, RestaurantTable, Run,
+                          StaffRoomSleepingPlace)
+from world.scenario import MANAGEMENT_COVERAGE_CONTROL_SCENARIO, create_storm_hotel_run
 from world.scenario_contract import (BOOTSTRAP_MEAL_WINDOWS, BOOTSTRAP_RULESET_ID, BOOTSTRAP_START,
                                      BREAKFAST_WINDOW, DINNER_WINDOW, LIVE_START, LUNCH_WINDOW, STORM_START)
 from world.pressures import integrate_pressure
@@ -120,6 +121,25 @@ def bootstrap_meal_fixture():
 
 
 class HotelBootstrapKnowledgeTests(TestCase):
+    def test_post_layout_bootstrap_failure_rolls_back_the_public_constructor(self):
+        persisted_models = (Run, RestaurantTable, Location, Connection, StaffRoomSleepingPlace,
+                            Person, MealCookSlot)
+        before = {model.__name__: model.objects.count() for model in persisted_models}
+
+        with patch("world.scenario._ordered_event_specs",
+                   side_effect=RuntimeError("injected after layout and people persistence")):
+            with self.assertRaisesRegex(RuntimeError, "after layout and people persistence"):
+                create_storm_hotel_run(
+                    person_count=112,
+                    seed=7316,
+                    scenario=MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+                    staff_room_count=6,
+                    staff_room_time_sharing_enabled=True,
+                )
+
+        after = {model.__name__: model.objects.count() for model in persisted_models}
+        self.assertEqual(after, before)
+
     def test_overnight_hydration_does_not_cross_the_six_am_handoff(self):
         initial_history = bootstrap._initial_history
 

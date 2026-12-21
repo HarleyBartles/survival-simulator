@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from django.db.models import Max
 from django.db.models.deletion import RestrictedError
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from world.codex import (ActivityEventName, ActivityFailureReason, ActivityInterruptionReasonName,
@@ -39,7 +39,8 @@ from world.models import (Activity, AdvanceProviderWork, Boundary, Connection, D
                           RestaurantTableClaim, RoomVisitRequest, RoomVisitResponse,
                           PhysicalExposureCandidate, Run, StaffRoomAllocation, StaffTask,
                           StaffRoomCoallocationRequest, StaffRoomCoallocationUpdate,
-                          StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent)
+                          StaffTaskResponse, StaffWorkOffer, StaffWorkOfferCooldown, WorldEvent,
+                          RunCommand)
 from world.provider_catalog import ProviderAttemptOutcome
 from world.rules import DOMAIN_CATALOG
 from world.people.roster_validation import StaffRosterEntry
@@ -6804,3 +6805,294 @@ class RunRuntimeRevisionReconciliationTests(TestCase):
         persisted_revision = Run.objects.get(pk=run.pk).revision
         self.assertNotEqual(runtime.revision, persisted_revision)
         self.assertTrue(runtime.invalidated)
+
+
+class RunRuntimeHousekeepingSqlJourneyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def test_worker_resolve_discards_old_runtime_and_advance_rebuilds_cleaning_from_sql(self):
+        from world.run_runtime_commands import submit_run_command
+        from world.run_runtime_worker import RunRuntimeWorker
+
+        run = create_storm_hotel_run(person_count=20, seed=202612191, provider="scripted")
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        rooms = list(run.locations.filter(party_code__gt="").order_by("code")[:2])
+        self.assertEqual(len(rooms), 2)
+        task = _add_room_cleaning_fixture(run, target=rooms[0])
+        task_expiry = task.expires_at
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).update(location=rooms[1])
+        guest.location = task.target
+        guest.save(update_fields=["location"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = task.target
+        housekeeper.known_location_codes = list(dict.fromkeys(
+            [*housekeeper.known_location_codes, task.target.code],
+        ))
+        housekeeper.save(update_fields=["location", "known_location_codes"])
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        task.save(update_fields=["status", "owner"])
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.WAITING_ACCESS, origin=task.target, target=task.target,
+            route=[], route_index=0, stage=ActivityStageName.ACCESS_CHECK.value,
+            created_sequence=1, started_at=run.simulation_time,
+            due_at=run.simulation_time + ROOM_VISIT_RESPONSE_WINDOW_SECONDS,
+            duration_seconds=run.guest_room_cleaning_seconds,
+            remaining_seconds=run.guest_room_cleaning_seconds, open_token=housekeeper.code,
+            staff_task=task,
+        )
+        arrival = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time, kind=RoomVisitEventName.ARRIVED.value,
+            actors=[housekeeper.code], location=task.target,
+            payload={"activity_id": str(activity.pk), "task_id": task.code},
+        )
+        visit = create_room_visit_request(
+            run=run, requester=housekeeper, task=task, activity=activity,
+            requested_at=run.simulation_time, arrival_event=arrival,
+        )
+        boundary = freeze_legacy_decisions(run, person_codes=[guest.code])
+        decision = boundary.decisions.get(person=guest)
+        packet = DecisionPacket.model_validate(decision.packet)
+        allow = next(option for option in packet.options
+                     if isinstance(option, RoomVisitResponseOption)
+                     and option.action == RoomVisitResponseActionName.ALLOW)
+        decision.answer = {"option_id": allow.id}
+        decision.status = DecisionRequest.Status.ANSWERED
+        decision.save(update_fields=["answer", "status"])
+        visit_deadline = visit.deadline_at
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            retained = create_run_runtime(
+                run, owner_id=worker.owner_id, fencing_generation=worker.generation,
+            )
+            worker.runtime = retained
+            source_revision = run.revision
+            resolve_command, created = submit_run_command(
+                run.pk, idempotency_key="housekeeping-cleaning-start",
+                kind=RunCommand.Kind.RESOLVE,
+            )
+            self.assertTrue(created)
+            self.assertTrue(worker.run_once())
+
+            run.refresh_from_db()
+            activity.refresh_from_db()
+            task.refresh_from_db()
+            visit.refresh_from_db()
+            decision.refresh_from_db()
+            response = visit.responses.get(person=guest)
+            resolve_command.refresh_from_db()
+            start_event = run.events.get(kind=RoomVisitEventName.CLEANING_STARTED.value)
+            self.assertGreater(run.revision, source_revision)
+            self.assertEqual(run.simulation_time, activity.started_at)
+            self.assertIsNone(worker.runtime)
+            self.assertTrue(retained.invalidated)
+            self.assertEqual(resolve_command.status, RunCommand.Status.COMPLETE)
+            self.assertEqual(decision.status, DecisionRequest.Status.APPLIED)
+            self.assertEqual(visit.status, RoomVisitRequest.Status.RESOLVED)
+            self.assertEqual(activity.status, Activity.Status.RUNNING)
+            self.assertEqual(activity.stage, ActivityStageName.SERVICE.value)
+            self.assertEqual(activity.person_id, housekeeper.pk)
+            self.assertEqual(activity.due_at, activity.started_at + run.guest_room_cleaning_seconds)
+            self.assertEqual(activity.remaining_seconds, run.guest_room_cleaning_seconds)
+            self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+            self.assertEqual(task.owner_id, housekeeper.pk)
+            self.assertEqual(task.target_id, rooms[0].pk)
+            self.assertEqual(task.expires_at, task_expiry)
+            self.assertEqual(response.status, RoomVisitResponse.Status.ALLOWED)
+            self.assertEqual(visit.deadline_at, visit_deadline)
+            self.assertEqual(visit.causal_event.kind, RoomVisitEventName.REQUESTED.value)
+            self.assertEqual(visit.causal_event.causal_event_sequence, arrival.sequence)
+            self.assertEqual(start_event.causal_decision_id, decision.pk)
+            self.assertEqual(start_event.actors, [housekeeper.code])
+            self.assertEqual(start_event.payload, {
+                "request_id": visit.code, "task_id": task.code,
+                "activity_id": str(activity.pk), "outcome": "all_occupants_allowed",
+            })
+
+            advance_command, created = submit_run_command(
+                run.pk, idempotency_key="housekeeping-cleaning-complete",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertTrue(created)
+            reconstructed = []
+
+            def build_runtime(current_run, **kwargs):
+                runtime = create_run_runtime(current_run, **kwargs)
+                reconstructed.append(runtime)
+                return runtime
+
+            with (patch("world.run_runtime_worker.create_run_runtime", side_effect=build_runtime),
+                  patch("world.services.freeze_decisions", side_effect=freeze_legacy_decisions)):
+                self.assertTrue(worker.run_once())
+
+            self.assertEqual(len(reconstructed), 1)
+            restored_activity = next(
+                row for row in reconstructed[0].initial_snapshot["activities"]
+                if row["id"] == activity.pk
+            )
+            restored_task = next(
+                row for row in reconstructed[0].initial_snapshot["staff_tasks"]
+                if row["id"] == task.code
+            )
+            self.assertEqual(restored_activity["status"], Activity.Status.RUNNING)
+            self.assertEqual(restored_activity["stage"], ActivityStageName.SERVICE.value)
+            self.assertEqual(restored_activity["person_id"], housekeeper.code)
+            self.assertEqual(restored_activity["due_at"], activity.started_at + run.guest_room_cleaning_seconds)
+            self.assertEqual(restored_activity["remaining_seconds"], run.guest_room_cleaning_seconds)
+            self.assertEqual(restored_task["status"], StaffTask.Status.CLAIMED)
+            self.assertEqual(restored_task["owner_person_id"], housekeeper.code)
+            self.assertEqual(restored_task["target_location_id"], task.target.code)
+            self.assertEqual(restored_task["expires_at"], task_expiry)
+            run.refresh_from_db()
+            activity.refresh_from_db()
+            task.refresh_from_db()
+            advance_command.refresh_from_db()
+            staff_completion = run.events.get(
+                kind=StaffWorkEventName.COMPLETED.value, payload__task_id=task.code,
+            )
+            activity_completion = run.events.get(
+                kind=ActivityEventName.COMPLETED.value, activity_pk=activity.pk,
+            )
+            self.assertEqual(activity.status, Activity.Status.COMPLETE)
+            self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+            self.assertEqual(advance_command.status, RunCommand.Status.COMPLETE)
+            self.assertEqual(advance_command.result["simulation_time"], activity.completed_at)
+            self.assertEqual(task.completed_at, activity.completed_at)
+            self.assertEqual(start_event.causal_event_sequence, visit.causal_event.sequence)
+            self.assertEqual(start_event.causal_decision_id, decision.pk)
+            self.assertEqual(staff_completion.actors, [housekeeper.code])
+            self.assertEqual(staff_completion.simulation_time, activity.completed_at)
+            self.assertEqual(staff_completion.payload["task_id"], task.code)
+            self.assertEqual(staff_completion.payload["activity_id"], activity.pk)
+            self.assertGreater(staff_completion.sequence, start_event.sequence)
+            self.assertEqual(activity_completion.causal_event_sequence, staff_completion.sequence)
+            self.assertEqual(activity_completion.causal_decision_id, activity.causal_decision_id)
+            self.assertEqual(run.events.filter(
+                kind=StaffWorkEventName.COMPLETED.value, payload__task_id=task.code,
+            ).count(), 1)
+        finally:
+            worker.close()
+
+    def test_worker_keeps_reconstructed_cleaning_runtime_warm_across_an_earlier_boundary(self):
+        from world.run_runtime_commands import submit_run_command
+        from world.run_runtime_worker import RunRuntimeWorker
+
+        run = create_storm_hotel_run(person_count=12, seed=202612192, provider="scripted")
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        room = run.locations.filter(party_code__gt="").order_by("code").first()
+        task = _add_room_cleaning_fixture(run, target=room)
+        run.people.filter(role=Person.Role.GUEST).update(location=run.locations.get(code="lobby"))
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = task.target
+        housekeeper.known_location_codes = list(dict.fromkeys(
+            [*housekeeper.known_location_codes, task.target.code],
+        ))
+        housekeeper.save(update_fields=["location", "known_location_codes"])
+        task.status = StaffTask.Status.CLAIMED
+        task.owner = housekeeper
+        start_event = WorldEvent.objects.create(
+            run=run, sequence=run.events.aggregate(value=Max("sequence"))["value"] + 1,
+            simulation_time=run.simulation_time, kind=StaffWorkEventName.ACCEPTED.value,
+            actors=[housekeeper.code], location=task.target,
+            payload={"task_id": task.code, "task_code": task.template_code},
+        )
+        task.causal_event = start_event
+        task.save(update_fields=["status", "owner", "causal_event"])
+        cleaning = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.RUNNING, origin=task.target, target=task.target,
+            route=[], route_index=0, stage=ActivityStageName.SERVICE.value,
+            created_sequence=1, started_at=run.simulation_time,
+            due_at=run.simulation_time + 600, duration_seconds=600, remaining_seconds=600,
+            open_token=housekeeper.code, staff_task=task,
+        )
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        lounge = run.locations.get(code="lounge")
+        guest.location = lounge
+        guest.save(update_fields=["location"])
+        short_activity = Activity.objects.create(
+            run=run, person=guest, kind=ActivityKindName.PERSONAL_ACTIVITY.value,
+            activity_code=ActivityName.READ.value, status=Activity.Status.RUNNING,
+            origin=lounge, target=lounge, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=2,
+            started_at=run.simulation_time, due_at=run.simulation_time + 300,
+            duration_seconds=300, remaining_seconds=300, open_token=guest.code,
+        )
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            runtime = create_run_runtime(
+                run, owner_id=worker.owner_id, fencing_generation=worker.generation,
+            )
+            worker.runtime = runtime
+            runtime_cleaning = next(
+                row for row in runtime.initial_snapshot["activities"]
+                if row["id"] == cleaning.pk
+            )
+            runtime_task = next(
+                row for row in runtime.initial_snapshot["staff_tasks"]
+                if row["id"] == task.code
+            )
+            self.assertEqual(runtime_cleaning["person_id"], housekeeper.code)
+            self.assertEqual(runtime_cleaning["status"], Activity.Status.RUNNING)
+            self.assertEqual(runtime_cleaning["stage"], ActivityStageName.SERVICE.value)
+            self.assertEqual(runtime_cleaning["due_at"], cleaning.due_at)
+            self.assertEqual(runtime_cleaning["remaining_seconds"], cleaning.remaining_seconds)
+            self.assertEqual(runtime_task["status"], StaffTask.Status.CLAIMED)
+            self.assertEqual(runtime_task["owner_person_id"], housekeeper.code)
+            self.assertEqual(runtime_task["target_location_id"], task.target.code)
+            self.assertEqual(runtime_task["expires_at"], task.expires_at)
+            self.assertEqual(runtime_task["causal_event_sequence"], start_event.sequence)
+            first_command, _ = submit_run_command(
+                run.pk, idempotency_key="housekeeping-warm-earlier-boundary",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            with patch("world.services.freeze_decisions", side_effect=freeze_legacy_decisions):
+                self.assertTrue(worker.run_once())
+
+            run.refresh_from_db()
+            first_command.refresh_from_db()
+            short_activity.refresh_from_db()
+            self.assertEqual(short_activity.status, Activity.Status.COMPLETE)
+            self.assertEqual(first_command.result["new_decisions"], 0)
+            self.assertFalse(runtime.invalidated)
+            self.assertIs(worker.runtime, runtime)
+            self.assertEqual(runtime.revision, run.revision)
+
+            second_command, _ = submit_run_command(
+                run.pk, idempotency_key="housekeeping-warm-cleaning-completion",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            with (patch("world.run_runtime_worker.create_run_runtime",
+                        side_effect=AssertionError("supported warm continuation rebuilt runtime")),
+                  patch("world.services.freeze_decisions", side_effect=freeze_legacy_decisions),
+                  patch.object(runtime, "advance_one_boundary", wraps=runtime.advance_one_boundary) as advance):
+                self.assertTrue(worker.run_once())
+
+            advance.assert_called_once()
+            run.refresh_from_db()
+            cleaning.refresh_from_db()
+            task.refresh_from_db()
+            second_command.refresh_from_db()
+            staff_completion = run.events.get(
+                kind=StaffWorkEventName.COMPLETED.value, payload__task_id=task.code,
+            )
+            activity_completion = run.events.get(
+                kind=ActivityEventName.COMPLETED.value, activity_pk=cleaning.pk,
+            )
+            self.assertEqual(cleaning.status, Activity.Status.COMPLETE)
+            self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+            self.assertEqual(second_command.status, RunCommand.Status.COMPLETE)
+            self.assertEqual(second_command.result["simulation_time"], cleaning.completed_at)
+            self.assertEqual(activity_completion.causal_event_sequence, staff_completion.sequence)
+            self.assertEqual(run.events.filter(
+                kind=StaffWorkEventName.COMPLETED.value, payload__task_id=task.code,
+            ).count(), 1)
+        finally:
+            worker.close()
