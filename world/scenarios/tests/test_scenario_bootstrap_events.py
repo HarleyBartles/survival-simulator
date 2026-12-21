@@ -1,9 +1,19 @@
 from django.test import SimpleTestCase
 
+from world import scenario_bootstrap_events, scenario_catalog, scenario_contract, scenario_rosters
 from world.scenario import _ordered_event_specs
+from world.scenarios import bootstrap_events, catalog, contracts, rosters
 
 
 class ScenarioBootstrapEventOrderingTests(SimpleTestCase):
+    def test_root_scenario_modules_reexport_canonical_package_bindings(self):
+        self.assertIs(scenario_catalog.resolve_scenario, catalog.resolve_scenario)
+        self.assertIs(scenario_contract.ScenarioName, contracts.ScenarioName)
+        self.assertIs(scenario_rosters.STAFF_ROSTER, rosters.STAFF_ROSTER)
+        self.assertIs(scenario_bootstrap_events._ordered_event_specs,
+                      bootstrap_events._ordered_event_specs)
+        self.assertIs(_ordered_event_specs, bootstrap_events._ordered_event_specs)
+
     def test_same_time_order_uses_priority_and_key_without_overtaking_cause(self):
         events = [
             {"key": "z-parent", "time": 10, "kind": "parent", "priority": 2},

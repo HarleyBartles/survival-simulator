@@ -12,8 +12,8 @@ from world.codex import (
 from world.models import Person
 from world.restaurant_tables import DEFAULT_RESTAURANT_TABLE_CAPACITIES
 from world.scenario import MAX_SUPPORTED_PERSON_COUNT
-from world.scenario_catalog import scenarios_for_audience
-from world.scenario_contract import (
+from world.scenarios.catalog import scenarios_for_audience
+from world.scenarios.contracts import (
     DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
     DEFAULT_RECEPTION_SERVICE_CAPACITY,
     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,

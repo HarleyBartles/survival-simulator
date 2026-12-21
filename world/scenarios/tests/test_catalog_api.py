@@ -1,6 +1,9 @@
+import json
+
 from django.test import TestCase
 from django.urls import reverse
 
+from world.models import Run
 from world.scenario_catalog import SCENARIO_CATALOG, resolve_scenario
 from world.scenario_contract import ScenarioName
 
@@ -38,6 +41,31 @@ class ScenarioConfigurationAudienceTests(TestCase):
             "staff_count": 11,
             "experimental": False,
         }])
+
+    def test_setup_catalog_choice_creates_a_run_through_the_public_routes(self):
+        configuration = self.client.get(reverse("scenarios:configuration"))
+        self.assertEqual(configuration.status_code, 200)
+        default_scenarios = [item for item in configuration.json()["scenarios"] if item["default"]]
+        self.assertEqual(len(default_scenarios), 1)
+        selected_code = default_scenarios[0]["code"]
+
+        created = self.client.post(
+            reverse("runs:list"),
+            data=json.dumps({
+                "provider": "scripted",
+                "person_count": 12,
+                "scenario": selected_code,
+                "seed": 8731,
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(created.status_code, 201, created.content)
+        response_payload = created.json()
+        run = Run.objects.get(pk=response_payload["id"])
+        self.assertEqual(run.scenario, selected_code)
+        self.assertEqual(run.scenario_manifest["scenario_code"], selected_code)
+        self.assertEqual(response_payload["scenario_manifest"]["scenario_code"], selected_code)
 
     def test_tooling_audience_preserves_existing_scenario_metadata(self):
         response = self.client.get(reverse("scenarios:configuration"), {"audience": "tooling"})

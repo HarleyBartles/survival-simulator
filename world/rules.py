@@ -10,7 +10,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          IntentionChoiceOption, DecisionEnvelope, DecisionPhaseName,
                          NOTICE_CLAIM_BUNDLES,
                          PRESSURE_DEFINITIONS, SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS,
-                         meal_window_at, meal_service_windows_for, next_meal_opening_after,
+                         meal_service_windows_for,
                          PRESSURE_DEFERRAL_POLICY, PressureDeferralOption, PressureDeferralState,
                          pressure_deferral_review_interval,
                          LIVE_START,
@@ -48,7 +48,9 @@ from world.room_use import personal_room_use_allowed
 from world.staff_work.options import (
     _active_role_work_obligation, staff_work_option_projection,
 )
-from world.restaurant.decision_options import party_meal_decision_options
+from world.restaurant.decision_options import (
+    guest_meal_choice_for_location, meal_seat_wait_option, party_meal_decision_options,
+)
 from world.reception.decision_options import (
     build_reception_accommodation_options,
     build_reception_decision_options,
@@ -512,15 +514,7 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
     )
     options.extend(reception_options.options)
     if seat_wait is not None:
-        options.append(MealSeatWaitOption(
-            id=f"meal-seat-wait:{seat_wait.activity_id}:continue",
-            kind="meal_seat_wait", activity_id=seat_wait.activity_id,
-            action="continue_waiting", people_ahead=seat_wait.people_ahead,
-            deadline_at=seat_wait.deadline_at,
-            reason=(f"You are waiting for a meal seat. {seat_wait.people_ahead} people are ahead of you. "
-                    f"Your patience gives you until simulated second {seat_wait.deadline_at} to wait."),
-            label="Keep waiting for a meal seat", estimated_duration_seconds=0,
-        ))
+        options.append(meal_seat_wait_option(seat_wait))
     active_role_work_obligation = _active_role_work_obligation(
         person, staff_tasks, simulation_time, staff_break_windows,
     )
@@ -571,26 +565,25 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 continue
             if active_role_work_obligation and not definition.may_precede_due_work:
                 continue
+            if person.role == "guest" and definition.meal_service is not None:
+                options.extend(guest_meal_choice_for_location(
+                    person=person, location=location, setting_name=setting_name,
+                    activity_name=activity_name, simulation_time=simulation_time,
+                    interruption=interruption,
+                    current_activity_interruptible=current_activity_interruptible,
+                    meal_windows=meal_windows, staff_break_windows=staff_break_windows,
+                    pre_service_meal_wait_lead_seconds=pre_service_meal_wait_lead_seconds,
+                    route_duration_estimates=route_duration_estimates,
+                    duration_seconds=activity_duration_seconds(
+                        activity_name, person, simulation_time, run_seed,
+                    ),
+                ))
+                continue
             meal_service = definition.meal_service
             service_window = None
             service_location_code = None
-            pre_service_opening_at = None
-            route_duration_estimate = None
             if meal_service is not None:
-                if person.role == "guest":
-                    service_window = meal_window_at(simulation_time, meal_windows)
-                    service_location_code = meal_service.guest_location_code
-                    if service_window is None:
-                        next_opening = next_meal_opening_after(simulation_time, meal_windows)
-                        if (activity_name != ActivityName.EAT or next_opening is None
-                                or pre_service_meal_wait_lead_seconds == 0
-                                or next_opening[0] - simulation_time > pre_service_meal_wait_lead_seconds):
-                            continue
-                        pre_service_opening_at, service_window = next_opening
-                        route_duration_estimate = route_duration_estimates.get(service_location_code)
-                        if route_duration_estimate is None:
-                            continue
-                else:
+                if person.role != "guest":
                     profile = person.staff_profile
                     if (profile is None or not meal_service.requires_staff_break
                             or profile.duty_state != StaffDutyStateName.BREAK_AVAILABLE):
@@ -606,37 +599,6 @@ def build_options(person: PersonState, locations: list[dict], *, reachable_locat
                 continue
             if not any(eligibility.role == person.role and setting_name in eligibility.settings
                        for eligibility in definition.eligible_contexts):
-                continue
-            if pre_service_opening_at is not None:
-                pressure_name = definition.pressure
-                deferral = person.pressure_deferrals.get(pressure_name)
-                if deferral is not None and deferral.review_at is not None and deferral.review_at > simulation_time:
-                    continue
-                threshold = PRESSURE_DEFINITIONS[pressure_name].offers_at
-                pressure = person.needs.get(pressure_name)
-                if pressure is None or not threshold <= pressure <= 1:
-                    continue
-                intention_name = INTENTION_FOR_PRESSURE[pressure_name]
-                setting = setting_name.value
-                options.append(PreServiceMealWaitOption(
-                    id=(f"pre-service-meal-wait:{service_window.value}:"
-                        f"{pre_service_opening_at}"),
-                    kind="pre_service_meal_wait", target_location_id=service_location_code,
-                    service_window=service_window, service_location_code=service_location_code,
-                    activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
-                    interrupts_activity=interruption, intention_code=intention_name,
-                    setting=setting,
-                    reason=(f"{pressure_name.value} pressure is {pressure:.2f}, meeting threshold "
-                            f"{threshold:.2f}; the check-in meal schedule shows {service_window.value} "
-                            f"opening at simulated second {pre_service_opening_at}, within the configured "
-                            f"{pre_service_meal_wait_lead_seconds}-second look-ahead. The restaurant route "
-                            f"estimate is {route_duration_estimate} seconds. Choosing this travels and waits "
-                            "until opening; it does not place an order or reserve a seat."),
-                    label=f"Travel to the restaurant and wait for {service_window.value} service to open",
-                    estimated_duration_seconds=0,
-                    opening_at=pre_service_opening_at,
-                    route_duration_estimate_seconds=route_duration_estimate,
-                ))
                 continue
             same_location = location["id"] == person.location_id
             if definition.local_only and not same_location:

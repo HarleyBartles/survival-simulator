@@ -17,8 +17,8 @@ from world.codex import (
 )
 from world.knowledge import EvidenceKind, EvidencePredicate
 from world.models import Person
-from world.scenario_bootstrap_events import _remap_bootstrap_event_references
-from world.scenario_contract import STORM_START_EVENT_KEY
+from world.scenarios.bootstrap_events import _remap_bootstrap_event_references
+from world.scenarios.contracts import STORM_START_EVENT_KEY
 from world.bootstrap import EVENT as BOOTSTRAP_EVENT
 
 

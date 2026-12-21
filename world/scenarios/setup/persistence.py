@@ -2,7 +2,7 @@
 
 from world.codex import StaffJobName
 from world.models import Evidence, MealCookSlot, Person, StaffTask, WorldEvent
-from world.scenario_contract import LIVE_START, STORM_START
+from world.scenarios.contracts import LIVE_START, STORM_START
 from world.scenarios.initial_world_facts import build_initial_world_fact_specs
 
 

@@ -25,7 +25,7 @@ from world.room_inventory import (STAFF_ROOM_COUNT_VALUES, ROOMS_PER_FLOOR as RO
                                   make_staff_room_inventory)
 from world.restaurant_tables import (DEFAULT_RESTAURANT_TABLE_CAPACITIES,
                                      restaurant_table_definitions)
-from world.scenario_contract import (BOOTSTRAP_RULESET_ID, CAPACITY_STUDY_BOOTSTRAP_RULESET_ID,
+from world.scenarios.contracts import (BOOTSTRAP_RULESET_ID, CAPACITY_STUDY_BOOTSTRAP_RULESET_ID,
                                     LIVE_START,
                                     DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                     GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
@@ -34,10 +34,10 @@ from world.scenario_contract import (BOOTSTRAP_RULESET_ID, CAPACITY_STUDY_BOOTST
                                     STORM_START, STORM_START_EVENT_KEY as STORM_START_EVENT_KEY,
                                     ScenarioName)
 from world.run_schedule import resolve_run_schedule
-from world.scenario_catalog import SCENARIO_NAMES, resolve_scenario
+from world.scenarios.catalog import SCENARIO_NAMES, resolve_scenario
 from world.scenarios.manifest import scenario_manifest_for_preset
 from world.people.roster_validation import StaffRosterEntry, analyze_staff_roster
-from world.scenario_bootstrap_events import (
+from world.scenarios.bootstrap_events import (
     _BOOTSTRAP_EVENT_REFERENCE_FIELDS as _BOOTSTRAP_EVENT_REFERENCE_FIELDS,
     _event,
     _merge_capacity_study_bootstrap_lanes,
@@ -47,7 +47,7 @@ from world.scenario_bootstrap_events import (
 )
 from world.scenarios.bootstrap_inputs import build_scenario_bootstrap_inputs
 from world.scenarios.initial_world_facts import build_initial_world_fact_specs
-from world.scenario_rosters import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
+from world.scenarios.rosters import (MANAGEMENT_COVERAGE_CONTROL_SCENARIO,
                                     MANAGEMENT_COVERAGE_EXPERIMENTAL_SCENARIO,
                                     MANAGEMENT_COVERAGE_PERSON_COUNT,
                                     MANAGEMENT_COVERAGE_SCENARIOS, MINIMUM_PERSON_COUNT,

@@ -6811,6 +6811,139 @@ class RunRuntimeRevisionReconciliationTests(TestCase):
 class RunRuntimeHousekeepingSqlJourneyTests(TransactionTestCase):
     reset_sequences = True
 
+    def test_actorless_cutoff_task_is_reviewed_before_warm_runtime_expiry(self):
+        from world.run_runtime_commands import submit_run_command
+        from world.run_runtime_worker import RunRuntimeWorker
+
+        run = create_run(person_count=12, seed=202612194, provider="scripted")
+        initial_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        if initial_boundary and initial_boundary.status not in (
+                Boundary.Status.APPLIED, Boundary.Status.STALE):
+            for request in initial_boundary.decisions.select_related("person").order_by("person_id"):
+                packet = DecisionPacket.model_validate(request.packet)
+                request.answer = {"option_id": packet.options[0].id}
+                request.status = DecisionRequest.Status.ANSWERED
+                request.save(update_fields=["answer", "status"])
+            _apply_boundary(initial_boundary.pk)
+
+        room = run.locations.filter(party_code__gt="").order_by("code").first()
+        lounge = run.locations.get(code="lounge")
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        run.people.filter(role=Person.Role.GUEST).update(location=lounge, hunger=0, thirst=0,
+                                                          fatigue=0, recreation=0,
+                                                          perceived_danger=0)
+        guest.location = room
+        guest.save(update_fields=["location"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.known_location_codes = list(dict.fromkeys(
+            [*housekeeper.known_location_codes, room.code],
+        ))
+        housekeeper.staff_schedule_code = StaffScheduleName.R_NIGHT_HOUSEKEEPER.value
+        housekeeper.save(update_fields=["location", "known_location_codes", "staff_schedule_code"])
+        night_schedules = {
+            StaffJobName.HOTEL_MANAGER: StaffScheduleName.COVERAGE_LATE_MANAGER,
+            StaffJobName.DEPUTY_MANAGER: StaffScheduleName.R_NIGHT_DEPUTY,
+            StaffJobName.RECEPTIONIST: StaffScheduleName.R_NIGHT_RECEPTION,
+            StaffJobName.COOK: StaffScheduleName.R_OVERNIGHT_COOK,
+            StaffJobName.HEAD_CHEF: StaffScheduleName.R_OVERNIGHT_HEAD_CHEF,
+            StaffJobName.RESTAURANT_BAR_ATTENDANT: StaffScheduleName.R_NIGHT_RESTBAR,
+            StaffJobName.SECURITY_OFFICER: StaffScheduleName.R_NIGHT_SECURITY,
+            StaffJobName.HOUSEKEEPER: StaffScheduleName.R_NIGHT_HOUSEKEEPER,
+            StaffJobName.MAINTENANCE_TECHNICIAN: StaffScheduleName.R_NIGHT_MAINTENANCE,
+            StaffJobName.FIRST_AID_ATTENDANT: StaffScheduleName.R_NIGHT_FIRSTAID,
+        }
+        for staff in run.people.filter(role=Person.Role.STAFF):
+            staff.staff_schedule_code = night_schedules[StaffJobName(staff.job_code)]
+            staff.save(update_fields=["staff_schedule_code"])
+        run.people.update(intention="", hunger=0, thirst=0, fatigue=0, recreation=0,
+                          perceived_danger=0)
+        Activity.objects.filter(run=run, status__in=OPEN_ACTIVITY_STATUSES).update(
+            status=Activity.Status.CANCELLED, open_token=None,
+        )
+        cutoff = 2 * SECONDS_PER_DAY + 6 * 3_600
+        run.simulation_time = cutoff - 1
+        run.status = Run.Status.RUNNING
+        run.observation_end_seconds = None
+        run.observation_boundary_pending_at = None
+        run.history_contract_version = None
+        run.history_coverage_from = None
+        run.history_coverage_through = None
+        run.history_coverage_through_sequence = None
+        run.save(update_fields=[
+            "simulation_time", "status", "observation_end_seconds",
+            "observation_boundary_pending_at", "history_contract_version",
+            "history_coverage_from", "history_coverage_through",
+            "history_coverage_through_sequence",
+        ])
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            warm = create_run_runtime(
+                run, owner_id=worker.owner_id, fencing_generation=worker.generation,
+            )
+            worker.runtime = warm
+            command, created = submit_run_command(
+                run.pk, idempotency_key="actorless-housekeeping-generation",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertTrue(created)
+            self.assertTrue(worker.run_once())
+            command.refresh_from_db()
+            run.refresh_from_db()
+            self.assertEqual(command.status, RunCommand.Status.COMPLETE, command.error_code)
+            self.assertEqual(command.result["simulation_time"], cutoff)
+            self.assertEqual(command.result["new_decisions"], 0)
+            self.assertIs(worker.runtime, warm)
+            self.assertFalse(warm.invalidated)
+
+            task = run.staff_tasks.get(
+                target=room,
+                template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+                available_at=cutoff,
+            )
+            available = run.events.get(
+                kind=StaffWorkEventName.AVAILABLE.value, payload__task_id=task.code,
+            )
+            self.assertEqual(available.actors, [])
+            self.assertEqual(task.expires_at, cutoff + SECONDS_PER_DAY)
+            self.assertNotIn(task.code, {item["id"] for item in warm.initial_snapshot["staff_tasks"]})
+
+            review_command, created = submit_run_command(
+                run.pk, idempotency_key="actorless-housekeeping-next-review",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertTrue(created)
+            with patch.object(
+                    warm, "reconcile_committed_meal_preparations",
+                    wraps=warm.reconcile_committed_meal_preparations,
+            ) as reconcile_meal_projection:
+                self.assertTrue(worker.run_once())
+            review_command.refresh_from_db()
+            run.refresh_from_db()
+            self.assertEqual(review_command.status, RunCommand.Status.COMPLETE,
+                             review_command.error_code)
+            self.assertGreater(review_command.result["new_decisions"], 0)
+            reconcile_meal_projection.assert_not_called()
+            self.assertIsNone(worker.runtime)
+            self.assertTrue(warm.invalidated)
+
+            review_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+            decision = review_boundary.decisions.get(person=housekeeper)
+            packet = DecisionPacket.model_validate(decision.packet)
+            work_intention = next(
+                option for option in packet.options
+                if isinstance(option, IntentionChoiceOption)
+                and option.intention_code == IntentionName.DO_WORK
+            )
+            self.assertIn(
+                "task-category:guest_room_cleaning:accept",
+                work_intention.feasible_action_ids,
+                packet.model_dump(mode="json"),
+            )
+        finally:
+            worker.close()
+
     def test_worker_cutoff_carries_incomplete_history_obligation_in_sql(self):
         from world.run_runtime_commands import submit_run_command
         from world.run_runtime_worker import RunRuntimeWorker
