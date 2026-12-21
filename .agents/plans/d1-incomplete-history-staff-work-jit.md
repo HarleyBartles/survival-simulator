@@ -2,7 +2,7 @@
 
 > **For agentic workers:** use the repository's plan execution guidance. This is one capability-sized slice; do not create helper-level plans.
 
-**Goal:** Move the person-scoped guest meal-choice projection out of the general D1 composer into the restaurant domain while preserving its frozen options, order, eligibility, and applied outcome.
+**Goal:** Move the person-scoped guest meal-choice projection out of the general D1 composer into the restaurant domain while preserving its frozen options, order, eligibility, and applied Activity outcome.
 
 **Architecture:** `world.rules.build_options` remains the general composer and owns common boundary composition and packet freezing. A pure restaurant-owned projection consumes the current person's already-scoped facts and typed meal schedule context, producing guest meal-seat-wait, pre-service-wait, and ordinary eat choices at the same composition points and in the same order as today. Choice application continues through the existing public service path; the restaurant package owns meal-specific revalidation already present in `meal_wait_choices.py`, while generic Run transaction, choice freeze, and Activity persistence stay unchanged.
 
@@ -26,7 +26,7 @@
 - A guest cannot receive a meal option based on a restaurant the owner does not know, cannot reach, or cannot access.
 - Closed/open meal windows and lead-time/route evidence select the correct typed option without generating an order early.
 - Refactoring does not reorder guest meal choices relative to other frozen D1 options or change stable IDs.
-- A selected frozen eat option reaches a real persisted meal-service outcome through the existing public application path.
+- A selected frozen eat option reaches a real persisted Activity through the existing boundary-application path; downstream order creation remains covered by the existing service-entry test.
 
 ## Exact-base source and artifact audit
 
@@ -42,7 +42,7 @@ Existing behavior evidence includes `world/test_rules.py::MealWindowEligibilityT
 
 1. For a guest, preserve the existing set and relative order of restaurant meal-seat continuation, pre-service wait, and ordinary eat choices in the frozen packet. Preserve stable IDs, typed fields, window, opening time, route estimate, intention, activity code and reasons.
 2. Meal options remain owner-scoped and require current owner-specific location knowledge, route reachability and role access through the general composer. A closed window may offer a pre-service wait only when the setting enables it, the next opening is inside the configured lead, the owner has the required pressure, and the current route estimate exists. An open window offers voluntary eat. Pre-service wait alone creates neither `MealRequest` nor seat claim.
-3. Preserve decision phase and frozen-packet semantics. The selected ordinary eat choice remains associated with the same frozen `DecisionRequest`; application starts the same eat Activity with the selected service window. At service entry, existing mechanics create one owner-scoped request with causal decision/event links and no duplicate order.
+3. Preserve decision phase and frozen-packet semantics. The selected ordinary eat choice remains associated with the same frozen `DecisionRequest`; boundary application starts the same eat Activity with the selected service window and causal decision. It creates no order at choice time. Existing service-entry coverage in `world/test_services.py` remains unchanged and owns the separate atomic request-creation contract.
 4. Keep staff break meal options, party-meal choices, and all non-meal activity choices unchanged. Preserve all existing focused eligibility/application tests unless the audit proves exact duplication; do not weaken distinct route, access, timing, owner-scope, stale-choice, interruption or no-premature-order coverage.
 5. The new applied-outcome test must be sensitive to the restaurant projection actually contributing the frozen eat option. Temporarily suppress that projected option, confirm the journey fails because the expected frozen choice is absent, restore it and rerun green.
 
@@ -50,7 +50,7 @@ Existing behavior evidence includes `world/test_rules.py::MealWindowEligibilityT
 
 1. Finish the source map of `build_options` and compare exact old/new composition points and output order. Confirm the projection input is only the current person's facts and there are no DB queries or cross-domain imports.
 2. Commit this capability plan and obtain fresh exact-plan review before production or test behavior edits.
-3. Implement the pure restaurant-owned projection and wire it into `world.rules.build_options`, keeping common location filtering and general packet construction in `rules.py`. Add a restaurant-package frozen-choice-to-persisted-outcome test using only the existing public service boundary. Leave `world/test_services.py` untouched.
+3. Implement the pure restaurant-owned projection and wire it into `world.rules.build_options`, keeping common location filtering and general packet construction in `rules.py`. Add a restaurant-package frozen-choice-to-persisted-Activity test using the existing boundary-application path. Leave `world/test_services.py` untouched.
 4. Run `python manage.py test world.test_rules world.restaurant.test_meal_wait_choices` and the new/changed restaurant journey test (or the smallest equivalent module command). Run Django checks and `git diff --check` if available. Apply the targeted temporary suppression mutation to the projected eat choice, observe the journey fail for the intended missing option, restore source, and rerun the focused suite.
 5. Request a fresh read-only exact-diff review, fix any findings, rerun affected checks, and hand the reviewed commit chain, exact base/head, mutation evidence, retained-test map and resource status to the manager for the rolling integration.
 
