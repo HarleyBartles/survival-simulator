@@ -92,7 +92,6 @@ Exact source base for this refresh: `main@05cdbcfe1c49e9e7ff56806159dfb6ba23b95e
 ### Custody classification for this successor
 
 - Keep this scenario-definition plan live. Catalog/resolver and manifest/version persistence are complete, but generation/ruleset follow-up, richer supported setup choices and one-at-a-time product/study adoption remain future scope below.
-- Retire `.agents/plans/notice-physical-observation-domain-jit.md` in this first successor plan commit. PR #377 contains its complete `world.notices.observations` implementation/facade and test-package move. ADR-0046 and ADR-0050 plus the feature map and `docs/v2/codex-and-personal-knowledge-design.md` carry the durable source/privacy boundaries; candidate-backed packet semantics remain explicitly deferred. An exact repository search found no inbound links to this child JIT.
 - Keep the Stage 6 roster-first and profiler/evidence plans, the broader world-services lifecycle plan, and the manager-owned source decomposition plan. Their independent study, provenance, provider and runtime scope is not completed by this package move.
 - The completed scenario-run-construction JIT was already retired by PR #373; do not recreate it. The constructor rollback acceptance it carried is now present in the current scenario bootstrap test suite.
 
