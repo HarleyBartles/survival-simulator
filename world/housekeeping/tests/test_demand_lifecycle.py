@@ -339,6 +339,89 @@ class HousekeepingDemandLifecycleTests(
         self.assertEqual(released.payload["task_action"], StaffWorkActionName.RELEASE.value)
 
 
+    def test_releasing_paused_cleaning_without_demand_closes_the_obligation(self):
+        run = create_storm_hotel_run(person_count=12, seed=202612381, provider="scripted")
+        room = run.locations.filter(code__startswith="room-").order_by("code").first()
+        room.party_code = "release-test-room"
+        room.save(update_fields=["party_code"])
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.known_location_codes = sorted(set(housekeeper.known_location_codes) | {room.code})
+        housekeeper.save(update_fields=["location", "known_location_codes"])
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        guest.location = room
+        guest.save(update_fields=["location"])
+        at = SECONDS_PER_DAY + 12 * 3_600
+        run.simulation_time = at
+        run.history_contract_version = 1
+        run.history_coverage_from = 0
+        run.history_coverage_through = at
+        run.save(update_fields=["simulation_time", "history_contract_version", "history_coverage_from",
+                                "history_coverage_through"])
+        WorldEvent.objects.create(
+            run=run, sequence=(run.events.aggregate(value=Max("sequence"))["value"] or 0) + 1,
+            simulation_time=at - 601, kind=StaffWorkEventName.COMPLETED.value,
+            actors=[housekeeper.code], location=room,
+            payload={"task_code": StaffWorkName.GUEST_ROOM_CLEANING.value,
+                     "reason": "fixture_completed_before_guest_demand"},
+        )
+        run.history_coverage_through_sequence = run.events.aggregate(value=Max("sequence"))["value"] or 0
+        run.save(update_fields=["history_coverage_through_sequence"])
+        task = StaffTask.objects.create(
+            run=run, code="released-cleaning-without-demand",
+            template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=StaffTask.Status.PAUSED, target=room, available_at=at - 600,
+            expires_at=at + 3_600, owner=housekeeper,
+        )
+        activity = Activity.objects.create(
+            run=run, person=housekeeper, kind=ActivityKindName.STAFF_WORK.value,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.INTERRUPTED, origin=room, target=room, route=[], route_index=0,
+            stage=ActivityStageName.SERVICE.value, created_sequence=1,
+            started_at=at - 300, due_at=at + 300, duration_seconds=600,
+            remaining_seconds=300, interrupted_at=at - 60, open_token=None, staff_task=task,
+        )
+        boundary = freeze_legacy_decisions(run, person_codes=[housekeeper.code])
+        request = boundary.decisions.get(person=housekeeper)
+        packet = DecisionPacket.model_validate(request.packet)
+        release_options = [option for option in packet.options
+                           if isinstance(option, StaffWorkOption)
+                           and option.task_id == task.code
+                           and option.action == StaffWorkActionName.RELEASE]
+        self.assertTrue(release_options, (
+            f"No RELEASE option for task {task.code}; person location={housekeeper.location_id}, "
+            f"known={housekeeper.known_location_codes}, options={packet.options!r}"
+        ))
+        release = release_options[0]
+        request.answer = {"option_id": release.id}
+        request.status = DecisionRequest.Status.ANSWERED
+        request.save(update_fields=["answer", "status"])
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+
+        _apply_boundary(boundary.pk)
+
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        self.assertEqual(task.status, StaffTask.Status.EXPIRED)
+        self.assertIsNone(task.owner_id)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(activity.staff_task_id, task.pk)
+        self.assertEqual(run.staff_tasks.filter(
+            target=room, template_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status__in=(StaffTask.Status.SCHEDULED, StaffTask.Status.AVAILABLE,
+                        StaffTask.Status.OFFERED, StaffTask.Status.CLAIMED, StaffTask.Status.PAUSED),
+        ).count(), 0)
+        released = run.events.get(kind=StaffWorkEventName.RELEASED.value,
+                                  causal_decision=request)
+        missed = run.events.get(kind="housekeeping_clean_missed", payload__task_id=task.code)
+        self.assertEqual(missed.causal_event_sequence, released.sequence)
+        self.assertEqual(missed.payload["reason"], "voluntary_release_no_demand")
+        self.assertNotIn("failure_event_sequence", missed.payload)
+        self.assertEqual(missed.actors, [housekeeper.code])
+        self.assertEqual(missed.sequence, released.sequence + 1)
+
+
     def test_running_cleaning_continues_at_cutoff_even_without_current_demand(self):
         run = create_run(person_count=12, seed=20261232, provider="scripted")
         room = run.locations.filter(code__startswith="room-").order_by("code").first()

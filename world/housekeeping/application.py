@@ -6,11 +6,18 @@ from typing import Callable
 from world.codex import (
     RoomVisitAccessOption,
     RoomVisitResponseOption,
+    StaffWorkActionName,
     StaffWorkEventName,
     StaffWorkName,
     StaffWorkOption,
 )
-from world.models import DecisionRequest, Person, Run, WorldEvent
+from world.activity_status import OPEN_ACTIVITY_STATUSES
+from world.housekeeping.rollover import (
+    close_housekeeping_task,
+    history_coverage_complete,
+    room_has_current_demand,
+)
+from world.models import DecisionRequest, Person, Run, StaffTask, WorldEvent
 from world.staff_work.task_choices import StaffWorkTaskChoiceCollaborators
 
 
@@ -161,8 +168,51 @@ def apply_housekeeping_boundary_choice(
         event_actors=choice.event_actors, option_payload=choice.option_payload,
         collaborators=choice.collaborators.staff_work_task_choice,
     )
+    next_event_sequence = result.next_event_sequence
+    if selected.action == StaffWorkActionName.RELEASE:
+        task = StaffTask.objects.select_for_update().select_related("owner", "target").get(
+            run=run, code=selected.task_id,
+        )
+        if (task.status == StaffTask.Status.AVAILABLE
+                and not room_has_current_demand(
+                    run,
+                    task.target,
+                    run.simulation_time,
+                    history_complete=history_coverage_complete(run, run.simulation_time),
+                )):
+            release_event = WorldEvent.objects.filter(
+                run=run,
+                sequence=result.next_event_sequence - 1,
+                kind=StaffWorkEventName.RELEASED.value,
+                causal_decision=choice.decision,
+                payload__task_id=task.code,
+            ).first()
+            if release_event is None:
+                raise ValueError("housekeeping release did not persist its causal event")
+
+            sequence = result.next_event_sequence
+
+            def next_sequence(_run):
+                nonlocal sequence
+                allocated = sequence
+                sequence += 1
+                return allocated
+
+            closed = close_housekeeping_task(
+                run,
+                task,
+                at=run.simulation_time,
+                next_event_sequence=next_sequence,
+                replacement_task_code=None,
+                open_activity_statuses=OPEN_ACTIVITY_STATUSES,
+                closure_reason="voluntary_release_no_demand",
+                causal_event=release_event,
+                closure_actors=[person.code],
+            )
+            if closed is not None:
+                next_event_sequence = sequence
     return HousekeepingBoundaryResult(
-        next_event_sequence=result.next_event_sequence,
+        next_event_sequence=next_event_sequence,
         next_activity_sequence=result.next_activity_sequence,
         created_activity_count=result.created_activity_count,
         retry_person_codes=frozenset(result.retry_person_codes),

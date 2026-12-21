@@ -208,7 +208,8 @@ def reconcile_failed_cleaning_tasks(run, *, at, next_event_sequence, open_activi
 
 def close_housekeeping_task(run, task, *, at, next_event_sequence,
                             replacement_task_code, open_activity_statuses,
-                            closure_reason=None, failure_event=None):
+                            closure_reason=None, failure_event=None,
+                            causal_event=None, closure_actors=None):
     """Close one non-running obligation and preserve its causal cancellation order."""
     if run.events.filter(
             simulation_time=at,
@@ -219,14 +220,16 @@ def close_housekeeping_task(run, task, *, at, next_event_sequence,
     reason = (closure_reason or ("daily_demand_replaced" if replacement_task_code
                                  else "daily_demand_closed_no_demand"))
     activity_reason = "housekeeping_task_replaced" if replacement_task_code else reason
+    causal_parent = causal_event or failure_event
     causal = WorldEvent.objects.create(
         run=run,
         sequence=next_event_sequence(run),
         simulation_time=at,
         kind=HousekeepingDemandEventName.MISSED.value,
-        actors=[task.owner.code] if task.owner_id else [],
+        actors=(closure_actors if closure_actors is not None else
+                [task.owner.code] if task.owner_id else []),
         location=task.target,
-        causal_event_sequence=failure_event.sequence if failure_event else None,
+        causal_event_sequence=causal_parent.sequence if causal_parent else None,
         payload={
             "task_id": task.code,
             "reason": reason,
