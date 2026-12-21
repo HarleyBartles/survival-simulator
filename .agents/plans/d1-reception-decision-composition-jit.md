@@ -33,4 +33,3 @@ Before source edits, obtain fresh independent exact-plan review of this committe
 - The existing reception choice/application behavior, events, evidence, replay and persistence are unchanged.
 - Focused tests and mutation proof pass as described; exact diff review is PASS.
 - Stop and report before editing if source inspection reveals a required query, event/application change, new callback contract, or ownership conflict with reception choice application or Run orchestration.
-
