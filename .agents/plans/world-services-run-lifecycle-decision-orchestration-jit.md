@@ -14,7 +14,7 @@ This workstream does not move the complete `create_run`, `freeze_decisions`, `ad
 
 ## Exact-base source map and ownership
 
-PR #356 merged the typed notice-observation writer and guest notice-read materializer into `world/notice_observations.py`, with thin service adapters and the enclosing `advance_run` transaction/order unchanged. Existing behavior tests cover causal READ events, explicit observation, interpretation Evidence, failure/recovery, privacy, same-boundary post identity and real-engine completion. The completed child JIT is retired in this successor; this lifecycle plan retains the durable ownership summary.
+PR #356 historically merged the typed notice-observation writer and guest notice-read materializer into `world/notice_observations.py`, with thin service adapters and the enclosing `advance_run` transaction/order unchanged. The later behavior-preserving package move places current implementation ownership in `world/notices/observations.py`; `world/notice_observations.py` remains a compatibility facade. Existing behavior tests cover causal READ events, explicit observation, interpretation Evidence, failure/recovery, privacy, same-boundary post identity and real-engine completion. The completed child JIT is retired in this successor; this lifecycle plan retains the durable ownership summary.
 
 ### First batch: continuation and reconstruction
 
