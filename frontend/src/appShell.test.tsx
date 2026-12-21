@@ -141,6 +141,8 @@ test('simulation shell and its single playback loop survive dashboard navigation
     await user.selectOptions(screen.getByRole('combobox', { name: 'SCENARIO' }), 'management_coverage_control')
     await user.selectOptions(screen.getByRole('combobox', { name: 'STAFF BEDROOMS' }), '6')
     expect(screen.getByRole('checkbox', { name: /TIME-SHARE STAFF ROOMS/ })).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: /TIME-SHARE STAFF ROOMS/ }))
+    await user.type(screen.getByRole('spinbutton', { name: /SEED/ }), '7315')
     await user.selectOptions(screen.getByLabelText('RUN'), '42')
     expect(await screen.findByRole('heading', { name: 'Storm shelter' })).toBeVisible()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -165,7 +167,14 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(cleaningDurationSelect).toHaveValue('900')
     await user.click(screen.getByRole('button', { name: /New simulation/ }))
     expect(await screen.findByRole('option', { name: /Run 43/ })).toBeInTheDocument()
-    expect(createBodies[0].guest_room_cleaning_seconds).toBe(900)
+    expect(createBodies[0]).toMatchObject({
+      scenario: 'management_coverage_control',
+      person_count: 112,
+      staff_room_count: 6,
+      staff_room_time_sharing_enabled: true,
+      seed: 7315,
+      guest_room_cleaning_seconds: 900,
+    })
     await user.selectOptions(screen.getByRole('combobox', {
       name: /Sandbox setting: guest room cleaning duration/,
     }), '300')

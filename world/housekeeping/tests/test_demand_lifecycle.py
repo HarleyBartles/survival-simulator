@@ -90,7 +90,7 @@ class HousekeepingDemandLifecycleTests(
         self.assertEqual(selected.pk, overdue_task.pk)
 
 
-    def test_housekeeping_round_creates_one_deterministic_task_per_guest_room(self):
+    def test_housekeeping_round_creates_one_named_task_per_guest_room(self):
         run = create_run(person_count=20, seed=20261230, provider="scripted")
         rooms = set(Location.objects.filter(run=run, code__startswith="room-").exclude(party_code="")
                     .values_list("code", flat=True))
