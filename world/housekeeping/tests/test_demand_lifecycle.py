@@ -6,7 +6,8 @@ from django.test import TestCase
 
 from world.codex import (
     ActivityEventName, ActivityFailureReason, ActivityKindName, ActivityStageName, DecisionPacket,
-    PersonHistoryEventName, RoomVisitEventName, RoomVisitPurposeName, StaffJobName, StaffScheduleName,
+    IntentionChoiceOption, IntentionName, PersonHistoryEventName, RoomVisitEventName,
+    RoomVisitPurposeName, StaffJobName, StaffScheduleName,
     StaffWorkActionName,
     StaffWorkCommitmentName, StaffWorkEventName, StaffWorkName, StaffWorkOfferStatusName,
     StaffWorkOption,
@@ -588,8 +589,17 @@ class HousekeepingDemandLifecycleTests(
         self.assertEqual(missed.get().payload["reason"], "daily_demand_closed_no_demand")
 
 
-    def test_paused_cleaning_with_unknown_history_carries_same_obligation_once(self):
+    def test_paused_cleaning_with_unknown_history_replays_and_completes_fresh_activity_once(self):
         run = create_run(person_count=12, seed=202612331, provider="scripted")
+        initial_boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
+        if initial_boundary and initial_boundary.status not in (
+                Boundary.Status.APPLIED, Boundary.Status.STALE):
+            for request in initial_boundary.decisions.select_related("person").order_by("person_id"):
+                packet = DecisionPacket.model_validate(request.packet)
+                request.answer = {"option_id": packet.options[0].id}
+                request.status = DecisionRequest.Status.ANSWERED
+                request.save(update_fields=["answer", "status"])
+            _apply_boundary(initial_boundary.pk)
         occupied_room_ids = set(run.people.filter(
             role=Person.Role.GUEST, location__party_code__gt="",
         ).values_list("location_id", flat=True))
@@ -705,6 +715,136 @@ class HousekeepingDemandLifecycleTests(
         ).count(), 1)
         task.refresh_from_db()
         self.assertEqual(task.pk, original_task_id)
+        self.assertEqual(StaffTask.objects.filter(run=run, target=room,
+                                                  template_code=task.template_code).count(), 1)
+
+        # Rebuild from SQL, replay the same cutoff, then use the carried task
+        # through a real D1 packet rather than resuming the old Activity.
+        run.refresh_from_db()
+        cutoff_runtime = create_run_runtime(run)
+        restored_task = next(
+            row for row in cutoff_runtime.initial_snapshot["staff_tasks"]
+            if row["id"] == task.code
+        )
+        self.assertEqual(restored_task["status"], StaffTask.Status.AVAILABLE)
+        _ensure_housekeeping_work(run)
+        self.assertEqual(run.events.filter(
+            simulation_time=tick, kind=StaffWorkEventName.AVAILABLE.value,
+            payload__task_id=task.code,
+            payload__reason="unfinished_paused_attempt_carried_forward",
+        ).count(), 1)
+
+        run.status = run.Status.RUNNING
+        run.save(update_fields=["status"])
+        run.people.update(hunger=0, thirst=0, fatigue=0, recreation=0, perceived_danger=0)
+        replacement_housekeeper = Person.objects.create(
+            run=run, code="unknown-history-replacement-housekeeper",
+            name="Replacement Housekeeper", role=Person.Role.STAFF,
+            job_code=StaffJobName.HOUSEKEEPER.value,
+            staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
+            supervisor=housekeeper.supervisor, age=housekeeper.age, gender=housekeeper.gender,
+            conditions=housekeeper.conditions, location=room,
+            known_location_codes=[room.code],
+        )
+
+        intention_boundary = freeze_legacy_decisions(
+            run, person_codes=[replacement_housekeeper.code],
+        )
+        self.assertIsNotNone(intention_boundary)
+        intention_request = intention_boundary.decisions.get(person=replacement_housekeeper)
+        intention_packet = DecisionPacket.model_validate(intention_request.packet)
+        task_accepts = [option for option in intention_packet.options
+                        if isinstance(option, StaffWorkOption)
+                        and option.action == StaffWorkActionName.ACCEPT
+                        and (option.task_id == task.code
+                             or task.code in (option.candidate_task_ids or []))]
+        if not task_accepts:
+            do_work = next((option for option in intention_packet.options
+                            if isinstance(option, IntentionChoiceOption)
+                            and option.intention_code == IntentionName.DO_WORK), None)
+            self.assertIsNotNone(do_work, intention_packet.model_dump(mode="json"))
+            intention_request.answer = {"option_id": do_work.id}
+            intention_request.status = DecisionRequest.Status.ANSWERED
+            intention_request.save(update_fields=["answer", "status"])
+            _apply_boundary(intention_boundary.pk)
+            action_boundary = freeze_legacy_decisions(
+                run, person_codes=[replacement_housekeeper.code],
+            )
+            action_request = action_boundary.decisions.get(person=replacement_housekeeper)
+            action_packet = DecisionPacket.model_validate(action_request.packet)
+        else:
+            action_boundary = intention_boundary
+            action_request = intention_request
+            action_packet = intention_packet
+        accepts = [option for option in action_packet.options
+                   if isinstance(option, StaffWorkOption)
+                   and option.action == StaffWorkActionName.ACCEPT
+                   and (option.task_id == task.code
+                        or task.code in (option.candidate_task_ids or []))]
+        self.assertTrue(accepts, action_packet.model_dump(mode="json"))
+        action_request.answer = {"option_id": accepts[0].id}
+        action_request.status = DecisionRequest.Status.ANSWERED
+        action_request.save(update_fields=["answer", "status"])
+        _apply_boundary(action_boundary.pk)
+
+        task.refresh_from_db()
+        old_activity_id = activity.pk
+        new_activity = Activity.objects.get(
+            run=run, person=replacement_housekeeper, staff_task=task,
+            activity_code=StaffWorkName.GUEST_ROOM_CLEANING.value,
+            status=Activity.Status.RUNNING,
+        )
+        self.assertNotEqual(new_activity.pk, old_activity_id)
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        self.assertEqual(new_activity.duration_seconds, run.guest_room_cleaning_seconds)
+        self.assertEqual(new_activity.due_at,
+                         new_activity.started_at + run.guest_room_cleaning_seconds)
+        self.assertEqual(task.status, StaffTask.Status.CLAIMED)
+        self.assertEqual(task.owner_id, replacement_housekeeper.pk)
+        self.assertEqual(StaffTask.objects.filter(run=run, target=room,
+                                                  template_code=task.template_code).count(), 1)
+
+        completion_runtime = create_run_runtime(run)
+        restored_activity = next(
+            row for row in completion_runtime.initial_snapshot["activities"]
+            if row["id"] == new_activity.pk
+        )
+        self.assertEqual(restored_activity["status"], Activity.Status.RUNNING)
+        self.assertEqual(restored_activity["due_at"], new_activity.due_at)
+        result = advance_run(run, runtime=completion_runtime)
+        for _ in range(100):
+            new_activity.refresh_from_db()
+            if new_activity.status == Activity.Status.COMPLETE:
+                break
+            pending = Boundary.objects.filter(run=run).order_by("-sequence").first()
+            if pending and pending.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
+                for request in pending.decisions.select_related("person").order_by("person_id"):
+                    packet = DecisionPacket.model_validate(request.packet)
+                    request.answer = {"option_id": packet.options[0].id}
+                    request.status = DecisionRequest.Status.ANSWERED
+                    request.save(update_fields=["answer", "status"])
+                _apply_boundary(pending.pk)
+            result = advance_run(run)
+
+        new_activity.refresh_from_db()
+        self.assertEqual(
+            new_activity.status, Activity.Status.COMPLETE,
+            "the accepted fresh cleaning Activity must reach its persisted completion",
+        )
+        task.refresh_from_db()
+        activity.refresh_from_db()
+        new_activity.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(result["simulation_time"], new_activity.due_at)
+        self.assertEqual(task.status, StaffTask.Status.COMPLETE)
+        self.assertEqual(new_activity.status, Activity.Status.COMPLETE)
+        self.assertEqual(new_activity.completed_at, result["simulation_time"])
+        self.assertEqual(activity.status, Activity.Status.INTERRUPTED)
+        completion_events = [event for event in run.events.filter(
+            kind=StaffWorkEventName.COMPLETED.value,
+        ) if str(event.payload.get("activity_id")) == str(new_activity.pk)]
+        self.assertEqual(len(completion_events), 1)
+        self.assertEqual(completion_events[0].actors, [replacement_housekeeper.code])
         self.assertEqual(StaffTask.objects.filter(run=run, target=room,
                                                   template_code=task.template_code).count(), 1)
 
