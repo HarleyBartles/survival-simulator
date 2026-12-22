@@ -238,6 +238,8 @@ class V3RestaurantOrder(models.Model):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
     table = models.ForeignKey("RestaurantTable", on_delete=models.PROTECT, null=True, blank=True,
                               related_name="v3_orders")
+    cook = models.ForeignKey("Person", on_delete=models.PROTECT, null=True, blank=True,
+                             related_name="v3_cooking_orders")
     ordered_at = models.PositiveBigIntegerField(null=True, blank=True)
     preparation_due_at = models.PositiveBigIntegerField(null=True, blank=True)
     meal_outcome = models.CharField(max_length=16, blank=True, default="")

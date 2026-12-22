@@ -25,8 +25,14 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     if next_due is None:
         raise DecisionError("no_v3_timed_work", "The v3 Run has no scheduled preparation boundary")
     runtime.advance_to(next_due)
+    attended = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.PREPARING,
+        preparation_due_at=next_due, cook__location__code="kitchen",
+        person__location__code="restaurant",
+    ).values_list("pk", flat=True)
     result = commit_preparation_boundary(
         run.pk, runtime, next_due, owner_id=owner_id,
         fencing_generation=fencing_generation, command_id=command_id,
+        attended_order_ids=attended,
     )
     return runtime, result

@@ -103,7 +103,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
-            supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+            supervisor=manager, age=30, gender="unspecified", location=locations["kitchen"],
         )
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
@@ -163,7 +163,10 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 preparation_due_at=at,
             ).order_by("arrival_order", "person_id"))
             for order in orders:
-                served = order.pk in attended and order.person.location.code == "restaurant"
+                served = (
+                    order.pk in attended and order.person.location.code == "restaurant"
+                    and order.cook_id is not None and order.cook.location.code == "kitchen"
+                )
                 order.status = (V3RestaurantOrder.Status.READY if served
                                 else V3RestaurantOrder.Status.BURNED)
                 order.meal_outcome = "ready" if served else "burned"

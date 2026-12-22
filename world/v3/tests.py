@@ -76,6 +76,7 @@ class V3RestaurantTests(TestCase):
             HotelSettings(restaurant_tables=1, seed=98),
         )
         self.guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        self.cook = self.run.people.filter(job_code="cook").order_by("code").first()
         self.first = arrive(self.run.pk, self.guests[0].pk, 100, 30)
         self.waiter = arrive(self.run.pk, self.guests[1].pk, 100, 10)
 
@@ -90,7 +91,7 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
 
     def test_preparation_settles_attended_outcome_at_original_due_time(self):
-        started = start_preparation(self.first.pk, 100, 15)
+        started = start_preparation(self.first.pk, self.cook.pk, 100, 15)
         self.assertEqual(started.preparation_due_at, 115)
 
         result = settle_preparation(started.pk, 115, attended=True)
@@ -99,7 +100,7 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(result.meal_outcome, "ready")
 
     def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
-        started = start_preparation(self.first.pk, 100, 15)
+        started = start_preparation(self.first.pk, self.cook.pk, 100, 15)
         runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, "owner", 1), 100)
         restore_preparations(runtime, self.run)
 
@@ -109,7 +110,7 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(runtime.take_due_orders(115), (started.pk,))
 
     def test_due_preparation_and_exact_command_receipt_commit_under_fence(self):
-        started = start_preparation(self.first.pk, 100, 15)
+        started = start_preparation(self.first.pk, self.cook.pk, 100, 15)
         owner = uuid4()
         generation = acquire_run_lease(self.run.pk, owner)
         command, _ = submit_run_command(
@@ -134,7 +135,10 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(runtime.identity.revision, result["revision"])
 
     def test_advance_api_and_worker_commit_v3_preparation_boundary(self):
-        start_preparation(self.first.pk, 100, 15)
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        start_preparation(self.first.pk, self.cook.pk, 100, 15)
         response = self.client.post(
             reverse("runs:advance", args=[self.run.pk]), data="{}",
             content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-worker-advance",
@@ -153,5 +157,5 @@ class V3RestaurantTests(TestCase):
         self.first.refresh_from_db()
         self.assertEqual(self.run.simulation_time, 115)
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
-        self.assertEqual(self.first.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(self.first.status, V3RestaurantOrder.Status.READY)
         self.assertTrue(retained)

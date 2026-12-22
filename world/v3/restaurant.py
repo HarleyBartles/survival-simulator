@@ -3,7 +3,7 @@
 from django.db import transaction
 from django.db.models import Max
 
-from world.models import RestaurantTable, Run, V3RestaurantOrder
+from world.models import Person, RestaurantTable, Run, V3RestaurantOrder
 
 
 class RestaurantRuleError(ValueError):
@@ -47,17 +47,23 @@ def _first_free_table(run):
 
 
 @transaction.atomic
-def start_preparation(order_id: int, at: int, duration: int) -> V3RestaurantOrder:
+def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3RestaurantOrder:
     order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
     _require_v3(order.run)
     if order.status != V3RestaurantOrder.Status.SEATED:
         raise RestaurantRuleError("only a seated diner can start preparation")
+    cook = Person.objects.select_for_update().filter(
+        pk=cook_id, run=order.run, role=Person.Role.STAFF, job_code="cook",
+    ).first()
+    if cook is None or cook.location.code != "kitchen":
+        raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if duration <= 0 or at < order.run.simulation_time:
         raise RestaurantRuleError("preparation time and duration must be valid")
     order.status = V3RestaurantOrder.Status.PREPARING
+    order.cook = cook
     order.ordered_at = at
     order.preparation_due_at = at + duration
-    order.save(update_fields=["status", "ordered_at", "preparation_due_at"])
+    order.save(update_fields=["status", "cook", "ordered_at", "preparation_due_at"])
     return order
 
 
