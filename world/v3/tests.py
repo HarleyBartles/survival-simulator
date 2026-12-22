@@ -4,10 +4,11 @@ from uuid import uuid4
 import json
 from unittest.mock import patch
 
-from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3RestaurantOrder
+from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingObligation, V3RestaurantOrder
 from world.decision import DecisionError
 from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
+from world.v3.housekeeping import claim_room_obligation, select_room_obligation
 from world.v3.persistence import commit_preparation_boundary, create_run
 from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
 from world.v3.restaurant_runtime import restore_preparations
@@ -84,6 +85,7 @@ class V3RunCreationTests(TestCase):
         )
         self.assertEqual(run.people.filter(role=Person.Role.GUEST).count(), 4)
         self.assertEqual(run.v3_guest_room_assignments.count(), 4)
+        self.assertEqual(run.v3_housekeeping_obligations.count(), 4)
         self.assertEqual(run.people.filter(job_code="cook").count(), 4)
         self.assertEqual(
             set(run.people.filter(job_code="cook").values_list("staff_schedule_code", flat=True)),
@@ -223,6 +225,7 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
         self.assertEqual(command.result["prepared_order_id"], order.pk)
         self.assertTrue(retained)
+
 
     def test_worker_applies_saved_cook_answer_without_resubmitting_provider(self):
         run = create_run(
@@ -380,3 +383,45 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(command.owner_generation, replacement.generation)
         self.assertEqual(command.result["settled_orders"], [started.pk])
         self.assertTrue(retained)
+
+
+class V3HousekeepingTests(TestCase):
+    def test_room_selection_uses_overdue_then_nearest_then_stable_room_code(self):
+        start_at = 8 * 3600
+        run = create_run(
+            HotelStart("housekeeping-priority-test", start_at, 2, 4, 1),
+            HotelSettings(seed=210),
+        )
+        run.people.filter(role=Person.Role.GUEST).update(location=run.locations.get(code="lobby"))
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        room_one = run.locations.get(code="room-001")
+        room_two = run.locations.get(code="room-002")
+        first = run.v3_housekeeping_obligations.get(room=room_one)
+        second = run.v3_housekeeping_obligations.get(room=room_two)
+        Connection.objects.filter(run=run, origin__code="lobby", destination=room_one).update(
+            travel_seconds=100,
+        )
+        Connection.objects.filter(run=run, origin__code="lobby", destination=room_two).update(
+            travel_seconds=10,
+        )
+
+        first.due_at = start_at - 200
+        first.save(update_fields=["due_at"])
+        second.due_at = start_at - 100
+        second.save(update_fields=["due_at"])
+        self.assertEqual(select_room_obligation(run.pk, housekeeper.pk, start_at).pk, first.pk)
+
+        first.due_at = second.due_at
+        first.save(update_fields=["due_at"])
+        self.assertEqual(select_room_obligation(run.pk, housekeeper.pk, start_at).pk, second.pk)
+
+        Connection.objects.filter(run=run, origin__code="lobby", destination=room_one).update(
+            travel_seconds=10,
+        )
+        claimed = claim_room_obligation(run.pk, housekeeper.pk, start_at)
+
+        self.assertEqual(claimed.pk, first.pk)
+        self.assertEqual(claimed.status, V3HousekeepingObligation.Status.CLAIMED)
+        self.assertEqual(claimed.owner_id, housekeeper.pk)

@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from world.codex import StaffJobName, StaffScheduleName
 from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
-from world.models import RunCommand, V3RestaurantOrder
+from world.models import RunCommand, V3HousekeepingObligation, V3RestaurantOrder
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     assert_run_lease_locked,
@@ -93,6 +93,9 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         )
         V3GuestRoomAssignment.objects.create(
             run=run, person=guest, room=room, assigned_at=start.start_time,
+        )
+        V3HousekeepingObligation.objects.create(
+            run=run, room=room, due_at=start.start_time,
         )
     for index in range(1, start.housekeeper_count + 1):
         Person.objects.create(

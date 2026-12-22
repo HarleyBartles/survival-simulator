@@ -281,6 +281,31 @@ class V3ChoiceRequest(models.Model):
         ]
 
 
+class V3HousekeepingObligation(models.Model):
+    class Status(models.TextChoices):
+        AVAILABLE = "available", "Available"
+        CLAIMED = "claimed", "Claimed"
+        CLEANING = "cleaning", "Cleaning"
+        PAUSED = "paused", "Paused"
+        COMPLETED = "completed", "Completed"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_housekeeping_obligations")
+    room = models.ForeignKey("Location", on_delete=models.PROTECT,
+                             related_name="v3_housekeeping_obligations")
+    due_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.AVAILABLE)
+    owner = models.ForeignKey("Person", on_delete=models.PROTECT, null=True, blank=True,
+                              related_name="v3_housekeeping_obligations")
+    claimed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "room", "due_at"),
+                                    name="v3_housekeeping_room_due_unique"),
+        ]
+
+
 class Location(models.Model):
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="locations")
     code = models.CharField(max_length=80)
