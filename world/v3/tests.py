@@ -286,21 +286,29 @@ class V3RunCreationTests(TestCase):
         other_choice.answer = {"answer": {"option_id": "meal:standard"}}
         other_choice.presentation = {"state": "ready", "source": "fallback_raw"}
         other_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
+        earlier_choices = [first_choice]
+        for source_revision in range(2, 5):
+            earlier_choices.append(V3ChoiceRequest.objects.create(
+                run=run, person=first_guest, source_revision=source_revision,
+                packet=first_choice.packet, status=V3ChoiceRequest.Status.APPLIED,
+                answer={"answer": {"option_id": "meal:standard"}},
+            ))
 
         next_first = freeze_guest_choice(run.pk, first_guest.pk)
-        next_first.source_revision = 2
+        next_first.source_revision = 5
         next_first.save(update_fields=["source_revision"])
         next_other = freeze_guest_choice(run.pk, other_guest.pk)
-        next_other.source_revision = 2
+        next_other.source_revision = 5
         next_other.save(update_fields=["source_revision"])
-        run.revision = 2
+        run.revision = 5
         run.save(update_fields=["revision"])
 
         first_history = _recent_history(next_first)
         other_history = _recent_history(next_other)
-        self.assertEqual(len(first_history), 1)
+        self.assertEqual(len(first_history), 4)
         self.assertEqual(len(other_history), 1)
-        self.assertEqual(first_history[0].id, f"choice:{first_choice.pk}")
+        self.assertEqual([item.id for item in first_history],
+                         [f"choice:{choice.pk}" for choice in earlier_choices])
         self.assertEqual(other_history[0].id, f"choice:{other_choice.pk}")
         self.assertEqual(first_history[0].selected_option_label,
                          "Go to the restaurant for the standard meal")
@@ -308,7 +316,8 @@ class V3RunCreationTests(TestCase):
         current_facts = narrator_input(DecisionPacket.model_validate(next_first.packet))
         current_facts.recent_history = first_history
         payload = narrator_payload(current_facts)
-        self.assertEqual(payload["recent_history"][0]["id"], f"choice:{first_choice.pk}")
+        self.assertEqual([item["id"] for item in payload["recent_history"]],
+                         [f"choice:{choice.pk}" for choice in earlier_choices])
         self.assertEqual(payload["recent_history"][0]["selected_option_label"],
                          "Go to the restaurant for the standard meal")
         self.assertNotIn(f"choice:{other_choice.pk}",
@@ -337,13 +346,15 @@ class V3RunCreationTests(TestCase):
         finally:
             owner.close()
         self.assertIsNotNone(scene)
-        self.assertIn("Earlier, you chose: Go to the restaurant for the standard meal.", scene)
+        self.assertEqual(scene.count("Earlier, you chose:"), 4)
         saved_scene = V3ChoiceRequest.objects.get(pk=next_first.pk).presentation
         self.assertEqual(saved_scene["source"], "qwen")
-        self.assertEqual(qwen_inputs[0]["recent_history"][0]["id"],
-                         f"choice:{first_choice.pk}")
-        self.assertEqual(qwen_inputs[0]["recent_history"][0]["selected_option_label"],
-                         "Go to the restaurant for the standard meal")
+        self.assertEqual([item["id"] for item in qwen_inputs[0]["recent_history"]],
+                         [f"choice:{choice.pk}" for choice in earlier_choices])
+        self.assertTrue(all(
+            item["selected_option_label"] == "Go to the restaurant for the standard meal"
+            for item in qwen_inputs[0]["recent_history"]
+        ))
 
     def test_versioned_v3_choice_records_provider_post_and_answer_on_one_choice_invocation(self):
         from world.models import ProviderInvocation, ProviderSubmission
