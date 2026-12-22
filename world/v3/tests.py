@@ -109,6 +109,12 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 8)
         self.assertEqual(run.v3_guest_room_assignments.count(), 2)
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(detail.json()["execution_version"], Run.ExecutionVersion.V3)
+        self.assertEqual(detail.json()["people"][0]["location_id"], "lobby")
+        self.assertEqual(len(detail.json()["locations"]), run.locations.count())
+        self.assertTrue(all("door" in connection for connection in detail.json()["connections"]))
 
 
 class V3RestaurantTests(TestCase):

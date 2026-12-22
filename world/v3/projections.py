@@ -1,0 +1,153 @@
+"""Read projections for v3 Runs through the existing simulation shell."""
+
+from world.codex import NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
+from world.history.event_history import _event_payload
+from world.map_layout import marker_grid_for
+from world.models import V3RestaurantOrder
+from world.time_format import clock_label
+
+
+def serialize_run(run):
+    people = list(run.people.select_related("location").order_by("id"))
+    locations = list(run.locations.order_by("floor", "y", "x", "code"))
+    occupants = {}
+    for person in people:
+        occupants[person.location_id] = occupants.get(person.location_id, 0) + 1
+
+    projected_locations = []
+    geometries = {}
+    for index, location in enumerate(locations):
+        geometry = location.map_geometry or {
+            "x": float(location.x), "y": float(location.y), "width": 80, "height": 55,
+        }
+        geometries[location.code] = geometry
+        projected_locations.append({
+            "id": location.code,
+            "name": location.name,
+            "floor": location.floor,
+            "x": float(location.x),
+            "y": float(location.y),
+            "occupant_capacity": location.occupant_capacity,
+            "activities": location.activities,
+            "map_geometry": geometry,
+            "marker_grid": marker_grid_for(geometry, occupants.get(location.code, 0)),
+        })
+
+    connections = []
+    for edge in run.connections.select_related("origin", "destination").order_by("id"):
+        origin = geometries[edge.origin.code]
+        destination = geometries[edge.destination.code]
+        horizontal = abs(float(destination["x"]) - float(origin["x"])) >= abs(
+            float(destination["y"]) - float(origin["y"])
+        )
+        connections.append({
+            "origin": edge.origin.code,
+            "destination": edge.destination.code,
+            "travel_seconds": edge.travel_seconds,
+            "is_locked": edge.is_locked,
+            "door": {
+                "axis": "vertical" if horizontal else "horizontal",
+                "x": (float(origin["x"]) + float(destination["x"])) / 2,
+                "y": (float(origin["y"]) + float(destination["y"])) / 2,
+            },
+        })
+
+    projected_people = []
+    for person in people:
+        item = {
+            "id": person.code,
+            "code": person.code,
+            "name": person.name,
+            "role": person.role,
+            "age": person.age,
+            "floor": person.location.floor,
+            "location_id": person.location.code,
+            "location_name": person.location.name,
+            "needs": {pressure: float(getattr(person, field))
+                      for field, pressure in NEED_MODEL_FIELDS.items()},
+            "conditions": person.conditions,
+            "party_code": person.party_code or None,
+            "intention_label": None,
+        }
+        if person.job_code:
+            definition = STAFF_JOB_DEFINITIONS[person.job_code]
+            item["staff_profile"] = {
+                "title": definition.title,
+                "department": definition.department.value,
+            }
+        assignment = getattr(person, "v3_room_assignment", None)
+        if assignment is not None:
+            item["personal_room_code"] = assignment.room.code
+        projected_people.append(item)
+
+    orders = list(run.v3_restaurant_orders.select_related("person", "table", "cook"))
+    active = [order for order in orders if order.status in (
+        V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY,
+    )]
+    seats = []
+    for table in run.restaurant_tables.order_by("code"):
+        diners = [order.person.name for order in orders
+                  if order.table_id == table.pk and order.status in (
+                      V3RestaurantOrder.Status.SEATED, V3RestaurantOrder.Status.PREPARING,
+                      V3RestaurantOrder.Status.READY,
+                  )]
+        seats.append({
+            "location_code": "restaurant",
+            "location_name": run.locations.get(code="restaurant").name,
+            "occupants": diners,
+            "in_use": len(diners),
+            "capacity": table.seat_capacity,
+        })
+    events = list(run.events.select_related("location").order_by("sequence"))[-150:]
+    return {
+        "id": run.pk,
+        "execution_version": run.execution_version,
+        "scenario": run.scenario,
+        "status": run.status,
+        "seed": run.seed,
+        "bootstrap_ruleset": run.bootstrap_ruleset,
+        "provider": run.provider,
+        "meal_slot_capacity": run.meal_slot_capacity,
+        "meal_preparation_seconds": run.meal_preparation_seconds,
+        "guest_room_cleaning_seconds": run.guest_room_cleaning_seconds,
+        "clock": clock_label(run.simulation_time),
+        "day": run.simulation_time // 86_400 + 1,
+        "simulation_time": run.simulation_time,
+        "revision": run.revision,
+        "counts": {
+            "people": len(people), "events": run.events.count(),
+            "activities": run.activities.count(), "evidence": run.evidence.count(),
+        },
+        "pending_decisions": [],
+        "people": projected_people,
+        "locations": projected_locations,
+        "connections": connections,
+        "events": [_event_payload(event) for event in events],
+        "staff_tasks": [],
+        "decision_input_signals": [],
+        "meal_service": {
+            "unresolved_orders": sum(order.status in (
+                V3RestaurantOrder.Status.WAITING, V3RestaurantOrder.Status.SEATED,
+                V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY,
+            ) for order in orders),
+            "orders": {
+                "served": sum(order.status == V3RestaurantOrder.Status.SERVED for order in orders),
+                "cancelled": sum(order.status in (V3RestaurantOrder.Status.LEFT,
+                                                  V3RestaurantOrder.Status.BURNED,
+                                                  V3RestaurantOrder.Status.DISCARDED)
+                                 for order in orders),
+            },
+            "preparations": {"preparing": sum(
+                order.status == V3RestaurantOrder.Status.PREPARING for order in orders
+            )},
+            "seats": seats,
+            "active_preparations": [{
+                "code": f"v3-order-{order.pk}", "location": "kitchen",
+                "cook_name": order.cook.name if order.cook_id else "",
+                "slot_number": 1,
+                "remaining_seconds": max(0, (order.preparation_due_at or run.simulation_time)
+                                          - run.simulation_time),
+                "status": order.status,
+            } for order in active if order.status == V3RestaurantOrder.Status.PREPARING],
+        },
+    }

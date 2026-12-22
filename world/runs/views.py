@@ -16,6 +16,10 @@ def run_detail(request, run_id):
     run = Run.objects.filter(pk=run_id).first()
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
+    if run.execution_version == Run.ExecutionVersion.V3:
+        from world.v3.projections import serialize_run as serialize_v3_run
+
+        return JsonResponse(serialize_v3_run(run))
     return JsonResponse(serialize_run(run))
 
 
