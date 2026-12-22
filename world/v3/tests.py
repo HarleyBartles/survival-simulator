@@ -324,13 +324,18 @@ class V3RunCreationTests(TestCase):
         run.save(update_fields=["provider_attempt_contract_version"])
         first_guest = run.people.get(code="guest-001")
         other_guest = run.people.get(code="guest-002")
+        housekeeper = run.people.get(job_code="housekeeper")
 
         def record_belief(owner, claim):
-            owner.hunger = owner.hunger_tolerance
-            owner.save(update_fields=["hunger"])
-            origin = freeze_guest_choice(run.pk, owner.pk)
+            if owner.role == Person.Role.GUEST:
+                owner.hunger = owner.hunger_tolerance
+                owner.save(update_fields=["hunger"])
+                origin = freeze_guest_choice(run.pk, owner.pk)
+            else:
+                from world.v3.choices import freeze_housekeeper_choice
+                origin = freeze_housekeeper_choice(run.pk, owner.pk)
             origin.status = V3ChoiceRequest.Status.APPLIED
-            origin.answer = {"answer": {"option_id": "eat"}}
+            origin.answer = {"answer": {"option_id": origin.packet["options"][0]["id"]}}
             origin.save(update_fields=["status", "answer"])
             invocation = ProviderInvocation.objects.create(
                 run=run, v3_choice_request=origin, source_revision=run.revision,
@@ -358,13 +363,25 @@ class V3RunCreationTests(TestCase):
         first_beliefs = [record_belief(first_guest, f"first-owner-belief-{index}")
                          for index in range(7)]
         other_belief = record_belief(other_guest, "other-owner-private-marker")
+        staff_belief = record_belief(housekeeper, "staff-owner-private-marker")
         first_choice = freeze_guest_choice(run.pk, first_guest.pk)
         other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        from world.v3.choices import freeze_housekeeper_choice
+        staff_choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
         first_packet = DecisionPacket.model_validate(first_choice.packet)
         other_packet = DecisionPacket.model_validate(other_choice.packet)
+        staff_packet = DecisionPacket.model_validate(staff_choice.packet)
         from world.v3.narrator_contract import narrator_input
-        first_narrator_input = narrator_input(first_packet)
-        other_narrator_input = narrator_input(other_packet)
+        from world.v3.presentation import _recent_history
+        first_narrator_input = narrator_input(
+            first_packet, recent_history=_recent_history(first_choice),
+        )
+        other_narrator_input = narrator_input(
+            other_packet, recent_history=_recent_history(other_choice),
+        )
+        staff_narrator_input = narrator_input(
+            staff_packet, recent_history=_recent_history(staff_choice),
+        )
 
         self.assertEqual([belief.id for belief in first_packet.personal_beliefs],
                          [str(item.pk) for item in first_beliefs[-5:]])
@@ -377,8 +394,32 @@ class V3RunCreationTests(TestCase):
                          first_beliefs[-1].claim)
         self.assertNotIn("other-owner-private-marker",
                          [item.claim for item in first_narrator_input.personal_beliefs])
+        first_history_claims = [belief.claim for history in first_narrator_input.recent_history
+                                for belief in history.beliefs]
+        self.assertTrue(first_history_claims)
+        self.assertNotIn("other-owner-private-marker", first_history_claims)
+        self.assertNotIn("staff-owner-private-marker", first_history_claims)
         self.assertEqual(other_narrator_input.personal_beliefs[0].claim,
                          "other-owner-private-marker")
+        self.assertEqual(staff_packet.personal_beliefs[0].claim,
+                         "staff-owner-private-marker")
+        self.assertEqual(staff_packet.personal_beliefs[0].id, str(staff_belief.pk))
+        self.assertEqual(staff_narrator_input.personal_beliefs[0].claim,
+                         "staff-owner-private-marker")
+        self.assertNotIn("staff-owner-private-marker",
+                         [item.claim for item in first_narrator_input.personal_beliefs])
+        self.assertNotIn("other-owner-private-marker",
+                         [item.claim for item in staff_narrator_input.personal_beliefs])
+        self.assertTrue(any(
+            belief.claim == "other-owner-private-marker"
+            for history in other_narrator_input.recent_history for belief in history.beliefs
+        ))
+        self.assertTrue(any(
+            belief.claim == "staff-owner-private-marker"
+            for history in staff_narrator_input.recent_history for belief in history.beliefs
+        ))
+        self.assertNotIn("other-owner-private-marker", json.dumps(first_choice.packet))
+        self.assertNotIn("staff-owner-private-marker", json.dumps(first_choice.packet))
 
         legacy_packet = first_choice.packet.copy()
         legacy_packet["contract_version"] = 42

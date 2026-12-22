@@ -63,7 +63,7 @@
 - [ ] Prove old packets without personal belief memory still validate and old v2 Run, study and provider projections do not return belief records.
 - [x] Generate a forward migration from `0091`, preserve the pre-existing experimental table untouched, and check constraints/indexes for bounded uncertainty and per-choice ordinal. Do not copy spike migrations `0087` or `0088`.
 - [x] Bump the decision packet contract version while retaining parser support for recorded prior versions. Freeze active beliefs only by the `Person` owning the current v3 choice, never by caller-supplied IDs.
-- [ ] Prove a second guest and staff member's marker claims are absent from both current packet and narrator history for another person.
+- [x] Prove a second guest and staff member's marker claims remain in their own packet and recent history, and are absent from another guest's packet, typed memory and recent history.
 
 **Exit:** A same-person active belief is frozen into a later raw D1 packet with uncertainty and provenance, while historical rows remain inaccessible from other owners and public history.
 
@@ -74,7 +74,7 @@
 **Interfaces:** A validated scene stores its exact input, digest, typed narration, optional proposals and exact presentation submission identity. One shared helper persists proposals/retractions only inside the SQL transaction that changes an answered choice to `APPLIED`; idempotency is enforced by originating choice and ordinal. Revisions create a new row and supersede only the named same-person active predecessor. Retractions preserve the original row and provenance while changing its status.
 
 - [x] Prove raw fallback cannot persist a belief even when malformed saved narration, a matching answered submission, and current digests are present; prove answered-but-unapplied proposals have no belief row.
-- [ ] Test no belief rows for invalid narration, empty belief output, and stale answer.
+- [x] Prove invalid Qwen narration and empty belief output create no rows on live Runs 51 and 53; the separate-connection stale Qwen test also proves no row is written after fencing.
 - [ ] Prove Qwen proposals from guest meal, sleep and staff work contexts can be stored without changing choice eligibility or mechanics; only exact typed source IDs persist.
 - [x] Prove an explicit correction leaves the old text/source/input digest immutable and links the new row; an explicit retraction preserves the old row. The lifecycle test failed when the supersede transition was disabled, then passed after restoration.
 - [x] Prove a valid Qwen-shaped proposal persists with an applied choice and reaches the same person's later frozen packet with its source and uncertainty.
@@ -88,7 +88,7 @@
 
 **Files:** `world/v3/tests.py`, `world/v3/test_beliefs.py`, ADR/index, this plan, only necessary schema/API tests.
 
-- [ ] Assess realistic guest and staff scene claims against each owner's evidence, uncertainty and options. Keep unsupported claims, brittle-filter limits and raw fallback visible.
+- [x] Assess realistic guest and staff scene claims against each owner's evidence, uncertainty and options. Run 51 shows unsupported 4B belief fallback; Run 53 shows a grounded 9B scene with no forced beliefs and both choices, followed by a real D1 answer. Run 50 shows correct 4B supervisor direction. Keep unsupported claims and raw fallback visible.
 - [x] On local MySQL Run 44, Qwen `qwen3.5:9b` naturally proposed and persisted a situation-sourced hunger appraisal for `guest-001` with uncertainty 0.6; the same person's later frozen D1 packet and typed Qwen input included the active claim. No proposal was injected.
 - [x] Record observed Qwen model/destination and D1 provider/destination from actual submissions: Qwen 9B via local Ollama; System One `d1:3b-v2-32768` via local System One. One belief-rich Qwen response fell back on `invalid_response`; later belief-rich scenes succeeded and their D1 submissions answered. No hosted Jev fallback was used in these observations.
 - [ ] Run focused v3 and historical MySQL suites, Django checks, migration check, OpenAPI and frontend suites; obtain exact-head CI and an independent whole-diff review. Keep the PR unmerged and the broader v3 goal active until the brief's remaining review, CI and live-run gates pass.
