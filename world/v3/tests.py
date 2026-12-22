@@ -114,6 +114,21 @@ class V3RunCreationTests(TestCase):
         self.assertIn("Earlier, you chose: You chose to wait and look again later.", rendered)
         self.assertIn("You later experienced: You later ate the standard meal you ordered.", rendered)
         self.assertIn("You believe: You expect the meal to help with hunger.", rendered)
+        repeated_active_belief = NarratorOutput(
+            scene=("You are considering whether to eat. You hold the belief that "
+                   "The dining room may be busy."),
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            beliefs=[ProposedBelief(
+                claim=active_belief.claim, uncertainty=active_belief.uncertainty,
+                source_ids=["belief:active-4"],
+            )],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        repeated_render = repeated_active_belief.render_for(facts)
+        self.assertEqual(repeated_render.count(active_belief.claim), 1)
+        self.assertNotIn("You currently believe:", repeated_render)
+        self.assertNotIn("You believe:", repeated_render)
         unstored_claim = NarratorOutput(
             scene="You are deciding whether to eat. You suspect the restaurant may be crowded.",
             knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
@@ -202,6 +217,14 @@ class V3RunCreationTests(TestCase):
         )]})
         with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
             output.render_for(facts)
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim="The meal might be delayed.", uncertainty=0.5,
+            source_ids=["situation"],
+        )], "scene": "You are hungry. You suspect the meal may be delayed."})
+        with self.assertRaisesRegex(ValueError, "personal beliefs must be kept out of scene prose") as error:
+            output.render_for(facts)
+        from world.v3.presentation import _invalid_reason
+        self.assertEqual(_invalid_reason(error.exception), "personal_belief_prose_invalid")
 
     def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
         from world.v3.choices import freeze_housekeeper_choice

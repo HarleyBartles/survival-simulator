@@ -25,7 +25,7 @@ MODEL_CODE = {
     'qwen3.5:4b': 'v3_narrator_qwen3_5_4b',
     'qwen3.5:9b': 'v3_narrator_qwen3_5_9b',
 }.get(MODEL, 'ollama_configured')
-PROMPT_VERSION = 'typed-person-scene-v5'
+PROMPT_VERSION = 'typed-person-scene-v6'
 
 
 def _advance(run):
@@ -80,8 +80,10 @@ def request_scene(facts):
         "Do not label known facts, available options, or simple observations as beliefs. A belief must be this person's "
         "expectation, suspicion, or interpretation about what something means or may cause. "
         "A belief may be mistaken and is this "
-        "person's thought, not a verified fact. Put belief claims only in beliefs, not in scene prose; "
-        "the renderer appends structured beliefs once with their uncertainty. Keep the scene about felt "
+        "person's thought, not a verified fact. Put new belief claims in beliefs, not scene prose. "
+        "You may refer in the scene to an existing active belief as the person's own thought, never as a world fact. "
+        "Do not repeat an unchanged active belief as a new proposal; use a revision only when the person's view changes. "
+        "The renderer avoids repeating an active belief already stated in the scene. Keep the scene about felt "
         "situation, observations and neutral options. Cite only exact source IDs from this person's input. "
         'A revision must name an active belief and cite that belief; a retraction must name only an active '
         'belief. Do not create the same claim repeatedly. For each belief, copy one to four exact source IDs '
@@ -136,6 +138,7 @@ def _invalid_reason(error):
         'personal belief in the scene must be structured': 'unstructured_personal_belief',
         'history-dependent scene claim has no supplied history': 'unsupported_history_claim',
         'belief cannot restate a current situational fact': 'belief_is_current_fact',
+        'personal beliefs must be kept out of scene prose': 'personal_belief_prose_invalid',
     }
     if message in semantic_reasons:
         return semantic_reasons[message]

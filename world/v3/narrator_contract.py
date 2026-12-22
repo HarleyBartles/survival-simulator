@@ -237,22 +237,29 @@ class NarratorOutput(ContractModel):
                      r'(?:records?|says?|shows?|decides?|indicates?|allows?|provides?|requires?)\b',
                      text, flags=re.IGNORECASE):
             raise ValueError('internal contract terms must not appear in the narrated scene')
-        if not self.beliefs and re.search(
+        def normalized_claim(value):
+            return re.sub(r'\W+', ' ', value.casefold()).strip()
+
+        scene_claim = normalized_claim(self.scene)
+        active_claims = {
+            normalized_claim(belief.claim) for belief in source.personal_beliefs
+            if belief.status == 'active'
+        }
+        repeats_active_belief = any(claim and claim in scene_claim for claim in active_claims)
+        belief_prose = re.search(
             r'\byou\s+(?:(?:might|may|could)\s+)?(?:believe|think|suspect|expect|assume)\b|'
+            r'\byou\s+(?:(?:currently\s+)?hold|have)\s+(?:the\s+)?'
+            r'(?:belief|view|idea)\b|'
             r'\b(?:may|might|could)\s+lead\s+you\s+to\s+'
             r'(?:believe|think|suspect|expect|assume)\b|'
             r'\b(?:these|this|your)\s+(?:repeated\s+)?(?:experiences|history|choices?)\s+'
             r'(?:may\s+)?(?:suggest|indicate|imply)\b',
             self.scene, flags=re.IGNORECASE,
-        ):
+        )
+        if belief_prose and not repeats_active_belief:
+            if self.beliefs:
+                raise ValueError('personal beliefs must be kept out of scene prose')
             raise ValueError('personal belief in the scene must be structured')
-        if self.beliefs and re.search(
-            r'\byou\s+(?:(?:might|may|could)\s+)?(?:believe|think|suspect|expect|assume)\b|'
-            r'\b(?:may|might|could)\s+lead\s+you\s+to\s+'
-            r'(?:believe|think|suspect|expect|assume)\b',
-            self.scene, flags=re.IGNORECASE,
-        ):
-            raise ValueError('personal beliefs must be kept out of scene prose')
         if not source.recent_history and re.search(
             r'\b(?:your|these|those)\s+(?:repeated\s+)?(?:earlier\s+|prior\s+|past\s+|previous\s+)?'
             r'(?:experiences|choices|decisions|meals|attempts)\s+'
@@ -305,6 +312,8 @@ class NarratorOutput(ContractModel):
             if item.outcome:
                 history_lines.append(f"You later experienced: {item.outcome}.")
             for belief in item.beliefs:
+                if normalized_claim(belief.claim) in active_claims and repeats_active_belief:
+                    continue
                 state = {
                     "active": "you previously believed",
                     "superseded": "you previously believed, then revised your view that",
@@ -317,12 +326,17 @@ class NarratorOutput(ContractModel):
         personal_belief_lines = [
             f"You currently believe: {belief.claim} "
             f"(uncertainty {belief.uncertainty} on a 0-1 scale)."
-            for belief in source.personal_beliefs if belief.status == "active"
+            for belief in source.personal_beliefs
+            if belief.status == "active" and not (
+                repeats_active_belief and normalized_claim(belief.claim) in scene_claim
+            )
         ]
         proposed_belief_lines = [
             f"You believe: {belief.claim} "
             f"(uncertainty {belief.uncertainty} on a 0-1 scale)."
             for belief in self.beliefs
+            if not any(normalized_claim(belief.claim) == claim for claim in active_claims)
+            and normalized_claim(belief.claim) not in scene_claim
         ]
         retraction_lines = [
             f"You no longer believe: {belief.claim}."
