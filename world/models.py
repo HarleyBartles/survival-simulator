@@ -258,6 +258,29 @@ class V3RestaurantOrder(models.Model):
         ]
 
 
+class V3ChoiceRequest(models.Model):
+    class Status(models.TextChoices):
+        FROZEN = "frozen", "Frozen"
+        ANSWERED = "answered", "Answered"
+        APPLIED = "applied", "Applied"
+        STALE = "stale", "Stale"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_choices")
+    person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_choices")
+    request_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    source_revision = models.PositiveIntegerField()
+    packet = models.JSONField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.FROZEN)
+    answer = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "person", "source_revision"),
+                                    name="v3_one_choice_person_revision"),
+        ]
+
+
 class Location(models.Model):
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="locations")
     code = models.CharField(max_length=80)

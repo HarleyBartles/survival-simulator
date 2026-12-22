@@ -3,13 +3,16 @@ from django.urls import reverse
 from uuid import uuid4
 import json
 
-from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3GuestRoomAssignment, V3RestaurantOrder
+from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3RestaurantOrder
+from world.decision import DecisionError
 from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
 from world.v3.persistence import commit_preparation_boundary, create_run
 from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
 from world.v3.restaurant_runtime import restore_preparations
 from world.v3.runtime import RunIdentity, RunRuntime
+from world.v3.choices import freeze_choice, resolve_frozen_choice
+from world.test_decision import packet as valid_d1_packet
 from world.run_runtime_worker import RunRuntimeWorker
 
 
@@ -18,6 +21,40 @@ class V3RunCreationTests(TestCase):
         validate_cook_coverage(COOK_ROTA)
         for second in range(0, 86_400, 60):
             self.assertGreaterEqual(cook_coverage_at(COOK_ROTA, second), 1, second)
+
+    def test_v3_choice_freezes_owner_packet_and_persists_scripted_d1_answer(self):
+        run = create_run(HotelStart("choice-test", 64800, 1, 4, 1), HotelSettings(seed=18))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        packet = valid_d1_packet().model_dump(mode="json")
+        packet["person"]["id"] = guest.code
+        packet["simulation_time"] = run.simulation_time
+
+        frozen = freeze_choice(run.pk, guest.pk, packet)
+        resolved = resolve_frozen_choice(frozen.pk)
+
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(resolved.packet, packet)
+        self.assertIn(resolved.answer["answer"]["option_id"], {"eat", "drink_water"})
+
+    def test_v3_choice_answer_is_rejected_and_marked_stale_after_run_revision_changes(self):
+        run = create_run(HotelStart("stale-choice-test", 64800, 1, 4, 1), HotelSettings(seed=19))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        packet = valid_d1_packet().model_dump(mode="json")
+        packet["person"]["id"] = guest.code
+        packet["simulation_time"] = run.simulation_time
+        frozen = freeze_choice(run.pk, guest.pk, packet)
+        Run.objects.filter(pk=run.pk).update(revision=run.revision + 1)
+
+        with self.assertRaisesMessage(DecisionError, "Run changed while D1 was resolving"):
+            resolve_frozen_choice(frozen.pk)
+
+        frozen.refresh_from_db()
+        self.assertEqual(frozen.status, V3ChoiceRequest.Status.STALE)
+        self.assertIsNone(frozen.answer)
 
     def test_declared_start_persists_v3_identity_and_effective_settings_without_v2_rows(self):
         start = HotelStart(
@@ -111,11 +148,25 @@ class V3RestaurantTests(TestCase):
 
     def test_departed_diner_does_not_burn_attended_preparation(self):
         started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        leave(started.pk, 79205)
 
         result = settle_preparation(started.pk, 79215, attended=True)
 
         self.assertEqual(result.status, V3RestaurantOrder.Status.DISCARDED)
         self.assertEqual(result.meal_outcome, "unclaimed")
+        self.assertIsNone(result.table_id)
+        self.assertEqual(result.preparation_due_at, 79215)
+
+    def test_absent_cook_burns_meal_even_when_diner_is_present(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+
+        result = settle_preparation(started.pk, 79215, attended=False)
+
+        self.assertEqual(result.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(result.meal_outcome, "burned")
 
     def test_cook_cannot_start_preparation_during_their_scheduled_break(self):
         with self.assertRaises(RestaurantRuleError):
