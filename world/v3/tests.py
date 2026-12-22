@@ -442,6 +442,10 @@ class V3RestaurantTests(TestCase):
                 [event.causal_event_sequence for event in meal_events[1:]],
                 [event.sequence for event in meal_events[:-1]],
             )
+            applied_choice = V3ChoiceRequest.objects.filter(
+                run=run, person=guest, status=V3ChoiceRequest.Status.APPLIED,
+            ).order_by("created_at").first()
+            self.assertEqual(meal_events[0].payload["choice_request_id"], applied_choice.pk)
             retained = worker.runtime.env is environment and not worker.runtime.invalidated
         finally:
             worker.close()

@@ -42,7 +42,8 @@ def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3Res
 
 @transaction.atomic
 def begin_restaurant_journey(run_id: int, person_id: int, at: int,
-                             patience_seconds: int, meal_choice: str) -> V3RestaurantOrder:
+                             patience_seconds: int, meal_choice: str,
+                             choice_request_id: int | None = None) -> V3RestaurantOrder:
     """Persist a guest's chosen route without moving them before arrival."""
     run = Run.objects.select_for_update().get(pk=run_id)
     _require_v3(run)
@@ -69,7 +70,9 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
         run, "v3.restaurant.meal_chosen", at=at, person_id=guest.pk,
         actors=(guest.code,), location_id=guest.location_id,
         payload={"order_id": order.pk, "meal_choice": meal_choice,
-                 "travel_route": route, "arrival_due_at": arrival_at},
+                 "travel_route": route, "arrival_due_at": arrival_at,
+                 **({"choice_request_id": choice_request_id}
+                    if choice_request_id is not None else {})},
     )
     return order
 

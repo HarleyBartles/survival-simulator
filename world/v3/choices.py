@@ -536,6 +536,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 order = begin_restaurant_journey(
                     run.pk, choice.person_id, run.simulation_time,
                     patience_seconds=600, meal_choice=meal_choice,
+                    choice_request_id=choice.pk,
                 )
             else:
                 raise DecisionError("invalid_guest_choice", "Guest answer does not name an offered action")
