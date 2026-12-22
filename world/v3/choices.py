@@ -275,7 +275,7 @@ def next_choice_available(run: Run) -> bool:
             person__location__code="restaurant",
     ).exists():
         return True
-    from world.v3.housekeeping import housekeeper_is_available
+    from world.v3.housekeeping import eligible_room_obligations, housekeeper_is_available
 
     active_housekeepers = set(run.v3_housekeeping_visits.filter(status__in=(
         V3HousekeepingVisit.Status.TRAVELLING,
@@ -291,6 +291,7 @@ def next_choice_available(run: Run) -> bool:
     return any(
         person.pk not in active_housekeepers
         and housekeeper_is_available(person.staff_schedule_code, run.simulation_time)
+        and eligible_room_obligations(run.pk, person.pk, run.simulation_time)
         for person in run.people.filter(role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER)
     )
 

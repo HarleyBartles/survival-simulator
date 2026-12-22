@@ -18,7 +18,7 @@ from world.v3.sleep import (
     effective_fatigue, grow_fatigue, predicted_wake_at, profile_for, sleep_kind_at,
     seconds_until_tolerance,
 )
-from world.v3.choices import freeze_guest_choice
+from world.v3.choices import freeze_guest_choice, next_choice_available
 from world.v3.housekeeping import (
     arrive_at_room, claim_room_obligation, eligible_room_obligations, start_room_visit,
 )
@@ -143,8 +143,10 @@ class SleepHousekeepingInteractionTests(TestCase):
         self.assertEqual(obligation.status, "available")
         self.assertEqual(guest.location_id, guest.v3_room_assignment.room_id)
         self.assertEqual(eligible_room_obligations(run.pk, housekeeper.pk, blocked.arrived_at), [])
+        self.assertFalse(next_choice_available(run))
         guest.v3_room_assignment.do_not_disturb = False
         guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        self.assertTrue(next_choice_available(run))
         self.assertEqual(
             [row.pk for row in eligible_room_obligations(run.pk, housekeeper.pk, blocked.arrived_at)],
             [obligation.pk],
