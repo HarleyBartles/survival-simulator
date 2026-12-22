@@ -316,6 +316,50 @@ class V3RestaurantTests(TestCase):
         finally:
             worker.close()
 
+    def test_hunger_pressure_is_not_applied_again_when_owner_reconstructs_after_crossing(self):
+        run = create_run(
+            HotelStart("hunger-crossing-recovery", 0, 2, 4, 1),
+            HotelSettings(seed=1771),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        crossing = min(next_guest_hunger_boundary(guest, 0) for guest in guests)
+        advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-recovery-boundary",
+        )
+        self.assertEqual(advance.status_code, 202, advance.json())
+        first_owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(first_owner.run_once())
+        finally:
+            first_owner.close()
+
+        run.refresh_from_db()
+        durable_hunger = {
+            guest.pk: (guest.hunger, guest.hunger_growth_remainder)
+            for guest in run.people.filter(role=Person.Role.GUEST).order_by("code")
+        }
+        self.assertEqual(run.simulation_time, crossing)
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            accepted = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-recovery-choice",
+            )
+            self.assertEqual(accepted.status_code, 202, accepted.json())
+            self.assertTrue(replacement.run_once())
+            self.assertIsNotNone(replacement.runtime)
+        finally:
+            replacement.close()
+
+        observed_hunger = {
+            guest.pk: (guest.hunger, guest.hunger_growth_remainder)
+            for guest in run.people.filter(role=Person.Role.GUEST).order_by("code")
+        }
+        self.assertEqual(observed_hunger, durable_hunger)
+
     def test_guest_d1_choice_travels_to_seating_then_cook_choice_and_meal_keep_one_environment(self):
         run = create_run(
             HotelStart("worker-guest-arrival", 68400, 1, 4, 1),
