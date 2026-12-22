@@ -436,6 +436,79 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(stored.status, V3PersonBelief.Status.ACTIVE)
         self.assertEqual(V3PersonBelief.objects.filter(run=run, owner=guest).count(), 1)
 
+    def test_applied_belief_correction_and_retraction_preserve_prior_provenance(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+
+        run = create_run(HotelStart("belief-correction-lifecycle", 28800, 1, 4, 1),
+                         HotelSettings(seed=2901))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+
+        def apply_scene(choice, source_ids, beliefs=(), retractions=()):
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": "defer:hunger"}}
+            invocation = ProviderInvocation.objects.create(
+                run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+                ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+                requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+            )
+            submission = ProviderSubmission.objects.create(
+                invocation=invocation, ordinal=1,
+                task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+                model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+            )
+            choice.presentation = {
+                "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+                "submission_id": str(submission.pk),
+                "input": {"source_references": [{"id": item} for item in source_ids]},
+                "narration": {"beliefs": list(beliefs), "retractions": list(retractions)},
+            }
+            choice.save(update_fields=["answer", "status", "presentation"])
+            apply_guest_choice(choice.pk)
+
+        first = freeze_guest_choice(run.pk, guest.pk)
+        apply_scene(first, ["situation"], [{
+            "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
+            "source_ids": ["situation"], "revision_of": None,
+        }])
+        original = V3PersonBelief.objects.get(origin_choice=first)
+        original_text, original_sources, original_digest = (
+            original.claim, original.source_ids, original.source_input_digest,
+        )
+
+        guest.refresh_from_db()
+        guest.hunger = guest.hunger_tolerance
+        guest.pressure_deferrals = {}
+        guest.save(update_fields=["hunger", "pressure_deferrals"])
+        correction = freeze_choice(run.pk, guest.pk, first.packet)
+        apply_scene(correction, [f"belief:{original.pk}"], [{
+            "claim": "You now suspect the restaurant may be busy.", "uncertainty": 0.7,
+            "source_ids": [f"belief:{original.pk}"], "revision_of": str(original.pk),
+        }])
+        corrected = V3PersonBelief.objects.get(origin_choice=correction)
+        original.refresh_from_db()
+        self.assertEqual(original.status, V3PersonBelief.Status.SUPERSEDED)
+        self.assertEqual((original.claim, original.source_ids, original.source_input_digest),
+                         (original_text, original_sources, original_digest))
+        self.assertEqual(corrected.revision_of_id, original.pk)
+        self.assertEqual(corrected.status, V3PersonBelief.Status.ACTIVE)
+        self.assertEqual(corrected.source_ids, [f"belief:{original.pk}"])
+
+        guest.refresh_from_db()
+        guest.hunger = guest.hunger_tolerance
+        guest.pressure_deferrals = {}
+        guest.save(update_fields=["hunger", "pressure_deferrals"])
+        retraction = freeze_choice(run.pk, guest.pk, correction.packet)
+        apply_scene(retraction, [f"belief:{corrected.pk}"], retractions=[str(corrected.pk)])
+        original.refresh_from_db()
+        corrected.refresh_from_db()
+        self.assertEqual(original.status, V3PersonBelief.Status.SUPERSEDED)
+        self.assertEqual(corrected.status, V3PersonBelief.Status.RETRACTED)
+        self.assertEqual((original.claim, original.source_ids, original.source_input_digest),
+                         (original_text, original_sources, original_digest))
+
     def test_recorded_meal_outcome_appears_in_owner_history(self):
         from world.v3.presentation import _recent_history
 
