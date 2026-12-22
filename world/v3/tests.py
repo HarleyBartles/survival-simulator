@@ -7,7 +7,7 @@ from world.models import Boundary, Connection, Location, Person, RestaurantTable
 from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
 from world.v3.persistence import commit_preparation_boundary, create_run
-from world.v3.restaurant import arrive, leave, settle_preparation, start_preparation
+from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
 from world.v3.restaurant_runtime import restore_preparations
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.run_runtime_worker import RunRuntimeWorker
@@ -116,6 +116,10 @@ class V3RestaurantTests(TestCase):
 
         self.assertEqual(result.status, V3RestaurantOrder.Status.DISCARDED)
         self.assertEqual(result.meal_outcome, "unclaimed")
+
+    def test_cook_cannot_start_preparation_during_their_scheduled_break(self):
+        with self.assertRaises(RestaurantRuleError):
+            start_preparation(self.first.pk, self.cook.pk, 72000, 15)
 
     def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
         started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
