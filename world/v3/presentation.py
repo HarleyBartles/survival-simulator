@@ -146,7 +146,12 @@ def _recent_history(choice):
         selected_label = next((item.get('label') for item in previous.packet.get('options', [])
                                if item.get('id') == selected_id), None)
         if selected_label:
-            consumed_meal = previous.restaurant_orders.filter(meal_outcome='consumed').exists()
+            outcomes = list(previous.restaurant_orders.values_list('meal_outcome', flat=True))
+            experienced_outcome = (
+                'You ate the standard meal you ordered.' if 'consumed' in outcomes else
+                'You left the restaurant before the meal was ready.' if 'unclaimed' in outcomes else
+                None
+            )
             beliefs = [
                 {
                     'id': str(item.pk), 'claim': item.claim,
@@ -161,7 +166,7 @@ def _recent_history(choice):
                 id=f'choice:{previous.pk}',
                 simulation_time=previous.packet['simulation_time'],
                 selected_option_label=selected_label,
-                outcome=('You ate the standard meal you ordered.' if consumed_meal else None),
+                outcome=experienced_outcome,
                 beliefs=beliefs,
             ))
     history.reverse()

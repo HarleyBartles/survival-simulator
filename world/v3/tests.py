@@ -329,7 +329,7 @@ class V3RunCreationTests(TestCase):
         first.status = V3ChoiceRequest.Status.APPLIED
         first.answer = {"answer": {"option_id": "meal:standard"}}
         first.save(update_fields=["status", "answer"])
-        V3RestaurantOrder.objects.create(
+        order = V3RestaurantOrder.objects.create(
             run=run, person=guest, choice_request=first, arrival_order=1,
             arrived_at=run.simulation_time, patience_deadline=run.simulation_time + 600,
             status=V3RestaurantOrder.Status.SERVED, meal_outcome="consumed",
@@ -344,6 +344,12 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0].selected_option_label, "Go to the restaurant for the standard meal")
         self.assertEqual(history[0].outcome, "You ate the standard meal you ordered.")
+        order.meal_outcome = "unclaimed"
+        order.save(update_fields=["meal_outcome"])
+        self.assertEqual(
+            _recent_history(next_choice)[0].outcome,
+            "You left the restaurant before the meal was ready.",
+        )
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission
