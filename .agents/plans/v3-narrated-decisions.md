@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Status:** Active on `codex/v3-simpy`, refreshed against `1f5114a3` before the current prompt-grounding and no-history and personal-belief grounding guard changes.
+**Status:** Active on `codex/v3-simpy`, refreshed against `cdac7f99` with current live-run evidence.
 
 **Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
@@ -87,17 +87,16 @@
 
 **Files:** `world/v3/tests.py`, `world/v3/test_beliefs.py`, ADR/index, this plan, only necessary schema/API tests.
 
-- [ ] Use realistic actual v3 guest and staff inputs to assess scene claims against the owner's supplied evidence, uncertainty and options. Keep unsupported claims, brittle-filter limitations and raw fallback visible.
-- [ ] Run fenced worker journeys through the configured Qwen scene and D1 choice. When a natural valid belief is emitted, apply that choice, freeze a later decision for the same person, and prove the belief appears with its uncertainty in both typed Qwen input and raw D1 packet. Continue realistic live exploration if Qwen returns no belief; do not inject mandatory belief text.
-- [ ] Record observed Qwen model, destination, D1 provider/destination, request/result behavior and latency from actual runtime configuration. State any hosted fallback route and the limits of the sample.
+- [ ] Assess realistic guest and staff scene claims against each owner's evidence, uncertainty and options. Keep unsupported claims, brittle-filter limits and raw fallback visible.
+- [x] On local MySQL Run 44, Qwen `qwen3.5:9b` naturally proposed and persisted a situation-sourced hunger appraisal for `guest-001` with uncertainty 0.6; the same person's later frozen D1 packet and typed Qwen input included the active claim. No proposal was injected.
+- [x] Record observed Qwen model/destination and D1 provider/destination from actual submissions: Qwen 9B via local Ollama; System One `d1:3b-v2-32768` via local System One. The later D1 submission answered. A later Qwen scene with the typed belief/history fell back on `invalid_response`; D1 still received the raw frozen packet. No hosted Jev fallback was used in these observations.
 - [ ] Run focused v3 and historical MySQL suites, Django checks, migration check, OpenAPI and frontend suites; obtain exact-head CI and an independent whole-diff review. Keep the PR unmerged and the broader v3 goal active until the brief's remaining review, CI and live-run gates pass.
 
 **Exit:** Real generated belief continuity, saved-scene recovery, privacy boundaries, two-connection fencing and applicable exact-head gates have direct current evidence.
 
 ### Latest local evidence
 
-A fresh owner-isolated MySQL Run (44, seed 20261237) used Qwen `qwen3.5:9b` through local Ollama and System One `d1:3b-v2-32768`. Guest choice 482 and nap choice 485 each had answered scene and D1 submissions with no fallback; later guest choice 484 received one typed prior choice/outcome entry. Qwen returned empty belief lists in these scenes, which is valid. A previous exploratory Run 43 produced a factual availability statement as a belief; that is not counted as a valid belief. The prompt is now version 5 and the renderer rejects that exact current-fact form. Run 43 also survived a worker stop/restart with an active nap, reconstructing its timer and settling once at the persisted wake timestamp. This is representative local evidence, not an independent-connection MySQL test or hosted provider gate.
-
+On fresh owner-isolated MySQL Run 44 (seed 20261237), choices 482 and 485 used Qwen `qwen3.5:9b` through local Ollama and System One `d1:3b-v2-32768`, with answered submissions and no fallback. Later guest choice 486 used the v5 prompt with three typed prior history entries; Qwen proposed “The hunger pressure is significant enough to warrant immediate attention.” from `situation` with uncertainty 0.6. Applying the choice persisted an active owner belief. The same guest's later choice 489 carried that exact claim and uncertainty in both the raw frozen D1 packet and typed narrator input; System One answered `sleep:nap`. The Qwen scene for 489 returned `invalid_response` and used raw fallback, so this proves D1 belief continuity and typed input coverage, not a successful later narrated scene. No hosted fallback was used. A prior exploratory Run 43's factual availability statement was rejected from acceptance. Run 43 also survived a worker stop/restart with an active nap and settled once at the persisted wake time. This is representative local evidence, not an independent-connection MySQL test or hosted provider gate.
 ## Stop conditions
 
 - Stop persistence if the belief source cannot be tied to the exact saved owner input and Qwen submission.
