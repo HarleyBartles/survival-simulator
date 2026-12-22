@@ -137,7 +137,8 @@ def _shortest_route(run: Run, origin_id: int, target_id: int):
 
 
 @transaction.atomic
-def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3RestaurantOrder:
+def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
+                      choice_request_id: int | None = None) -> V3RestaurantOrder:
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
@@ -157,11 +158,20 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3
     order.ordered_at = at
     order.preparation_due_at = at + duration
     order.save(update_fields=["status", "cook", "ordered_at", "preparation_due_at"])
+    if choice_request_id is not None:
+        append_event(
+            run, "v3.kitchen.work_accepted", at=at, person_id=cook.pk,
+            actors=(cook.code, order.person.code), location_id=cook.location_id,
+            payload={"order_id": order.pk, "choice_request_id": choice_request_id,
+                     "meal_choice": order.meal_choice},
+        )
     append_event(
         run, "v3.kitchen.preparation_started", at=at, person_id=order.person_id,
         actors=(order.person.code, cook.code), location_id=cook.location_id,
         payload={"order_id": order.pk, "cook_code": cook.code,
-                 "preparation_due_at": order.preparation_due_at},
+                 "preparation_due_at": order.preparation_due_at,
+                 **({"choice_request_id": choice_request_id}
+                    if choice_request_id is not None else {})},
     )
     return order
 

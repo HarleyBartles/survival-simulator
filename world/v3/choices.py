@@ -719,7 +719,8 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                 stale = True
             else:
                 order = start_preparation(
-                    order.pk, choice.person_id, run.simulation_time, run.meal_preparation_seconds,
+                    order.pk, choice.person_id, run.simulation_time,
+                    run.meal_preparation_seconds, choice_request_id=choice.pk,
                 )
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])

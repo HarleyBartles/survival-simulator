@@ -420,15 +420,20 @@ class V3RestaurantTests(TestCase):
             self.assertEqual(cook_choice.status_code, 202, cook_choice.json())
             self.assertTrue(worker.run_once())
             self.assertIs(worker.runtime.env, environment)
-            cook_packet = DecisionPacket.model_validate(V3ChoiceRequest.objects.get(
+            cook_request = V3ChoiceRequest.objects.get(
                 run=run, person__job_code="cook", status=V3ChoiceRequest.Status.APPLIED,
-            ).packet)
+            )
+            cook_packet = DecisionPacket.model_validate(cook_request.packet)
             cook_body, _ = build_decision_body(cook_packet, "test-model")
             cook_instructions = cook_body["questions"][cook_packet.request_id]["instructions"]
             self.assertIn("active goal", cook_instructions)
             self.assertNotIn("Use each option's stated service window", cook_instructions)
             self.assertEqual(cook_packet.meal_service_windows, {})
             self.assertNotIn("meal_service_window", cook_packet.terms)
+            cook_work = run.events.get(
+                person=cook_request.person, kind="v3.kitchen.work_accepted",
+            )
+            self.assertEqual(cook_work.payload["choice_request_id"], cook_request.pk)
             advance = self.client.post(
                 reverse("runs:advance", args=[run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-meal-completion",
