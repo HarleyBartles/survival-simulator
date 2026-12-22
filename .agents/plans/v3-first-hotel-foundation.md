@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Base: `8db9067a` (current implementation head at plan refresh)
+- Base: `764414b9` (current implementation head at plan refresh)
 
 ## Outcome
 
