@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from world.codex import DecisionPacket
 from world.decision import DecisionError
-from world.models import ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest
+from world.models import ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest, V3PersonBelief
 from world.provider_attempt_history import (
     ProviderAttemptHistoryError, ProviderAttemptRecorder, claim_choice_invocation_locked,
     create_choice_invocation_locked,
@@ -146,10 +146,21 @@ def _recent_history(choice):
         selected_label = next((item.get('label') for item in previous.packet.get('options', [])
                                if item.get('id') == selected_id), None)
         if selected_label:
+            beliefs = [
+                {
+                    'id': str(item.pk), 'claim': item.claim,
+                    'uncertainty': float(item.uncertainty), 'status': item.status,
+                }
+                for item in V3PersonBelief.objects.filter(
+                    run_id=choice.run_id, owner_id=choice.person_id,
+                    origin_choice=previous,
+                ).order_by('ordinal')
+            ]
             history.append(NarratorHistoryEntry(
                 id=f'choice:{previous.pk}',
                 simulation_time=previous.packet['simulation_time'],
                 selected_option_label=selected_label,
+                beliefs=beliefs,
             ))
     history.reverse()
     return history
@@ -255,6 +266,7 @@ def presentation_for(choice_id, owner_id, generation):
         current.presentation = {'state': 'ready', 'source': source, 'text': text,
                                 'version': PROMPT_VERSION, 'model': MODEL,
                                 'attempt': attempt, 'packet_digest': digest, 'reason': reason,
+                                'submission_id': str(submission_id),
                                 'narration': structured, 'input': input_data,
                                 'input_digest': _packet_digest(input_data) if input_data is not None else None}
         current.save(update_fields=['presentation'])

@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
+from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator,
                       model_serializer, model_validator)
 
 from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 42
+CONTRACT_VERSION = 43
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 CONTRACT_ID = "hotel-person-decision"
@@ -2300,6 +2300,33 @@ class ReceptionInquiryOption(TypedModel):
     estimated_duration_seconds: int = Field(ge=0)
 
 
+class PersonalBeliefMemory(TypedModel):
+    """Owner-private subjective claim frozen into a later D1 packet."""
+
+    id: StrictStr = Field(min_length=1, max_length=160)
+    claim: StrictStr = Field(min_length=1, max_length=600)
+    uncertainty: StrictFloat | StrictInt = Field(ge=0, le=1)
+    source_ids: list[StrictStr] = Field(min_length=1, max_length=4)
+    origin_choice_id: StrictInt = Field(gt=0)
+    simulation_time: StrictInt = Field(ge=0)
+    revision_of_id: StrictStr | None = None
+
+    @field_validator("claim")
+    @classmethod
+    def trim_claim(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("belief claim cannot be blank")
+        return value
+
+    @field_validator("source_ids")
+    @classmethod
+    def unique_sources(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("belief source IDs must be unique")
+        return value
+
+
 class DecisionPacket(TypedModel):
     request_id: str
     presentation: str | None = None
@@ -2312,6 +2339,7 @@ class DecisionPacket(TypedModel):
     pre_service_meal_wait_lead_seconds: StrictInt = Field(default=0, ge=0)
     terms: dict[str, str]
     person: PersonState
+    personal_beliefs: list[PersonalBeliefMemory] = Field(default_factory=list, max_length=5)
     active_activity: "ActivityInterruptionContext | None" = None
     meal_seat_wait: MealSeatWaitContext | None = None
     reception_inquiry_need: ReceptionInquiryNeedContext | None = None

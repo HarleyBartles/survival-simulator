@@ -294,6 +294,45 @@ class V3ChoiceRequest(models.Model):
         ]
 
 
+class V3PersonBelief(models.Model):
+    """Owner-private narrator claim, distinct from world evidence."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        SUPERSEDED = "superseded", "Superseded"
+        RETRACTED = "retracted", "Retracted"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_person_beliefs")
+    owner = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_beliefs")
+    origin_choice = models.ForeignKey(V3ChoiceRequest, on_delete=models.PROTECT,
+                                      related_name="generated_beliefs")
+    origin_submission = models.ForeignKey("ProviderSubmission", on_delete=models.PROTECT,
+                                          related_name="generated_beliefs")
+    ordinal = models.PositiveSmallIntegerField()
+    claim = models.CharField(max_length=600)
+    uncertainty = models.DecimalField(max_digits=4, decimal_places=3)
+    source_ids = models.JSONField(default=list)
+    source_input_digest = models.CharField(max_length=64)
+    model_code = models.CharField(max_length=64)
+    prompt_version = models.CharField(max_length=64)
+    simulation_time = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    revision_of = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True,
+                                    related_name="revisions")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("origin_choice", "ordinal"),
+                                    name="v3_belief_choice_ordinal_unique"),
+            models.CheckConstraint(condition=Q(uncertainty__gte=0, uncertainty__lte=1),
+                                   name="v3_belief_uncertainty_range"),
+            models.CheckConstraint(condition=Q(ordinal__gte=1, ordinal__lte=2),
+                                   name="v3_belief_ordinal_bounded"),
+        ]
+        indexes = [models.Index(fields=("run", "owner", "status", "simulation_time"),
+                                name="v3_belief_owner_status_idx")]
+
+
 class V3HousekeepingObligation(models.Model):
     class Status(models.TextChoices):
         AVAILABLE = "available", "Available"

@@ -48,7 +48,7 @@ from world.codex import (
 from world.decision import DecisionError, provider_for
 from world.models import (
     Person, Run, V3ChoiceRequest, V3RestaurantOrder,
-    V3HousekeepingObligation, V3HousekeepingVisit,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3PersonBelief,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.provider_attempt_history import (
@@ -112,6 +112,19 @@ def freeze_choice(run_id: int, person_id: int, packet_data: dict) -> V3ChoiceReq
     packet = DecisionPacket.model_validate(packet_data)
     if packet.person.id != person.code or packet.simulation_time != run.simulation_time:
         raise DecisionError("stale_choice_packet", "Choice packet owner or simulation time is stale")
+    beliefs = list(V3PersonBelief.objects.filter(
+        run=run, owner=person, status=V3PersonBelief.Status.ACTIVE,
+    ).order_by("-simulation_time", "-pk")[:5])
+    packet = packet.model_copy(update={"personal_beliefs": [
+        {
+            "id": str(belief.pk), "claim": belief.claim,
+            "uncertainty": float(belief.uncertainty), "source_ids": belief.source_ids,
+            "origin_choice_id": belief.origin_choice_id,
+            "simulation_time": belief.simulation_time,
+            "revision_of_id": str(belief.revision_of_id) if belief.revision_of_id else None,
+        }
+        for belief in reversed(beliefs)
+    ]})
     choice = V3ChoiceRequest.objects.create(
         run=run, person=person, source_revision=run.revision,
         packet=packet.model_dump(mode="json"),
@@ -758,6 +771,8 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 )
             else:
                 raise DecisionError("invalid_guest_choice", "Guest answer does not name an offered action")
+            from world.v3.beliefs import persist_applied_scene_beliefs
+            persist_applied_scene_beliefs(choice)
             choice.status = V3ChoiceRequest.Status.APPLIED
             choice.save(update_fields=["status"])
             _advance_decision_state(run)
@@ -833,6 +848,8 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                     location_id=guest.location_id,
                     payload={"order_id": order.pk, "hunger_after": str(guest.hunger)},
                 )
+                from world.v3.beliefs import persist_applied_scene_beliefs
+                persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)
@@ -916,6 +933,8 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                     order.pk, choice.person_id, run.simulation_time,
                     run.meal_preparation_seconds, choice_request_id=choice.pk,
                 )
+                from world.v3.beliefs import persist_applied_scene_beliefs
+                persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)
@@ -987,6 +1006,8 @@ def apply_housekeeper_choice(choice_id: int, *, owner_id=None, fencing_generatio
                              "arrived_at": visit.arrived_at,
                              "choice_request_id": choice.pk},
                 )
+                from world.v3.beliefs import persist_applied_scene_beliefs
+                persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)

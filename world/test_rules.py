@@ -257,7 +257,7 @@ class MealWindowEligibilityTests(SimpleTestCase):
         )
 
         wait, = [option for option in packet.options if isinstance(option, PreServiceMealWaitOption)]
-        self.assertEqual(packet.contract_version, 42)
+        self.assertEqual(packet.contract_version, 43)
         self.assertEqual(packet.pre_service_meal_wait_lead_seconds, 900)
         self.assertEqual(packet.model_dump(mode="json")["pre_service_meal_wait_lead_seconds"], 900)
         self.assertEqual(wait.route_duration_estimate_seconds, 20)
@@ -581,7 +581,7 @@ class NoticeInterpretationOptionIsolationTests(SimpleTestCase):
             "decision_phase_enabled": True,
         }
         intent_packet = freeze_packet("notice-intent", 64_800, person, locations, [], **shared)
-        self.assertEqual(intent_packet.contract_version, 42)
+        self.assertEqual(intent_packet.contract_version, 43)
         self.assertEqual(intent_packet.decision_envelope.phase, DecisionPhaseName.INTENTION)
         self.assertIn(IntentionName.HANDLE_NOTICE, {option.intention_code for option in intent_packet.options})
         self.assertTrue(all(isinstance(option, IntentionChoiceOption) for option in intent_packet.options))

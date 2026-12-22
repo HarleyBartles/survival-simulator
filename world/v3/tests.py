@@ -201,6 +201,71 @@ class V3RunCreationTests(TestCase):
         self.assertIn("You are choosing whether to take available housekeeping work.", rendered)
         self.assertNotIn("staff private marker", rendered)
 
+    def test_frozen_packets_select_only_recent_active_beliefs_for_the_choice_owner(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+
+        run = create_run(HotelStart("belief-packet-privacy", 28800, 2, 4, 1),
+                         HotelSettings(seed=288))
+        run.provider_attempt_contract_version = 2
+        run.save(update_fields=["provider_attempt_contract_version"])
+        first_guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+
+        def record_belief(owner, claim):
+            packet_data = valid_d1_packet().model_dump(mode="json")
+            packet_data["person"]["id"] = owner.code
+            packet_data["simulation_time"] = run.simulation_time
+            origin = freeze_choice(run.pk, owner.pk, packet_data)
+            origin.status = V3ChoiceRequest.Status.APPLIED
+            origin.answer = {"answer": {"option_id": "eat"}}
+            origin.save(update_fields=["status", "answer"])
+            invocation = ProviderInvocation.objects.create(
+                run=run, v3_choice_request=origin, source_revision=run.revision,
+                ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+                requested_provider="scripted", status=ProviderInvocation.Status.COMPLETED,
+            )
+            submission = ProviderSubmission.objects.create(
+                invocation=invocation, ordinal=1,
+                task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+                model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+            )
+            return V3PersonBelief.objects.create(
+                run=run, owner=owner, origin_choice=origin, origin_submission=submission,
+                ordinal=1, claim=claim, uncertainty=Decimal("0.250"),
+                source_ids=["situation"], source_input_digest="a" * 64,
+                model_code="v3_narrator_qwen3_5_4b", prompt_version="typed-person-scene-v3",
+                simulation_time=run.simulation_time,
+            )
+
+        first_beliefs = [record_belief(first_guest, f"first-owner-belief-{index}")
+                         for index in range(7)]
+        other_belief = record_belief(other_guest, "other-owner-private-marker")
+        first_choice = freeze_guest_choice(run.pk, first_guest.pk)
+        other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        first_packet = DecisionPacket.model_validate(first_choice.packet)
+        other_packet = DecisionPacket.model_validate(other_choice.packet)
+
+        self.assertEqual([belief.id for belief in first_packet.personal_beliefs],
+                         [str(item.pk) for item in first_beliefs[-5:]])
+        self.assertTrue(all(belief.claim.startswith("first-owner-belief-")
+                            for belief in first_packet.personal_beliefs))
+        self.assertEqual([belief.id for belief in other_packet.personal_beliefs],
+                         [str(other_belief.pk)])
+        self.assertEqual(other_packet.personal_beliefs[0].claim, "other-owner-private-marker")
+
+        legacy_packet = valid_d1_packet().model_dump(mode="json")
+        legacy_packet["contract_version"] = 42
+        legacy_packet.pop("personal_beliefs", None)
+        self.assertEqual(DecisionPacket.model_validate(legacy_packet).personal_beliefs, [])
+
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        person_detail = self.client.get(reverse("people:detail", args=[run.pk, first_guest.code]))
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(person_detail.status_code, 200, person_detail.json())
+        self.assertNotIn("other-owner-private-marker", detail.content.decode())
+        self.assertNotIn("first-owner-belief-6", person_detail.content.decode())
+
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission
         from world.provider_attempt_history import start_current_submission, finish_current_submission

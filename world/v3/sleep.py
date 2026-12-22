@@ -221,6 +221,8 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
         append_event(run, "v3.sleep.started", at=selected_at, person_id=person.pk,
                      actors=(person.code,), location_id=person.location_id,
                      payload={"episode_id": episode.pk, "wake_predicted_at": wake_at})
+    from world.v3.beliefs import persist_applied_scene_beliefs
+    persist_applied_scene_beliefs(choice)
     choice.status = V3ChoiceRequest.Status.APPLIED
     choice.save(update_fields=["status"])
     run.revision += 1

@@ -353,7 +353,8 @@ def narrator_input(
         active_activity=packet.active_activity, evidence=evidence,
         understanding=packet.known_understanding,
         notice_beliefs=packet.notice_interpretations.beliefs, options=options,
-        personal_beliefs=personal_beliefs or [],
+        personal_beliefs=(packet.personal_beliefs if personal_beliefs is None
+                          else personal_beliefs),
         recent_history=recent_history or [],
     )
 
