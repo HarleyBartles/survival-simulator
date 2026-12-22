@@ -1,6 +1,7 @@
 from decimal import Decimal
 import threading
 from uuid import uuid4
+from unittest.mock import patch
 
 from django.db import close_old_connections
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
@@ -8,9 +9,10 @@ from django.urls import reverse
 
 from world.codex import DecisionPacket, DecisionPhaseName
 from world.decision import DecisionError
-from world.models import Person, RunCommand, V3ChoiceRequest, WorldEvent
+from world.models import Person, RunCommand, V3ChoiceRequest, V3SleepEpisode, WorldEvent
 from world.run_runtime_commands import (
-    acquire_run_lease, claim_next_run_command, submit_run_command,
+    RunRuntimeOwnershipError, acquire_run_lease, claim_next_run_command,
+    release_run_lease, submit_run_command,
 )
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import commit_preparation_boundary, create_run, runtime_from_sql_snapshot
@@ -349,6 +351,108 @@ class SleepHousekeepingInteractionTests(TestCase):
 
 
 class SleepIndependentWriterTests(TransactionTestCase):
+    def test_successor_fence_rejects_old_owner_wake_before_any_sleep_state_commits(self):
+        from world.run_runtime_worker import RunRuntimeWorker
+
+        run = create_run(HotelStart("sleep-successor-fence", 8 * 3600, 1, 4, 1),
+                         HotelSettings(seed=445))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.fatigue = Decimal("1.000")
+        guest.save(update_fields=["fatigue"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "sleep:nap"}}
+        choice.save(update_fields=["status", "answer"])
+
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        second = None
+        old_runtime = None
+        try:
+            from world.v3.sleep import apply_sleep_choice
+            _, episode, _ = apply_sleep_choice(
+                choice.pk, owner_id=first.owner_id, generation=first.generation,
+            )
+            old_runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=first.owner_id,
+                fencing_generation=first.generation,
+            )
+            old_runtime.advance_to(episode.wake_due_at)
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="sleep-stale-wake-owner", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, first.owner_id, first.generation)
+
+            release_run_lease(run.pk, first.owner_id, first.generation)
+            second = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+            claimed = claim_next_run_command(run.pk, second.owner_id, second.generation)
+            self.assertEqual(claimed.pk, command.pk)
+            self.assertEqual(claimed.owner_generation, second.generation)
+
+            outcomes, errors = [], []
+
+            def stale_wake_connection():
+                close_old_connections()
+                try:
+                    from world.v3.persistence import commit_preparation_boundary
+                    # Isolate the outer Run fence from the command receipt's own fence.
+                    with patch("world.v3.persistence.complete_run_command_locked"):
+                        outcomes.append(commit_preparation_boundary(
+                            run.pk, old_runtime, episode.wake_due_at,
+                            owner_id=first.owner_id, fencing_generation=first.generation,
+                            command_id=command.pk,
+                        ))
+                except Exception as error:
+                    errors.append(error)
+                finally:
+                    close_old_connections()
+
+            stale = threading.Thread(target=stale_wake_connection)
+            stale.start()
+            stale.join(15)
+            self.assertFalse(stale.is_alive(), "stale wake writer did not finish")
+            self.assertEqual(outcomes, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], RunRuntimeOwnershipError)
+            self.assertEqual(V3SleepEpisode.objects.get(pk=episode.pk).status,
+                             V3SleepEpisode.Status.SLEEPING)
+            run.refresh_from_db()
+            guest.refresh_from_db()
+            self.assertEqual(run.simulation_time, 8 * 3600)
+            self.assertEqual(guest.fatigue, Decimal("1.000"))
+            self.assertFalse(WorldEvent.objects.filter(
+                run=run, person=guest, kind="v3.sleep.woke",
+            ).exists())
+
+            fresh = runtime_from_sql_snapshot(
+                run.pk, owner_id=second.owner_id,
+                fencing_generation=second.generation,
+            )
+            fresh.advance_to(episode.wake_due_at)
+            result = commit_preparation_boundary(
+                run.pk, fresh, episode.wake_due_at,
+                owner_id=second.owner_id, fencing_generation=second.generation,
+                command_id=command.pk,
+            )
+            self.assertEqual(result["settled_sleep"], [{
+                "episode_id": episode.pk, "status": V3SleepEpisode.Status.COMPLETE,
+                "wake_due_at": episode.wake_due_at,
+            }])
+            self.assertEqual(WorldEvent.objects.filter(
+                run=run, person=guest, kind="v3.sleep.woke",
+            ).count(), 1)
+            command.refresh_from_db()
+            self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+            self.assertEqual(command.owner_generation, second.generation)
+        finally:
+            if old_runtime is not None:
+                old_runtime.invalidate()
+            try:
+                first.close()
+            except RunRuntimeOwnershipError:
+                pass
+            if second is not None:
+                second.close()
+
     def test_second_connection_sleep_writer_invalidates_snapshot_and_restores_timer(self):
         from world.run_runtime_worker import RunRuntimeWorker
         from world.v3.persistence import collect_runtime_snapshot, runtime_snapshot_is_current
