@@ -917,6 +917,37 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
         self.assertTrue(retained)
 
+    def test_housekeeper_chooses_category_then_engine_selects_most_overdue_room(self):
+        run = create_run(
+            HotelStart("housekeeping-category-selection", self.start_at, 2, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=213),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        run.people.filter(role=Person.Role.GUEST).update(hunger=0)
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        expected = run.v3_housekeeping_obligations.get(
+            room__v3_guest_assignments__person__code="guest-002",
+        )
+        expected.due_at = run.simulation_time - 120
+        expected.save(update_fields=["due_at"])
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            accepted = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-category-choice",
+            )
+            self.assertEqual(accepted.status_code, 202, accepted.json())
+            self.assertTrue(worker.run_once())
+            choice = V3ChoiceRequest.objects.get(run=run, person=housekeeper)
+            visit = V3HousekeepingVisit.objects.get(run=run)
+            self.assertEqual(choice.answer["answer"]["option_id"], "accept-v3-room-cleaning")
+            self.assertEqual(visit.obligation_id, expected.pk)
+        finally:
+            worker.close()
+
     def test_replacement_owner_restores_housekeeping_arrival_timer_from_sql(self):
         first_worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
         try:
