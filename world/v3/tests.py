@@ -1,0 +1,157 @@
+from django.test import TestCase
+from django.urls import reverse
+from uuid import uuid4
+import json
+
+from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3GuestRoomAssignment, V3RestaurantOrder
+from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
+from world.v3.hotel import HotelSettings, HotelStart
+from world.v3.persistence import commit_preparation_boundary, create_run
+from world.v3.restaurant import arrive, leave, settle_preparation, start_preparation
+from world.v3.restaurant_runtime import restore_preparations
+from world.v3.runtime import RunIdentity, RunRuntime
+from world.run_runtime_worker import RunRuntimeWorker
+
+
+class V3RunCreationTests(TestCase):
+    def test_declared_start_persists_v3_identity_and_effective_settings_without_v2_rows(self):
+        start = HotelStart(
+            code="first-hotel-test", start_time=64800,
+            guest_count=4, cook_count=2, housekeeper_count=1,
+        )
+        settings = HotelSettings(
+            meal_preparation_seconds=720, room_cleaning_seconds=900,
+            restaurant_tables=3, seed=481,
+        )
+
+        run = create_run(start, settings)
+        run.refresh_from_db()
+
+        self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
+        self.assertEqual(run.simulation_time, start.start_time)
+        self.assertEqual(run.seed, settings.seed)
+        self.assertEqual(run.v3_configuration["start"]["guest_count"], 4)
+        self.assertEqual(
+            run.v3_configuration["effective_settings"]["restaurant_tables"], 3,
+        )
+        self.assertEqual(run.people.filter(role=Person.Role.GUEST).count(), 4)
+        self.assertEqual(run.v3_guest_room_assignments.count(), 4)
+        self.assertEqual(run.people.filter(job_code="cook").count(), 2)
+        self.assertEqual(
+            set(run.people.filter(job_code="cook").values_list("staff_schedule_code", flat=True)),
+            {"day_cook_late", "overnight_cook_early"},
+        )
+        self.assertEqual(run.people.filter(job_code="housekeeper").count(), 1)
+        self.assertEqual(run.locations.count(), 8)
+        self.assertGreater(run.connections.count(), 0)
+        self.assertEqual(run.restaurant_tables.count(), 3)
+        self.assertEqual(run.locations.filter(code="kitchen").count(), 1)
+        self.assertFalse(Boundary.objects.filter(run=run).exists())
+
+    def test_v3_creation_route_uses_declared_contract(self):
+        response = self.client.post(
+            reverse("runs:create-v3"),
+            data=json.dumps({
+                "start": {
+                    "code": "api-hotel", "start_time": 70000,
+                    "guest_count": 2, "cook_count": 2, "housekeeper_count": 1,
+                },
+                "settings": {"seed": 712, "restaurant_tables": 2},
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
+        self.assertEqual(run.simulation_time, 70000)
+        self.assertEqual(run.people.count(), 6)
+        self.assertEqual(run.v3_guest_room_assignments.count(), 2)
+
+
+class V3RestaurantTests(TestCase):
+    def setUp(self):
+        self.run = create_run(
+            HotelStart("restaurant-test", 100, 2, 2, 1),
+            HotelSettings(restaurant_tables=1, seed=98),
+        )
+        self.guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        self.first = arrive(self.run.pk, self.guests[0].pk, 100, 30)
+        self.waiter = arrive(self.run.pk, self.guests[1].pk, 100, 10)
+
+    def test_fifo_waiter_wins_table_released_at_exact_patience_deadline(self):
+        self.assertEqual(self.first.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.WAITING)
+
+        allocated = leave(self.first.pk, 110)
+
+        self.waiter.refresh_from_db()
+        self.assertEqual(allocated, [self.waiter.pk])
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
+
+    def test_preparation_settles_attended_outcome_at_original_due_time(self):
+        started = start_preparation(self.first.pk, 100, 15)
+        self.assertEqual(started.preparation_due_at, 115)
+
+        result = settle_preparation(started.pk, 115, attended=True)
+
+        self.assertEqual(result.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(result.meal_outcome, "ready")
+
+    def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
+        started = start_preparation(self.first.pk, 100, 15)
+        runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, "owner", 1), 100)
+        restore_preparations(runtime, self.run)
+
+        runtime.advance_to(114)
+        self.assertEqual(runtime.take_due_orders(114), ())
+        runtime.advance_to(115)
+        self.assertEqual(runtime.take_due_orders(115), (started.pk,))
+
+    def test_due_preparation_and_exact_command_receipt_commit_under_fence(self):
+        started = start_preparation(self.first.pk, 100, 15)
+        owner = uuid4()
+        generation = acquire_run_lease(self.run.pk, owner)
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="v3-meal-boundary", kind=RunCommand.Kind.ADVANCE,
+        )
+        self.assertEqual(claim_next_run_command(self.run.pk, owner, generation).pk, command.pk)
+        runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, str(owner), generation), 100)
+        restore_preparations(runtime, self.run)
+        runtime.advance_to(115)
+
+        result = commit_preparation_boundary(
+            self.run.pk, runtime, 115, owner_id=owner,
+            fencing_generation=generation, command_id=command.pk,
+        )
+
+        started.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(result["settled_orders"], [started.pk])
+        self.assertEqual(started.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result, result)
+        self.assertEqual(runtime.identity.revision, result["revision"])
+
+    def test_advance_api_and_worker_commit_v3_preparation_boundary(self):
+        start_preparation(self.first.pk, 100, 15)
+        response = self.client.post(
+            reverse("runs:advance", args=[self.run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-worker-advance",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        command_id = response.json()["command_id"]
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime is not None and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        self.run.refresh_from_db()
+        command = RunCommand.objects.get(command_id=command_id)
+        self.first.refresh_from_db()
+        self.assertEqual(self.run.simulation_time, 115)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(self.first.status, V3RestaurantOrder.Status.BURNED)
+        self.assertTrue(retained)

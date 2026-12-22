@@ -1,0 +1,113 @@
+"""Restaurant order, identifiable table and preparation rules for v3."""
+
+from django.db import transaction
+from django.db.models import Max
+
+from world.models import RestaurantTable, Run, V3RestaurantOrder
+
+
+class RestaurantRuleError(ValueError):
+    pass
+
+
+def _require_v3(run):
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise RestaurantRuleError("restaurant v3 rules require a v3 Run")
+
+
+@transaction.atomic
+def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3RestaurantOrder:
+    run = Run.objects.select_for_update().get(pk=run_id)
+    _require_v3(run)
+    if patience_seconds <= 0 or at < run.simulation_time:
+        raise RestaurantRuleError("arrival time and patience must be valid")
+    if not run.people.filter(pk=person_id, run=run).exists():
+        raise RestaurantRuleError("diner must belong to the Run")
+    sequence = (V3RestaurantOrder.objects.filter(run=run).aggregate(value=Max("arrival_order"))["value"] or 0) + 1
+    order = V3RestaurantOrder.objects.create(
+        run=run, person_id=person_id, arrival_order=sequence, arrived_at=at,
+        patience_deadline=at + patience_seconds,
+    )
+    table = _first_free_table(run)
+    if table is not None:
+        order.table = table
+        order.status = V3RestaurantOrder.Status.SEATED
+        order.save(update_fields=["table", "status"])
+    return order
+
+
+def _first_free_table(run):
+    claimed = V3RestaurantOrder.objects.filter(
+        run=run, table__isnull=False,
+        status__in=(V3RestaurantOrder.Status.SEATED,
+                    V3RestaurantOrder.Status.PREPARING,
+                    V3RestaurantOrder.Status.READY),
+    ).values_list("table_id", flat=True)
+    return RestaurantTable.objects.filter(run=run).exclude(pk__in=claimed).order_by("code").first()
+
+
+@transaction.atomic
+def start_preparation(order_id: int, at: int, duration: int) -> V3RestaurantOrder:
+    order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
+    _require_v3(order.run)
+    if order.status != V3RestaurantOrder.Status.SEATED:
+        raise RestaurantRuleError("only a seated diner can start preparation")
+    if duration <= 0 or at < order.run.simulation_time:
+        raise RestaurantRuleError("preparation time and duration must be valid")
+    order.status = V3RestaurantOrder.Status.PREPARING
+    order.ordered_at = at
+    order.preparation_due_at = at + duration
+    order.save(update_fields=["status", "ordered_at", "preparation_due_at"])
+    return order
+
+
+@transaction.atomic
+def leave(order_id: int, at: int) -> list[int]:
+    order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
+    _require_v3(order.run)
+    if order.status == V3RestaurantOrder.Status.PREPARING:
+        order.table = None
+        order.save(update_fields=["table"])
+    elif order.status in (V3RestaurantOrder.Status.WAITING, V3RestaurantOrder.Status.SEATED):
+        order.status = V3RestaurantOrder.Status.LEFT
+        order.table = None
+        order.save(update_fields=["status", "table"])
+    else:
+        raise RestaurantRuleError("order cannot leave from its current state")
+    return allocate_waiters(order.run, at)
+
+
+@transaction.atomic
+def allocate_waiters(run: Run, at: int) -> list[int]:
+    """Allocate free tables in arrival order before expiring deadlines at `at`."""
+    run = Run.objects.select_for_update().get(pk=run.pk)
+    _require_v3(run)
+    seated = []
+    while (table := _first_free_table(run)) is not None:
+        order = V3RestaurantOrder.objects.select_for_update().filter(
+            run=run, status=V3RestaurantOrder.Status.WAITING,
+            arrived_at__lte=at, patience_deadline__gte=at,
+        ).order_by("arrival_order", "person_id").first()
+        if order is None:
+            break
+        order.table = table
+        order.status = V3RestaurantOrder.Status.SEATED
+        order.save(update_fields=["table", "status"])
+        seated.append(order.pk)
+    V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.WAITING, patience_deadline__lte=at,
+    ).update(status=V3RestaurantOrder.Status.LEFT)
+    return seated
+
+
+@transaction.atomic
+def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3RestaurantOrder:
+    order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
+    _require_v3(order.run)
+    if order.status != V3RestaurantOrder.Status.PREPARING or order.preparation_due_at != at:
+        raise RestaurantRuleError("preparation may settle only at its original due time")
+    order.status = (V3RestaurantOrder.Status.READY if attended
+                    else V3RestaurantOrder.Status.BURNED)
+    order.meal_outcome = "ready" if attended else "burned"
+    order.save(update_fields=["status", "meal_outcome"])
+    return order

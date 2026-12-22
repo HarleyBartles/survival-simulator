@@ -94,6 +94,19 @@ class RunRuntimeWorker:
 
     def _execute(self, command):
         run = Run.objects.get(pk=self.run_id)
+        if run.execution_version == Run.ExecutionVersion.V3:
+            if command.kind == RunCommand.Kind.ADVANCE:
+                from world.v3.worker import advance_one
+
+                self.runtime, result = advance_one(
+                    run, runtime=self.runtime, owner_id=self.owner_id,
+                    fencing_generation=self.generation, command_id=command.pk,
+                )
+                return result
+            raise DecisionError(
+                "execution_version_unavailable",
+                "This v3 command is not implemented yet",
+            )
         if command.kind == RunCommand.Kind.ADVANCE:
             if self.runtime is None:
                 self.runtime = create_run_runtime(

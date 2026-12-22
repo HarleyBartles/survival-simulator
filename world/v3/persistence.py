@@ -1,0 +1,191 @@
+"""Durable v3 boundary commit operations."""
+
+from uuid import UUID
+from itertools import combinations
+
+from django.db import transaction
+from django.utils import timezone
+
+from world.codex import StaffJobName, StaffScheduleName
+from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
+from world.models import RunCommand, V3RestaurantOrder
+from world.run_runtime_commands import (
+    RunRuntimeOwnershipError,
+    assert_run_lease_locked,
+    complete_run_command_locked,
+)
+from world.v3.boundary import BoundaryOutcome
+from world.v3.hotel import HotelSettings, HotelStart
+
+
+@transaction.atomic
+def create_run(start: HotelStart, settings: HotelSettings) -> Run:
+    """Persist a declared v3 start without invoking v2 bootstrap policy."""
+    run = Run.objects.create(
+        execution_version=Run.ExecutionVersion.V3,
+        scenario=start.code,
+        v3_configuration={
+            "contract": "v3.declared_hotel.v1",
+            "start": {
+                "start_time": start.start_time,
+                "guest_count": start.guest_count,
+                "cook_count": start.cook_count,
+                "housekeeper_count": start.housekeeper_count,
+            },
+            "effective_settings": {
+                "meal_preparation_seconds": settings.meal_preparation_seconds,
+                "room_cleaning_seconds": settings.room_cleaning_seconds,
+                "restaurant_tables": settings.restaurant_tables,
+                "seed": settings.seed,
+            },
+        },
+        simulation_time=start.start_time,
+        seed=settings.seed,
+        bootstrap_ruleset="v3.declared_hotel.v1",
+    )
+    locations = {
+        "lobby": Location.objects.create(
+            run=run, code="lobby", name="Lobby", x=0, y=0,
+            activities=["rest"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+        ),
+        "restaurant": Location.objects.create(
+            run=run, code="restaurant", name="Restaurant", x=100, y=0,
+            activities=["eat"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+        ),
+        "kitchen": Location.objects.create(
+            run=run, code="kitchen", name="Kitchen", x=200, y=0,
+            activities=["prepare_meal"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+        ),
+        "staffroom": Location.objects.create(
+            run=run, code="staffroom", name="Staffroom", x=0, y=100,
+            activities=["sleep"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+        ),
+    }
+    for index in range(1, start.guest_count + 1):
+        code = f"room-{index:03d}"
+        locations[code] = Location.objects.create(
+            run=run, code=code, name=f"Guest room {index}", x=index * 10, y=200,
+            activities=["sleep"], capacities={}, access_roles=["guest", "staff"],
+            known_to_roles=["guest", "staff"],
+        )
+    for origin, destination in combinations(locations.values(), 2):
+        Connection.objects.bulk_create([
+            Connection(run=run, origin=origin, destination=destination, travel_seconds=60),
+            Connection(run=run, origin=destination, destination=origin, travel_seconds=60),
+        ])
+    manager = Person.objects.create(
+        run=run, code="staff-manager", name="Hotel manager", role=Person.Role.STAFF,
+        job_code=StaffJobName.HOTEL_MANAGER.value,
+        staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+        age=40, gender="unspecified", location=locations["lobby"],
+    )
+    for index in range(1, start.guest_count + 1):
+        room = locations[f"room-{index:03d}"]
+        guest = Person.objects.create(
+            run=run, code=f"guest-{index:03d}", name=f"Guest {index}",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=room,
+        )
+        V3GuestRoomAssignment.objects.create(
+            run=run, person=guest, room=room, assigned_at=start.start_time,
+        )
+    for index in range(1, start.housekeeper_count + 1):
+        Person.objects.create(
+            run=run, code=f"housekeeper-{index:03d}", name=f"Housekeeper {index}",
+            role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
+            staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
+            supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+        )
+    overnight_start = (start.cook_count + 1) // 2 + 1
+    for index in range(1, start.cook_count + 1):
+        schedule = (StaffScheduleName.DAY_COOK_LATE if index < overnight_start
+                    else StaffScheduleName.OVERNIGHT_COOK_EARLY)
+        Person.objects.create(
+            run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
+            role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
+            staff_schedule_code=schedule.value,
+            supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+        )
+    for index in range(1, settings.restaurant_tables + 1):
+        RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
+    return run
+
+
+def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
+                    fencing_generation: int, command_id: int) -> dict:
+    """Commit the v3 clock and receipt under the current Run fence.
+
+    Callers must have completed speculative SimPy work before entering this
+    transaction. A failed commit makes the caller's runtime disposable.
+    """
+    with transaction.atomic():
+        run = Run.objects.select_for_update().get(pk=run_id)
+        assert_run_lease_locked(run_id, owner_id, fencing_generation)
+        if run.execution_version != Run.ExecutionVersion.V3:
+            raise ValueError("v3 boundary cannot mutate a v2 Run")
+        if run.revision != outcome.source_revision:
+            raise RunRuntimeOwnershipError("Run changed since the v3 boundary was prepared")
+        if outcome.simulation_time < run.simulation_time:
+            raise ValueError("v3 boundary cannot move simulation time backwards")
+        run.simulation_time = outcome.simulation_time
+        run.revision += 1
+        run.save(update_fields=["simulation_time", "revision"])
+        result = {
+            "id": run.pk,
+            "execution_version": run.execution_version,
+            "revision": run.revision,
+            "simulation_time": run.simulation_time,
+            "boundary": outcome.receipt,
+        }
+        complete_run_command_locked(
+            run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
+        )
+        return result
+
+
+def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID,
+                                fencing_generation: int, command_id: int,
+                                attended_order_ids=()) -> dict:
+    """Settle due orders and their command receipt atomically under the fence."""
+    due_ids = runtime.take_due_orders(at)
+    attended = set(attended_order_ids)
+    try:
+        with transaction.atomic():
+            run = Run.objects.select_for_update().get(pk=run_id)
+            assert_run_lease_locked(run_id, owner_id, fencing_generation)
+            if run.execution_version != Run.ExecutionVersion.V3:
+                raise ValueError("v3 boundary cannot mutate a v2 Run")
+            if run.revision != runtime.identity.revision:
+                raise RunRuntimeOwnershipError("Run changed since runtime reconstruction")
+            if at < run.simulation_time:
+                raise ValueError("v3 boundary cannot move simulation time backwards")
+            orders = list(V3RestaurantOrder.objects.select_for_update().filter(
+                run=run, pk__in=due_ids, status=V3RestaurantOrder.Status.PREPARING,
+                preparation_due_at=at,
+            ).order_by("arrival_order", "person_id"))
+            for order in orders:
+                served = order.pk in attended and order.person.location.code == "restaurant"
+                order.status = (V3RestaurantOrder.Status.READY if served
+                                else V3RestaurantOrder.Status.BURNED)
+                order.meal_outcome = "ready" if served else "burned"
+                order.save(update_fields=["status", "meal_outcome"])
+            run.simulation_time = at
+            run.revision += 1
+            run.save(update_fields=["simulation_time", "revision"])
+            result = {
+                "id": run.pk,
+                "revision": run.revision,
+                "simulation_time": at,
+                "settled_orders": [order.pk for order in orders],
+            }
+            complete_run_command_locked(
+                run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
+            )
+        runtime.identity = type(runtime.identity)(
+            run_id=run_id, revision=runtime.identity.revision + 1,
+            owner_id=runtime.identity.owner_id,
+            fencing_generation=runtime.identity.fencing_generation,
+        )
+        return result
+    except Exception:
+        runtime.invalidate()
+        raise

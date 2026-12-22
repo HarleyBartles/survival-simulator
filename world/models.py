@@ -33,6 +33,10 @@ def current_bootstrap_ruleset_id():
 
 
 class Run(models.Model):
+    class ExecutionVersion(models.TextChoices):
+        V2 = "v2", "V2 historical execution"
+        V3 = "v3", "V3 Run-owned simulation"
+
     class Status(models.TextChoices):
         READY = "ready", "Ready"
         RUNNING = "running", "Running"
@@ -40,6 +44,10 @@ class Run(models.Model):
         COMPLETE = "complete", "Complete"
 
     scenario = models.CharField(max_length=120, default="storm_hotel")
+    execution_version = models.CharField(
+        max_length=2, choices=ExecutionVersion.choices, default=ExecutionVersion.V2,
+    )
+    v3_configuration = models.JSONField(null=True, blank=True)
     scenario_manifest = models.JSONField(null=True, blank=True)
     guest_count = models.PositiveSmallIntegerField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
@@ -194,6 +202,56 @@ class RunCommand(models.Model):
         constraints = [
             models.UniqueConstraint(fields=("run", "sequence"), name="uniq_run_command_sequence"),
             models.UniqueConstraint(fields=("run", "idempotency_key"), name="uniq_run_command_key"),
+        ]
+
+
+class V3GuestRoomAssignment(models.Model):
+    """Durable v3 guest room assignment, separate from current location."""
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_guest_room_assignments")
+    person = models.OneToOneField("Person", on_delete=models.CASCADE, related_name="v3_room_assignment")
+    room = models.ForeignKey("Location", on_delete=models.PROTECT, related_name="v3_guest_assignments")
+    assigned_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "room"), name="v3_guest_room_single_assignment"),
+            models.CheckConstraint(condition=Q(assigned_at__gte=0), name="v3_guest_room_assignment_time_valid"),
+        ]
+
+
+class V3RestaurantOrder(models.Model):
+    class Status(models.TextChoices):
+        WAITING = "waiting", "Waiting for a table"
+        SEATED = "seated", "Seated"
+        PREPARING = "preparing", "Preparing"
+        READY = "ready", "Ready"
+        SERVED = "served", "Served"
+        LEFT = "left", "Left before preparation"
+        BURNED = "burned", "Burned"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_restaurant_orders")
+    person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_restaurant_orders")
+    arrival_order = models.PositiveBigIntegerField()
+    arrived_at = models.PositiveBigIntegerField()
+    patience_deadline = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
+    table = models.ForeignKey("RestaurantTable", on_delete=models.PROTECT, null=True, blank=True,
+                              related_name="v3_orders")
+    ordered_at = models.PositiveBigIntegerField(null=True, blank=True)
+    preparation_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    meal_outcome = models.CharField(max_length=16, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "arrival_order"), name="v3_restaurant_arrival_order_unique"),
+            models.CheckConstraint(condition=Q(patience_deadline__gte=F("arrived_at")),
+                                   name="v3_restaurant_patience_after_arrival"),
+            models.CheckConstraint(
+                condition=(Q(status="preparing", preparation_due_at__isnull=False, ordered_at__isnull=False)
+                           | Q(status__in=["waiting", "seated", "ready", "served", "left", "burned"])),
+                name="v3_restaurant_preparation_due_matches_status",
+            ),
         ]
 
 

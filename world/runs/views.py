@@ -100,6 +100,7 @@ def _enqueue_run_command(request, run, kind, payload, *, validate=None):
             "created": created}
 
 def _require_pending_decision_boundary(run):
+    _require_v2_execution_available(run)
     _require_current_ruleset(run)
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
     if boundary is None or boundary.status == Boundary.Status.APPLIED:
@@ -111,6 +112,14 @@ def _require_pending_decision_boundary(run):
         raise DecisionError("resolve_in_progress", "A decision resolve command is already queued or running")
 
 def _require_advanceable(run):
+    if run.execution_version == Run.ExecutionVersion.V3:
+        if RunCommand.objects.filter(
+                run=run, kind=RunCommand.Kind.ADVANCE,
+                status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+        ).exists():
+            raise DecisionError("advance_in_progress", "A Run advance command is already queued or running")
+        return
+    _require_v2_execution_available(run)
     _require_current_ruleset(run)
     if RunCommand.objects.filter(
             run=run, kind=RunCommand.Kind.ADVANCE,
@@ -124,9 +133,11 @@ def _require_advanceable(run):
         raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
 
 def _require_pauseable(run):
+    _require_v2_execution_available(run)
     _require_current_ruleset(run)
 
 def _require_resumeable(run, payload):
+    _require_v2_execution_available(run)
     _require_current_ruleset(run)
     if run.status != Run.Status.PAUSED:
         raise DecisionError("run_not_paused", "Pause the run before continuing it")
@@ -147,6 +158,14 @@ def _require_resumeable(run, payload):
         if run.observation_end_seconds is None and requested_end is not None and (
                 type(requested_end) is not int or requested_end <= run.simulation_time):
             raise ValueError("observation_end_seconds must be null or a later integer simulation time")
+
+
+def _require_v2_execution_available(run):
+    if run.execution_version != Run.ExecutionVersion.V2:
+        raise DecisionError(
+            "execution_version_unavailable",
+            "V3 execution is not available for this Run yet; historical reads remain available",
+        )
 
 @require_http_methods(["GET"])
 def run_command_status(request, run_id, command_id):

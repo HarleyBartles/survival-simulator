@@ -46,6 +46,8 @@ from world.scenario_contract import (
 )
 from world.services import create_run, serialize_run
 from world.runs.projections import run_list_summaries
+from world.v3.hotel import HotelSettings, HotelStart
+from world.v3.persistence import create_run as create_declared_v3_run
 
 
 @csrf_exempt
@@ -251,6 +253,46 @@ def run_list(request):
             payload.update(_staff_roster_analysis_payload(analysis))
         return JsonResponse(payload, status=201)
     except (DecisionError, ValueError, DatabaseError) as error:
+        return _error(error)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def create_v3_run(request):
+    """Create a declared v3 hotel without the v2 scenario/bootstrap path."""
+    try:
+        body = _body(request)
+        if set(body) != {"start", "settings"}:
+            raise ValueError("v3 Run creation requires exactly start and settings")
+        start_data = body["start"]
+        settings_data = body["settings"]
+        if not isinstance(start_data, dict) or not isinstance(settings_data, dict):
+            raise ValueError("start and settings must be objects")
+        if set(start_data) != {
+                "code", "start_time", "guest_count", "cook_count", "housekeeper_count",
+        }:
+            raise ValueError("start must declare code, start_time, guest_count, cook_count, and housekeeper_count")
+        if set(settings_data) - {
+                "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
+        }:
+            raise ValueError("settings contain unsupported v3 fields")
+        start = HotelStart(**start_data)
+        settings = HotelSettings(**settings_data)
+        run = create_declared_v3_run(start, settings)
+        return JsonResponse({
+            "id": run.pk,
+            "execution_version": run.execution_version,
+            "scenario": run.scenario,
+            "status": run.status,
+            "simulation_time": run.simulation_time,
+            "revision": run.revision,
+            "seed": run.seed,
+            "configuration": run.v3_configuration,
+            "people_count": run.people.count(),
+            "location_count": run.locations.count(),
+            "restaurant_table_count": run.restaurant_tables.count(),
+        }, status=201)
+    except (TypeError, DecisionError, ValueError, DatabaseError) as error:
         return _error(error)
 
 
