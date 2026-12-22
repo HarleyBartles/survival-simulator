@@ -96,9 +96,13 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
         )
     cook_schedules = list(COOK_ROTA)
-    validate_cook_coverage(cook_schedules * ((start.cook_count + 3) // 4))
+    assigned_cook_schedules = [
+        cook_schedules[(index - 1) % len(cook_schedules)]
+        for index in range(1, start.cook_count + 1)
+    ]
+    validate_cook_coverage(assigned_cook_schedules)
     for index in range(1, start.cook_count + 1):
-        schedule = cook_schedules[(index - 1) % len(cook_schedules)]
+        schedule = assigned_cook_schedules[index - 1]
         Person.objects.create(
             run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,

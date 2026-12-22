@@ -74,6 +74,19 @@ def cook_coverage_at(schedule_codes, second_of_day: int) -> int:
     return count
 
 
+def cook_is_available(schedule_code, at: int) -> bool:
+    definition = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)]
+    if definition.job_code.value not in {"cook", "head_chef"}:
+        return False
+    second = at % SECONDS_PER_DAY
+    if definition.shift.value == "day":
+        on_shift = 6 * 3600 <= second < 18 * 3600
+    else:
+        on_shift = second >= 18 * 3600 or second < 6 * 3600
+    on_break = definition.break_start_seconds <= second < definition.break_end_seconds
+    return on_shift and not on_break
+
+
 def validate_cook_coverage(schedule_codes) -> None:
     boundaries = {0, SECONDS_PER_DAY, 6 * 3600, 18 * 3600}
     for code in schedule_codes:

@@ -4,6 +4,7 @@ from django.db import transaction
 from django.db.models import Max
 
 from world.models import Person, RestaurantTable, Run, V3RestaurantOrder
+from world.v3.hotel import cook_is_available
 
 
 class RestaurantRuleError(ValueError):
@@ -55,7 +56,8 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3
     cook = Person.objects.select_for_update().filter(
         pk=cook_id, run=order.run, role=Person.Role.STAFF, job_code="cook",
     ).first()
-    if cook is None or cook.location.code != "kitchen":
+    if (cook is None or cook.location.code != "kitchen"
+            or not cook_is_available(cook.staff_schedule_code, at)):
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if duration <= 0 or at < order.run.simulation_time:
         raise RestaurantRuleError("preparation time and duration must be valid")
