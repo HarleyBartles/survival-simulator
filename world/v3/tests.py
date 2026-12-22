@@ -1,8 +1,10 @@
-from django.test import TestCase
+from django.db import close_old_connections
+from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from uuid import uuid4
 import json
 from unittest.mock import patch
+import threading
 
 from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder
 from world.decision import DecisionError
@@ -850,3 +852,48 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(claimed.pk, first.pk)
         self.assertEqual(claimed.status, V3HousekeepingObligation.Status.CLAIMED)
         self.assertEqual(claimed.owner_id, housekeeper.pk)
+
+
+class V3IndependentWorkerConnectionTests(TransactionTestCase):
+    def test_worker_processes_housekeeper_choice_from_an_independent_connection(self):
+        run = create_run(
+            HotelStart("independent-housekeeping-worker", 8 * 3600, 1, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=943),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        submission = Client().post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="independent-housekeeping-choice",
+        )
+        self.assertEqual(submission.status_code, 202, submission.content)
+        outcome = []
+        errors = []
+
+        def execute_worker():
+            close_old_connections()
+            worker = None
+            try:
+                worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+                outcome.append(worker.run_once())
+            except Exception as error:
+                errors.append(error)
+            finally:
+                if worker is not None:
+                    worker.close()
+                close_old_connections()
+
+        thread = threading.Thread(target=execute_worker)
+        thread.start()
+        thread.join(15)
+        self.assertFalse(thread.is_alive(), "independent worker did not finish the command")
+        self.assertEqual(errors, [])
+        self.assertEqual(outcome, [True])
+
+        command = RunCommand.objects.get(idempotency_key="independent-housekeeping-choice")
+        choice = V3ChoiceRequest.objects.get(run=run, person__job_code="housekeeper")
+        visit = V3HousekeepingVisit.objects.get(run=run)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result["visit_id"], visit.pk)
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.TRAVELLING)
