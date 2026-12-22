@@ -175,9 +175,15 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         staff = Person.objects.filter(
             run=run, role=Person.Role.STAFF, job_code="housekeeper",
         ).select_related("location").order_by("code")
-        housekeeper = next((person for person in staff if housekeeper_is_available(
-            person.staff_schedule_code, run.simulation_time,
-        )), None)
+        active_owners = set(V3HousekeepingVisit.objects.filter(
+            run=run,
+            status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                        V3HousekeepingVisit.Status.ACCESS_PENDING,
+                        V3HousekeepingVisit.Status.CLEANING),
+        ).values_list("housekeeper_id", flat=True))
+        housekeeper = next((person for person in staff if person.pk not in active_owners
+                            and housekeeper_is_available(person.staff_schedule_code,
+                                                         run.simulation_time)), None)
         if housekeeper is None:
             raise DecisionError("no_eligible_housekeeper", "No housekeeper is on shift")
         choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)

@@ -43,7 +43,10 @@ from world.codex import (
     TraitName,
 )
 from world.decision import DecisionError, provider_for
-from world.models import Person, Run, V3ChoiceRequest, V3RestaurantOrder, V3HousekeepingObligation
+from world.models import (
+    Person, Run, V3ChoiceRequest, V3RestaurantOrder,
+    V3HousekeepingObligation, V3HousekeepingVisit,
+)
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.v3.hotel import cook_is_available
 from world.v3.restaurant import start_preparation
@@ -201,6 +204,13 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
     if housekeeper is None or not housekeeper_is_available(
             housekeeper.staff_schedule_code, run.simulation_time):
         raise DecisionError("housekeeper_unavailable", "Housekeeper is outside their shift or break")
+    if V3HousekeepingVisit.objects.filter(
+            run=run, housekeeper=housekeeper,
+            status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                        V3HousekeepingVisit.Status.ACCESS_PENDING,
+                        V3HousekeepingVisit.Status.CLEANING),
+    ).exists():
+        raise DecisionError("housekeeper_busy", "Housekeeper already has an active room visit")
     obligations = eligible_room_obligations(run.pk, housekeeper.pk, run.simulation_time)
     if not obligations:
         raise DecisionError("no_housekeeping_demand", "There are no due reachable rooms awaiting cleaning")

@@ -169,7 +169,20 @@ def _require_pending_decision_boundary(run):
         has_seated_diner = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
         ).exists()
-        has_housekeeping_demand = run.v3_housekeeping_obligations.filter(
+        available_housekeepers = run.people.filter(
+            role=Person.Role.STAFF, job_code="housekeeper",
+        ).select_related("location")
+        from world.v3.housekeeping import housekeeper_is_available
+
+        active_housekeepers = set(run.v3_housekeeping_visits.filter(
+            status__in=("travelling", "access_pending", "cleaning"),
+        ).values_list("housekeeper_id", flat=True))
+        can_accept_housekeeping = any(
+            housekeeper.pk not in active_housekeepers
+            and housekeeper_is_available(housekeeper.staff_schedule_code, run.simulation_time)
+            for housekeeper in available_housekeepers
+        )
+        has_housekeeping_demand = can_accept_housekeeping and run.v3_housekeeping_obligations.filter(
             status="available", due_at__lte=run.simulation_time,
         ).exists()
         has_guest_demand = any(
