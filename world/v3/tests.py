@@ -82,12 +82,19 @@ class V3RunCreationTests(TestCase):
             outcome="You later ate the standard meal you ordered.",
             beliefs=[prior_belief],
         )
+        repeated_belief_history = NarratorHistoryEntry(
+            id="choice:8", simulation_time=28100,
+            selected_option_label="You chose to wait again.", beliefs=[active_belief],
+        )
         facts = narrator_input(
-            DecisionPacket.model_validate(choice.packet), recent_history=[prior_choice],
+            DecisionPacket.model_validate(choice.packet),
+            recent_history=[prior_choice, repeated_belief_history],
             personal_beliefs=[active_belief],
         )
         schema = output_schema_for(facts)
         allowed_sources = {item.id for item in facts.source_references}
+        source_ids = [item.id for item in facts.source_references]
+        self.assertEqual(len(source_ids), len(set(source_ids)))
         self.assertIn("beliefs", schema["properties"])
         self.assertIn("beliefs", schema["required"])
         self.assertIn("belief:prior-7", allowed_sources)
@@ -2098,6 +2105,109 @@ class V3IndependentWorkerConnectionTests(TransactionTestCase):
         choice.refresh_from_db()
         self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
         self.assertIsNone(choice.answer)
+
+    def test_stale_qwen_scene_writer_cannot_commit_after_successor_fences_run(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(
+            HotelStart("independent-qwen-fence", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=946),
+        )
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and deciding whether to go for a meal.",
+                "knowledge": [item.model_dump(mode="json") for item in facts.knowledge_references],
+                "beliefs": [{
+                    "claim": "You expect waiting may leave you hungry longer.",
+                    "uncertainty": 0.6,
+                    "source_ids": ["situation"],
+                    "revision_of": None,
+                }],
+                "options": [{"id": item.id, "description": item.label} for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        entered, resume = threading.Event(), threading.Event()
+        results, errors = [], []
+        baseline_events = WorldEvent.objects.filter(run=run).count()
+        source_revision = run.revision
+
+        def delayed_qwen(source):
+            self.assertEqual(source.recent_history, [])
+            entered.set()
+            if not resume.wait(10):
+                raise RuntimeError("Qwen response was not released")
+            return narration
+
+        def stale_writer_connection():
+            close_old_connections()
+            try:
+                results.append(presentation_for(
+                    choice.pk, first.owner_id, first.generation,
+                ))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        successor = None
+        with patch("world.v3.presentation.request_scene", side_effect=delayed_qwen) as writer:
+            thread = threading.Thread(target=stale_writer_connection)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(10), f"Qwen did not reach external call: {errors!r}")
+                invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+                scene_submission = invocation.submissions.get(
+                    task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                )
+                self.assertEqual(scene_submission.status, ProviderSubmission.Status.STARTED)
+                release_run_lease(run.pk, first.owner_id, first.generation)
+                successor = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+                resume.set()
+                thread.join(10)
+                with patch("world.v3.presentation.request_scene",
+                           side_effect=AssertionError("ambiguous Qwen request must not retry")):
+                    self.assertIsNone(presentation_for(
+                        choice.pk, successor.owner_id, successor.generation,
+                    ))
+            finally:
+                resume.set()
+                thread.join(10)
+                try:
+                    first.close()
+                except RunRuntimeOwnershipError:
+                    pass
+                if successor is not None:
+                    successor.close()
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(type(errors[0]).__name__, "RunRuntimeOwnershipError")
+        writer.assert_called_once()
+        choice.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
+        self.assertEqual(run.revision, source_revision)
+        self.assertEqual(choice.presentation["source"], "fallback_ambiguous")
+        self.assertIsNone(choice.presentation.get("text"))
+        self.assertIsNone(choice.presentation.get("narration"))
+        self.assertIsNone(choice.answer)
+        self.assertFalse(V3PersonBelief.objects.filter(run=run, owner=guest).exists())
+        self.assertEqual(WorldEvent.objects.filter(run=run).count(), baseline_events)
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        self.assertEqual(invocation.submissions.count(), 1)
+        self.assertEqual(invocation.submissions.get().status, ProviderSubmission.Status.AMBIGUOUS)
 
     def test_worker_processes_housekeeper_choice_from_an_independent_connection(self):
         run = create_run(

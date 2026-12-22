@@ -161,6 +161,10 @@ class NarratorInput(ContractModel):
         for reference in self.knowledge_references:
             unique.setdefault(reference.id, reference)
         self.knowledge_references = list(unique.values())
+        unique_sources = {}
+        for reference in self.source_references:
+            unique_sources.setdefault(reference.id, reference)
+        self.source_references = list(unique_sources.values())
         return self
 
 

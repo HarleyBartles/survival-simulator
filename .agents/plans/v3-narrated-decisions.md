@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Status:** Active on `codex/v3-simpy`, refreshed against `4b58d902` with v6 belief-rich live-run evidence.
+**Status:** Active on `codex/v3-simpy`, refreshed against `4d245c40` with v6 belief-rich and independent-connection evidence.
 
 **Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
@@ -49,7 +49,7 @@
 - [x] Let an empty belief list validate and render without adding or implying proposal state.
 - [x] Keep prior-choice, prior-belief and correction context typed through all Python operations; dump to JSON only for the provider payload and saved choice record.
 - [x] Link consumed or unclaimed meal outcomes to the originating choice and make directly experienced outcomes available in that owner's bounded history.
-- [x] Reject scene prose that states a personal belief without a structured source-bound proposal; retain empty belief output when no belief is stated. Reject a concrete history-dependent claim when the owner has no supplied history, and do not seed Qwen prompts with invented experience examples, and reject a proposal that merely restates a current situational fact.
+- [x] Keep source references unique when a belief appears in both active memory and recent owner history. Reject unsupported scene belief claims and current-fact proposals while allowing empty belief output.
 
 **Exit:** A realistic guest and staff packet can narrate, a typed history path is failure-first covered, and malformed or foreign source references cannot render as an accepted scene.
 
@@ -78,7 +78,7 @@
 - [ ] Prove an explicit correction leaves the old text/source immutable and links the new row; an explicit retraction preserves the old row; malformed or duplicate changes roll back the whole choice-application transaction.
 - [x] Prove a valid Qwen-shaped proposal persists with an applied choice and reaches the same person's later frozen packet with its source and uncertainty.
 - [ ] Extend the saved-scene test to restart the worker and prove one Qwen POST, one saved proposal and one belief row after application.
-- [ ] Add independent-connection MySQL tests where one connection starts scene work and another takes over the Run: the stale writer cannot save scene, belief, revision, status, event or choice result. Cover ambiguous scene and D1 POSTs with no silent retry.
+- [x] Exercise a stale Qwen scene writer on a separate MySQL connection: after successor takeover, it cannot persist the scene, belief, Run revision, status, event or answer. Recovery marks the sole started scene submission ambiguous and does not POST Qwen again. Existing independent D1 and committed-snapshot tests cover separate connections on the decision and snapshot paths.
 - [ ] Verify one invocation has exactly one `V3ChoiceRequest` source and separate Qwen and D1 submissions, with owner-generation, source-version and digest rechecks before persistence.
 
 **Exit:** Applied optional beliefs are durable exactly once under the current fence, and interrupted/stale providers cannot create or revise them.
@@ -96,7 +96,7 @@
 
 ### Latest local evidence
 
-On fresh owner-isolated MySQL Run 44 (seed 20261237), Qwen `qwen3.5:9b` used local Ollama and System One `d1:3b-v2-32768` used local System One. Guest choice 486 used the v5 prompt with three typed prior history entries; Qwen proposed “The hunger pressure is significant enough to warrant immediate attention.” from `situation` with uncertainty 0.6. Applying the choice persisted an active owner belief. The same guest's later choice 489 carried that exact claim and uncertainty in both the raw frozen D1 packet and typed narrator input; System One answered `sleep:nap`, while Qwen fell back on an invalid response. Later Qwen scenes 491 (v5) and 492 (v6) successfully received the same typed belief with prior history and produced answered System One decisions. Choice 491 referred to the belief as the guest's own thought and the renderer emitted it once without a duplicate structured line; choice 492 likewise referred to it as the guest's thought and rendered it without duplicate belief lines. No hosted Jev fallback was used. A prior exploratory Run 43's factual availability statement was rejected from acceptance. Run 43 also survived a worker stop/restart with an active nap and settled once at the persisted wake time. This is representative local evidence, not an independent-connection MySQL test or hosted provider gate.
+On fresh owner-isolated MySQL Run 44 (seed 20261237), Qwen `qwen3.5:9b` used local Ollama and System One `d1:3b-v2-32768` used local System One. Guest choice 486 used the v5 prompt with three typed prior history entries; Qwen proposed “The hunger pressure is significant enough to warrant immediate attention.” from `situation` with uncertainty 0.6. Applying the choice persisted an active owner belief. The same guest's later choice 489 carried that exact claim and uncertainty in both the raw frozen D1 packet and typed narrator input; System One answered `sleep:nap`, while Qwen fell back on an invalid response. Later Qwen scenes 491 (v5) and 492 (v6) successfully received the same typed belief with prior history and produced answered System One decisions. Choice 491 referred to the belief as the guest's own thought and the renderer emitted it once without a duplicate structured line; choice 492 likewise referred to it as the guest's thought and rendered it without duplicate belief lines. No hosted Jev fallback was used. A prior exploratory Run 43's factual availability statement was rejected from acceptance. Run 43 also survived a worker stop/restart with an active nap and settled once at the persisted wake time. These are owner-isolated local Runs plus separate-connection tests on the worktree MySQL database; they do not replace hosted-provider runs or the final review gate.
 ## Stop conditions
 
 - Stop persistence if the belief source cannot be tied to the exact saved owner input and Qwen submission.
