@@ -141,3 +141,51 @@ def arrive_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             run.pk, result["revision"], str(owner_id), fencing_generation,
         )
     return runtime, result
+
+
+def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                             fencing_generation, command_id: int, payload: dict):
+    """Commit one housekeeper work choice or occupant access decision."""
+    from world.v3.housekeeping import (
+        claim_room_obligation, respond_to_visit, start_room_visit,
+        sync_housekeeping_timers,
+    )
+
+    with transaction.atomic():
+        current = Run.objects.select_for_update().get(pk=run.pk)
+        assert_run_lease_locked(current.pk, owner_id, fencing_generation)
+        if payload["action"] == "housekeeping_start":
+            obligation = claim_room_obligation(
+                current.pk, payload["person_id"], current.simulation_time,
+            )
+            visit = start_room_visit(
+                obligation.pk, payload["person_id"], current.simulation_time,
+            )
+            detail = {"visit_id": visit.pk, "arrived_at": visit.arrived_at,
+                      "room_code": obligation.room.code}
+        else:
+            visit = respond_to_visit(
+                payload["visit_id"], payload["person_id"], payload["response"],
+                current.simulation_time,
+            )
+            detail = {"visit_id": visit.pk, "visit_status": visit.status,
+                      "cleaning_due_at": visit.cleaning_due_at}
+        current.revision += 1
+        current.save(update_fields=["revision"])
+        result = {"id": current.pk, "revision": current.revision,
+                  "simulation_time": current.simulation_time, **detail}
+        complete_run_command_locked(
+            current, command_id, owner_id, fencing_generation, result,
+        )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = RunRuntime(
+            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
+            run.simulation_time,
+        )
+        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+    else:
+        runtime.identity = RunIdentity(
+            run.pk, result["revision"], str(owner_id), fencing_generation,
+        )
+    sync_housekeeping_timers(runtime, Run.objects.get(pk=run.pk))
+    return runtime, result

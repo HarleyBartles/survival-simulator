@@ -471,6 +471,8 @@ class V3HousekeepingTests(TestCase):
 
         self.assertEqual(cleaning.status, V3HousekeepingVisit.Status.CLEANING)
         self.assertEqual(cleaning.cleaning_due_at, arrived.arrived_at + 40)
+        self.housekeeper.refresh_from_db()
+        self.assertEqual(self.housekeeper.location_id, cleaning.obligation.room_id)
         completed = complete_cleaning(cleaning.pk, cleaning.cleaning_due_at)
         self.obligation.refresh_from_db()
         consent.refresh_from_db()
@@ -505,22 +507,36 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
 
     def test_fenced_worker_runs_visit_consent_and_cleaning_on_one_retained_environment(self):
-        claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
-        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
         worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
         try:
+            start = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_start",
+                                 "person_id": self.housekeeper.pk}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-start",
+            )
+            self.assertEqual(start.status_code, 202, start.json())
+            self.assertTrue(worker.run_once())
+            visit = V3HousekeepingVisit.objects.get(run=self.run)
+            environment = worker.runtime.env
             first = self.client.post(
                 reverse("runs:advance", args=[self.run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-arrival",
             )
             self.assertEqual(first.status_code, 202, first.json())
             self.assertTrue(worker.run_once())
-            environment = worker.runtime.env
             visit.refresh_from_db()
             self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
             self.assertEqual(visit.run.simulation_time, visit.arrived_at)
 
-            respond_to_visit(visit.pk, self.guest.pk, "allow", visit.arrived_at + 10)
+            consent = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_consent", "visit_id": visit.pk,
+                                 "person_id": self.guest.pk, "response": "allow"}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-consent",
+            )
+            self.assertEqual(consent.status_code, 202, consent.json())
+            self.assertTrue(worker.run_once())
             second = self.client.post(
                 reverse("runs:advance", args=[self.run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-complete",

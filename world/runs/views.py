@@ -42,6 +42,22 @@ def run_resolve(request, run_id):
                 validate=lambda locked_run: _require_v3_guest_arrival(locked_run, body),
             )
             return JsonResponse(command, status=202)
+        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") in {
+                "housekeeping_start", "housekeeping_consent"}:
+            action = body["action"]
+            allowed = ({"action", "person_id"} if action == "housekeeping_start"
+                       else {"action", "visit_id", "person_id", "response"})
+            if (set(body) != allowed or any(type(body.get(key)) is not int for key in
+                    ("person_id",) if key in allowed)
+                    or (action == "housekeeping_consent"
+                        and (type(body.get("visit_id")) is not int
+                             or body.get("response") not in {"allow", "refuse", "ignore"}))):
+                raise ValueError("housekeeping command fields are invalid")
+            command = _enqueue_run_command(
+                request, run, RunCommand.Kind.RESOLVE, body,
+                validate=lambda locked_run: _require_v3_housekeeping_action(locked_run, body),
+            )
+            return JsonResponse(command, status=202)
         command = _enqueue_run_command(
             request, run, RunCommand.Kind.RESOLVE, body,
             validate=_require_pending_decision_boundary,
@@ -67,6 +83,27 @@ def _require_v3_guest_arrival(run, payload):
                         V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY),
     ).exists():
         raise DecisionError("guest_has_active_order", "Guest already has an active restaurant order")
+
+
+def _require_v3_housekeeping_action(run, payload):
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise DecisionError("wrong_execution_version", "Housekeeping requires a v3 Run")
+    from world.models import Person, V3HousekeepingVisit
+
+    if payload["action"] == "housekeeping_start":
+        person = Person.objects.filter(
+            pk=payload["person_id"], run=run, role=Person.Role.STAFF,
+            job_code="housekeeper",
+        ).first()
+        if person is None:
+            raise DecisionError("housekeeper_unavailable", "Person is not this Run's housekeeper")
+    elif not V3HousekeepingVisit.objects.filter(
+            pk=payload["visit_id"], run=run,
+            status__in=(V3HousekeepingVisit.Status.ACCESS_PENDING,),
+            consents__occupant_id=payload["person_id"],
+    ).exists():
+        raise DecisionError("housekeeping_consent_unavailable",
+                            "Occupant has no answerable room visit")
 
 @csrf_exempt
 @require_http_methods(["POST"])

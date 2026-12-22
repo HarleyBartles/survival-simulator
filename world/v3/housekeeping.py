@@ -201,6 +201,9 @@ def complete_cleaning(visit_id: int, at: int) -> V3HousekeepingVisit:
 
 def _begin_cleaning(visit: V3HousekeepingVisit, at: int) -> None:
     duration = visit.run.v3_configuration["effective_settings"]["room_cleaning_seconds"]
+    housekeeper = Person.objects.select_for_update().get(pk=visit.housekeeper_id)
+    housekeeper.location_id = visit.obligation.room_id
+    housekeeper.save(update_fields=["location"])
     visit.status = V3HousekeepingVisit.Status.CLEANING
     visit.cleaning_started_at = at
     visit.cleaning_due_at = at + duration
