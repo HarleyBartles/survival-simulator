@@ -23,6 +23,7 @@ from world.v3.housekeeping import (
     arrive_at_room,
     claim_room_obligation,
     complete_cleaning,
+    eligible_room_obligations,
     expire_visit_access,
     select_room_obligation,
     start_room_visit,
@@ -1316,16 +1317,44 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
 
     def test_sleeping_guest_dnd_blocks_arrival_without_consent_request(self):
+        claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
         self.guest.v3_room_assignment.do_not_disturb = True
         self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
-
-        visit, arrived = self.begin_visit()
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
 
         self.assertEqual(arrived.status, V3HousekeepingVisit.Status.DND_BLOCKED)
         self.assertFalse(arrived.consents.exists())
         self.assertEqual(visit.housekeeper.location.code, "lobby")
         self.obligation.refresh_from_db()
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+        self.assertEqual(
+            eligible_room_obligations(self.run.pk, self.housekeeper.pk, visit.arrived_at), [],
+        )
+        self.guest.v3_room_assignment.do_not_disturb = False
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        self.assertEqual(
+            [row.pk for row in eligible_room_obligations(
+                self.run.pk, self.housekeeper.pk, visit.arrived_at,
+            )],
+            [self.obligation.pk],
+        )
+
+    def test_housekeeper_moves_to_another_due_room_while_dnd_room_is_deferred(self):
+        run = create_run(
+            HotelStart("housekeeping-dnd-rotation", self.start_at, 2, 4, 1),
+            HotelSettings(seed=213),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        sleeping_guest = run.people.get(code="guest-001")
+        sleeping_guest.v3_room_assignment.do_not_disturb = True
+        sleeping_guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+
+        eligible = eligible_room_obligations(run.pk, housekeeper.pk, self.start_at)
+
+        self.assertEqual([task.room.code for task in eligible], ["room-002"])
 
     def test_fenced_worker_runs_visit_consent_and_cleaning_on_one_retained_environment(self):
         worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)

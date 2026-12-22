@@ -52,11 +52,17 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
     ).first()
     if housekeeper is None or not housekeeper_is_available(housekeeper.staff_schedule_code, at):
         raise HousekeepingRuleError("an on-duty housekeeper is required")
-    candidates = list(V3HousekeepingObligation.objects.filter(
+    due_candidates = list(V3HousekeepingObligation.objects.filter(
         run=run, status=V3HousekeepingObligation.Status.AVAILABLE,
         due_at__lte=at,
     ).select_related("room").order_by("due_at", "room__code"))
+    dnd_room_ids = set(V3GuestRoomAssignment.objects.filter(
+        run=run, do_not_disturb=True,
+    ).values_list("room_id", flat=True))
+    candidates = [task for task in due_candidates if task.room_id not in dnd_room_ids]
     if not candidates:
+        if due_candidates and all(task.room_id in dnd_room_ids for task in due_candidates):
+            return []
         raise HousekeepingRuleError("there is no due unoccupied guest room")
     distances = _reachable_distances(run, housekeeper.location_id)
     reachable = [task for task in candidates if task.room_id in distances]

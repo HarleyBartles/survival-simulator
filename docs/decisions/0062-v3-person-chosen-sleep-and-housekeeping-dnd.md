@@ -27,7 +27,7 @@ When hunger and fatigue are both due, one typed competing decision presents the 
 
 Each applied sleep choice owns one durable sleep episode and absolute arrival/wake deadlines. The worker advances the retained Run SimPy environment through those boundaries. At the natural wake or nap cap boundary, SQL commits fatigue recovery, episode outcome, person event, Run revision and command receipt together. A reconstructed environment derives active episode timers from a coherent Run-locked snapshot. Recovery never re-applies already committed awake growth or sleep recovery. Ordinary boundaries retain the environment.
 
-During a sleeping episode, the assigned room door has DND enabled. A housekeeper does not knock. The visit is recorded as not done because of DND, the room obligation is released, and the housekeeper moves on. This does not wake or interrupt the guest. The guest's prior DND setting is restored when the sleep episode ends. Staff sleep is outside this capability.
+During a sleeping episode, the assigned room door has DND enabled. A housekeeper does not knock. The visit is recorded as not done because of DND, the room obligation is released, and that room is excluded from the housekeeper's eligible work while DND remains enabled. The housekeeper can choose other eligible work; the deferred obligation becomes eligible again when DND clears. This does not wake or interrupt the guest. The guest's prior DND setting is restored when the sleep episode ends. Staff sleep is outside this capability.
 
 ## Consequences
 

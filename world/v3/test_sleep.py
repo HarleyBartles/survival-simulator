@@ -19,7 +19,9 @@ from world.v3.sleep import (
     seconds_until_tolerance,
 )
 from world.v3.choices import freeze_guest_choice
-from world.v3.housekeeping import arrive_at_room, claim_room_obligation, start_room_visit
+from world.v3.housekeeping import (
+    arrive_at_room, claim_room_obligation, eligible_room_obligations, start_room_visit,
+)
 
 
 class FatigueModelTests(SimpleTestCase):
@@ -62,6 +64,32 @@ class FatigueModelTests(SimpleTestCase):
 
 
 class SleepHousekeepingInteractionTests(TestCase):
+    def test_exact_sleep_window_boundaries_freeze_matching_d1_and_narrator_forecasts(self):
+        from world.v3.narrator_contract import narrator_input
+
+        for start_at, expected_kind in ((6 * 3600, "nap"), (20 * 3600, "natural")):
+            with self.subTest(start_at=start_at):
+                run = create_run(
+                    HotelStart(f"sleep-packet-boundary-{start_at}", start_at, 1, 4, 1),
+                    HotelSettings(seed=start_at),
+                )
+                guest = run.people.get(role=Person.Role.GUEST)
+                guest.fatigue = guest.fatigue_tolerance
+                guest.save(update_fields=["fatigue"])
+
+                choice = freeze_guest_choice(run.pk, guest.pk)
+                packet = DecisionPacket.model_validate(choice.packet)
+                option = next(item for item in packet.options
+                              if item.id == f"sleep:{expected_kind}")
+                scene_option = next(item for item in narrator_input(packet).options
+                                    if item.id == option.id)
+
+                self.assertGreater(option.expected_wake_at, start_at)
+                self.assertEqual(scene_option.details["expected_wake_at"],
+                                 option.expected_wake_at)
+                self.assertEqual(scene_option.details["expected_wake_label"],
+                                 option.expected_wake_label)
+
     def test_sleeping_guest_dnd_blocks_housekeeping_without_waking_guest(self):
         run = create_run(HotelStart("sleep-dnd", 8 * 3600, 1, 4, 1),
                          HotelSettings(seed=441))
@@ -77,6 +105,12 @@ class SleepHousekeepingInteractionTests(TestCase):
         choice.save(update_fields=["status", "answer"])
         owner = uuid4()
         generation = acquire_run_lease(run.pk, owner)
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        obligation = run.v3_housekeeping_obligations.get()
+        claimed = claim_room_obligation(run.pk, housekeeper.pk, run.simulation_time)
+        visit = start_room_visit(claimed.pk, housekeeper.pk, run.simulation_time)
 
         from world.v3.sleep import apply_sleep_choice
         _, episode, _ = apply_sleep_choice(choice.pk, owner_id=owner, generation=generation)
@@ -91,12 +125,6 @@ class SleepHousekeepingInteractionTests(TestCase):
         guest.save(update_fields=["hunger"])
         with self.assertRaises(DecisionError):
             freeze_guest_choice(run.pk, guest.pk)
-        housekeeper = run.people.get(job_code="housekeeper")
-        housekeeper.location = run.locations.get(code="lobby")
-        housekeeper.save(update_fields=["location"])
-        obligation = run.v3_housekeeping_obligations.get()
-        claimed = claim_room_obligation(run.pk, housekeeper.pk, run.simulation_time)
-        visit = start_room_visit(claimed.pk, housekeeper.pk, run.simulation_time)
         blocked = arrive_at_room(visit.pk, visit.arrived_at)
 
         episode.refresh_from_db()
@@ -114,6 +142,13 @@ class SleepHousekeepingInteractionTests(TestCase):
         self.assertIsNone(episode.wake_at)
         self.assertEqual(obligation.status, "available")
         self.assertEqual(guest.location_id, guest.v3_room_assignment.room_id)
+        self.assertEqual(eligible_room_obligations(run.pk, housekeeper.pk, blocked.arrived_at), [])
+        guest.v3_room_assignment.do_not_disturb = False
+        guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        self.assertEqual(
+            [row.pk for row in eligible_room_obligations(run.pk, housekeeper.pk, blocked.arrived_at)],
+            [obligation.pk],
+        )
 
     def test_daytime_nap_choice_keeps_its_mode_when_arrival_crosses_2000(self):
         run = create_run(HotelStart("sleep-travel-boundary", 19 * 3600 + 59 * 60,
