@@ -69,6 +69,13 @@ def request_scene(facts):
         'Never mention knowledge references, data fields, or whether any source list '
         'is empty in the scene. '
         'Describe the choices neutrally without choosing or recommending. '
+        "A personal belief is optional. Propose one only when this person's current situation or supplied "
+        "history gives a plausible basis; otherwise return no beliefs. A belief may be mistaken and is "
+        "this person's thought, not a verified fact. Cite only exact source IDs from this person's input. "
+        'A revision must name an active belief and cite that belief; a retraction must name only an active '
+        'belief. Do not create the same claim repeatedly. For each belief, copy one to four exact source IDs '
+        'from source_references. Do not cite a source that is not listed. The knowledge array contains only '
+        'knowledge_references and remains separate from belief source_ids. '
         'Keep the scene body to present situation, experienced evidence and pressure. '
         'Do not invent observed activities or private facts. Do not invent '
         'specific staff break or shift times unless they are explicitly present in the input; '
@@ -213,8 +220,7 @@ def presentation_for(choice_id, owner_id, generation):
         )
     typed_input = None
     try:
-        typed_input = narrator_input(packet)
-        typed_input.recent_history = history
+        typed_input = narrator_input(packet, recent_history=history)
         response = request_scene(typed_input)
         output, text = _parse(response, typed_input)
         recorder.finish_submission(

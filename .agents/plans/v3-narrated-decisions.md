@@ -43,11 +43,11 @@
 
 **Interfaces:** `NarratorHistoryEntry` carries typed prior belief summaries; `NarratorInput` carries bounded active personal beliefs and source references; `ProposedBelief` carries `claim`, `uncertainty`, `source_ids`, and optional `revision_of`. `NarratorOutput` accepts zero to two proposals and zero to two exact active-belief retractions. `narrator_payload()` is the only JSON serialization boundary.
 
-- [ ] Add a failure-first test with a typed history entry containing a typed belief; exercise payload, constrained schema, response validation and rendering. Temporarily change one typed access to dictionary indexing, prove this test fails for that type error, restore it and prove the test passes.
-- [ ] Derive stable source IDs from the actual owner input: current situation, evidence, understanding, notice interpretations, prior applied choice IDs, and active belief IDs. Do not treat unlisted facts as absent.
-- [ ] Validate exact source membership, unique IDs, nonempty bounded claims, finite uncertainty in `[0, 1]`, unique revision targets, and exact frozen option coverage. Unsupported input kinds keep raw D1 fallback and expose a reason.
-- [ ] Let an empty belief list validate and render without adding or implying belief state.
-- [ ] Keep prior-choice, prior-belief and correction context typed through all Python operations; dump to JSON only for the provider payload and saved choice record.
+- [x] Add a failure-first test with a typed history entry containing a typed belief; exercise payload, constrained schema, response validation and rendering. Temporarily change one typed access to dictionary indexing, prove this test fails with `TypeError: 'NarratorHistoryEntry' object is not subscriptable`, restore it and prove the test passes.
+- [x] Derive stable source IDs from the actual owner input: current situation, supported evidence, notice interpretations, prior applied choice IDs, and active belief IDs. Unknown packet types still trigger visible raw fallback; do not treat unlisted facts as absent.
+- [x] Validate exact source membership, unique IDs, nonempty bounded claims, finite uncertainty in `[0, 1]`, active revision targets, and exact frozen option coverage. Unsupported input kinds keep raw D1 fallback and expose a reason.
+- [x] Let an empty belief list validate and render without adding or implying proposal state.
+- [x] Keep prior-choice, prior-belief and correction context typed through all Python operations; dump to JSON only for the provider payload and saved choice record.
 
 **Exit:** A realistic guest and staff packet can narrate, a typed history path is failure-first covered, and malformed or foreign source references cannot render as an accepted scene.
 

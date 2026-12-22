@@ -1,5 +1,6 @@
 """Experimental typed boundary for a person-centered decision narrator."""
 from typing import Any, Literal
+import math
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
@@ -38,6 +39,62 @@ class NarratorHistoryEntry(ContractModel):
     id: StrictStr = Field(min_length=1, max_length=160)
     simulation_time: int = Field(ge=0)
     selected_option_label: StrictStr = Field(min_length=1, max_length=400)
+    beliefs: list["NarratorBeliefMemory"] = Field(default_factory=list, max_length=2)
+
+
+class NarratorBeliefMemory(ContractModel):
+    """One subjective claim already recorded for this person."""
+
+    id: StrictStr = Field(min_length=1, max_length=160)
+    claim: StrictStr = Field(min_length=1, max_length=600)
+    uncertainty: float = Field(ge=0, le=1, allow_inf_nan=False)
+    status: Literal["active", "superseded", "retracted"]
+
+    @field_validator("claim")
+    @classmethod
+    def trim_claim(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("belief claim cannot be blank")
+        return value
+
+    @field_validator("uncertainty", mode="before")
+    @classmethod
+    def numeric_uncertainty(cls, value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("belief uncertainty must be a finite number from 0 to 1")
+        return value
+
+
+class ProposedBelief(ContractModel):
+    """Optional new or revised belief grounded in exact owner-input references."""
+
+    claim: StrictStr = Field(min_length=1, max_length=600)
+    uncertainty: float = Field(ge=0, le=1, allow_inf_nan=False)
+    source_ids: list[StrictStr] = Field(min_length=1, max_length=4)
+    revision_of: StrictStr | None = None
+
+    @field_validator("claim")
+    @classmethod
+    def trim_claim(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("belief claim cannot be blank")
+        return value
+
+    @field_validator("uncertainty", mode="before")
+    @classmethod
+    def numeric_uncertainty(cls, value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("belief uncertainty must be a finite number from 0 to 1")
+        return value
+
+    @field_validator("source_ids")
+    @classmethod
+    def unique_sources(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("belief source IDs must be unique")
+        return value
 
 
 class NarratorOption(ContractModel):
@@ -69,7 +126,9 @@ class NarratorInput(ContractModel):
     understanding: list[KnownUnderstanding] = Field(max_length=30)
     notice_beliefs: list[NoticeInterpretationBelief] = Field(max_length=30)
     options: list[NarratorOption] = Field(min_length=1, max_length=255)
+    personal_beliefs: list[NarratorBeliefMemory] = Field(default_factory=list, max_length=5)
     knowledge_references: list[KnowledgeReference] = Field(default_factory=list, max_length=90)
+    source_references: list[KnowledgeReference] = Field(default_factory=list, max_length=100)
     recent_history: list[NarratorHistoryEntry] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode='after')
@@ -80,6 +139,20 @@ class NarratorInput(ContractModel):
             *[KnowledgeReference(id=f'belief:{i}', kind='notice_interpretation')
               for i, _ in enumerate(self.notice_beliefs)],
         ]
+        self.source_references = [
+            KnowledgeReference(id="situation", kind="current_situation"),
+            *self.knowledge_references,
+            *[KnowledgeReference(id=f'history:{item.id}', kind='prior_choice')
+              for item in self.recent_history],
+            *[KnowledgeReference(id=f'belief:{item.id}', kind='personal_belief')
+              for item in self.personal_beliefs],
+            *[KnowledgeReference(id=f'belief:{belief.id}', kind='prior_personal_belief')
+              for item in self.recent_history for belief in item.beliefs],
+        ]
+        unique = {}
+        for reference in self.knowledge_references:
+            unique.setdefault(reference.id, reference)
+        self.knowledge_references = list(unique.values())
         return self
 
 
@@ -91,6 +164,8 @@ class NarratedOption(ContractModel):
 class NarratorOutput(ContractModel):
     scene: StrictStr = Field(min_length=10, max_length=1400)
     knowledge: list[KnowledgeReference] = Field(max_length=90)
+    beliefs: list[ProposedBelief] = Field(default_factory=list, max_length=2)
+    retractions: list[StrictStr] = Field(default_factory=list, max_length=2)
     options: list[NarratedOption] = Field(min_length=1, max_length=255)
     question: StrictStr = Field(min_length=5, max_length=250)
 
@@ -120,6 +195,22 @@ class NarratorOutput(ContractModel):
         if (len(actual_knowledge) != len(set(actual_knowledge))
                 or {ref.id: ref.kind for ref in self.knowledge} != expected_knowledge):
             raise ValueError('narrator must acknowledge each supplied knowledge reference exactly once')
+        allowed_sources = {reference.id for reference in source.source_references}
+        active_beliefs = {belief.id for belief in source.personal_beliefs
+                          if belief.status == "active"}
+        for belief in self.beliefs:
+            if not set(belief.source_ids) <= allowed_sources:
+                raise ValueError('belief source must belong to this person context')
+            if belief.revision_of is not None:
+                if belief.revision_of not in active_beliefs:
+                    raise ValueError('belief revision must name an active personal belief')
+                if f'belief:{belief.revision_of}' not in belief.source_ids:
+                    raise ValueError('belief revision must cite the belief it corrects')
+        if (len(self.retractions) != len(set(self.retractions))
+                or not set(self.retractions) <= active_beliefs):
+            raise ValueError('belief retraction must name a unique active personal belief')
+        if set(self.retractions) & {belief.revision_of for belief in self.beliefs}:
+            raise ValueError('a belief cannot be revised and retracted in one scene')
         text = ' '.join([self.scene, self.question, *[option.description for option in self.options]])
         if re.search(r'\b(?:knowledge references?|decision envelopes?|frozen packets?)\b|'
                      r'\b(?:the\s+)?(?:simulation(?:\s+engine)?|engine|model|system|record)\s+'
@@ -163,10 +254,36 @@ class NarratorOutput(ContractModel):
             knowledge_lines.append(
                 f'You understood a notice to mean: {belief.best_understanding.rstrip()}{punctuation} '
                 f'Your recorded uncertainty is {belief.uncertainty} on a 0-1 scale.')
-        history_lines = [f"Earlier, you chose: {item.selected_option_label}."
-                         for item in source.recent_history]
+        history_lines = []
+        for item in source.recent_history:
+            history_lines.append(f"Earlier, you chose: {item.selected_option_label}.")
+            for belief in item.beliefs:
+                state = {
+                    "active": "you previously believed",
+                    "superseded": "you previously believed, then revised your view that",
+                    "retracted": "you no longer believe",
+                }[belief.status]
+                history_lines.append(
+                    f"Earlier, {state}: {belief.claim} "
+                    f"(uncertainty {belief.uncertainty} on a 0-1 scale)."
+                )
+        personal_belief_lines = [
+            f"You currently believe: {belief.claim} "
+            f"(uncertainty {belief.uncertainty} on a 0-1 scale)."
+            for belief in source.personal_beliefs if belief.status == "active"
+        ]
+        proposed_belief_lines = [
+            f"You believe: {belief.claim} "
+            f"(uncertainty {belief.uncertainty} on a 0-1 scale)."
+            for belief in self.beliefs
+        ]
+        retraction_lines = [
+            f"You no longer believe: {belief.claim}."
+            for belief in source.personal_beliefs if belief.id in self.retractions
+        ]
         return '\n'.join([self.scene, *knowledge_lines, *history_lines,
-                          *[f'- {by_id[key]}' for key in expected], self.question])
+                          *personal_belief_lines, *proposed_belief_lines,
+                          *retraction_lines, *[f'- {by_id[key]}' for key in expected], self.question])
 
 
 _EVIDENCE_FIELDS = {
@@ -184,7 +301,12 @@ _OPTION_FIELDS = {
 }
 
 
-def narrator_input(packet: DecisionPacket) -> NarratorInput:
+def narrator_input(
+    packet: DecisionPacket,
+    *,
+    recent_history: list[NarratorHistoryEntry] | None = None,
+    personal_beliefs: list[NarratorBeliefMemory] | None = None,
+) -> NarratorInput:
     person = packet.person
     if packet.known_understanding:
         raise ValueError('unsupported narrator understanding')
@@ -231,6 +353,8 @@ def narrator_input(packet: DecisionPacket) -> NarratorInput:
         active_activity=packet.active_activity, evidence=evidence,
         understanding=packet.known_understanding,
         notice_beliefs=packet.notice_interpretations.beliefs, options=options,
+        personal_beliefs=personal_beliefs or [],
+        recent_history=recent_history or [],
     )
 
 
@@ -240,7 +364,8 @@ def narrator_payload(source: NarratorInput) -> dict:
     result.pop('knowledge_scope')
     if not result['person']['conditions']:
         result['person'].pop('conditions')
-    for key in ('evidence', 'understanding', 'notice_beliefs', 'knowledge_references', 'recent_history'):
+    for key in ('evidence', 'understanding', 'notice_beliefs', 'knowledge_references',
+                'personal_beliefs', 'recent_history'):
         if not result[key]:
             result.pop(key)
     return result
@@ -259,4 +384,20 @@ def output_schema_for(source: NarratorInput) -> dict:
     if references:
         schema['$defs']['KnowledgeReference']['properties']['id']['enum'] = [ref.id for ref in references]
         schema['$defs']['KnowledgeReference']['properties']['kind']['enum'] = sorted({ref.kind for ref in references})
+    schema['$defs']['ProposedBelief']['properties']['source_ids']['items']['enum'] = [
+        ref.id for ref in source.source_references
+    ]
+    active_belief_ids = [belief.id for belief in source.personal_beliefs
+                         if belief.status == "active"]
+    schema['properties']['retractions']['maxItems'] = min(2, len(active_belief_ids))
+    if active_belief_ids:
+        schema['properties']['retractions']['items']['enum'] = active_belief_ids
+        schema['$defs']['ProposedBelief']['properties']['revision_of'] = {
+            'anyOf': [{'type': 'string', 'enum': active_belief_ids}, {'type': 'null'}],
+            'default': None,
+        }
+    else:
+        schema['$defs']['ProposedBelief']['properties']['revision_of'] = {
+            'type': 'null', 'default': None,
+        }
     return schema

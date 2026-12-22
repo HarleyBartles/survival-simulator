@@ -55,8 +55,12 @@ from world.run_runtime_worker import RunRuntimeWorker
 
 
 class V3RunCreationTests(TestCase):
-    def test_narrator_contract_has_no_generated_belief_state(self):
-        from world.v3.narrator_contract import NarratorOutput, narrator_input, output_schema_for
+    def test_narrator_keeps_belief_history_typed_through_schema_and_render(self):
+        from world.v3.narrator_contract import (
+            NarratorBeliefMemory, NarratorHistoryEntry, NarratorOutput,
+            ProposedBelief, narrator_input, output_schema_for,
+        )
+        from world.v3.presentation import _parse
 
         run = create_run(HotelStart("narrator-schema", 28800, 1, 4, 1),
                          HotelSettings(seed=287))
@@ -64,16 +68,76 @@ class V3RunCreationTests(TestCase):
         guest.hunger = guest.hunger_tolerance
         guest.save(update_fields=["hunger"])
         choice = freeze_guest_choice(run.pk, guest.pk)
-        schema = output_schema_for(narrator_input(DecisionPacket.model_validate(choice.packet)))
-
-        self.assertNotIn("beliefs", schema["properties"])
+        prior_belief = NarratorBeliefMemory(
+            id="prior-7", claim="The dining room may be busy before the afternoon.",
+            uncertainty=0.35, status="active",
+        )
+        active_belief = NarratorBeliefMemory(
+            id="active-4", claim="The dining room may be busy.",
+            uncertainty=0.45, status="active",
+        )
+        prior_choice = NarratorHistoryEntry(
+            id="choice:7", simulation_time=28000,
+            selected_option_label="You chose to wait and look again later.",
+            beliefs=[prior_belief],
+        )
+        facts = narrator_input(
+            DecisionPacket.model_validate(choice.packet), recent_history=[prior_choice],
+            personal_beliefs=[active_belief],
+        )
+        schema = output_schema_for(facts)
+        allowed_sources = {item.id for item in facts.source_references}
+        self.assertIn("beliefs", schema["properties"])
+        self.assertIn("belief:prior-7", allowed_sources)
+        self.assertEqual(
+            set(schema["$defs"]["ProposedBelief"]["properties"]["source_ids"]["items"]["enum"]),
+            allowed_sources,
+        )
         output = {
             "scene": "You are considering whether to eat while hungry.",
-            "knowledge": [],
-            "options": [{"id": item.id, "description": item.label} for item in narrator_input(DecisionPacket.model_validate(choice.packet)).options],
+            "knowledge": [item.model_dump(mode="json") for item in facts.knowledge_references],
+            "beliefs": [{
+                "claim": "You expect the meal to help with hunger.",
+                "uncertainty": 0.25,
+                "source_ids": ["situation", "belief:prior-7", "belief:active-4"],
+                "revision_of": "active-4",
+            }],
+            "options": [{"id": item.id, "description": item.label} for item in facts.options],
             "question": "What do you do?",
         }
-        NarratorOutput.model_validate(output)
+        self.assertTrue(set(output["beliefs"][0]["source_ids"]) <= allowed_sources)
+        _, rendered = _parse({
+            "done": True, "done_reason": "stop", "response": json.dumps(output),
+        }, facts)
+        self.assertIn("Earlier, you chose: You chose to wait and look again later.", rendered)
+        self.assertIn("You believe: You expect the meal to help with hunger.", rendered)
+
+        empty_beliefs = NarratorOutput(
+            scene="You are considering whether to eat while hungry.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        self.assertEqual(empty_beliefs.beliefs, [])
+        self.assertNotIn("You believe: You expect the meal to help with hunger.",
+                         empty_beliefs.render_for(facts))
+
+        foreign_source = NarratorOutput(
+            scene="You are considering whether to eat while hungry.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            beliefs=[{
+                "claim": "You expect a staff member to help.", "uncertainty": 0.7,
+                "source_ids": ["foreign-person:belief-1"],
+            }],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "belief source must belong to this person context"):
+            foreign_source.render_for(facts)
+        with self.assertRaisesRegex(ValueError, "belief uncertainty must be a finite number"):
+            ProposedBelief(
+                claim="A meal might help.", uncertainty=True, source_ids=["situation"],
+            )
 
     def test_narrator_rejects_unsupported_and_internal_claims(self):
         from world.v3.narrator_contract import NarratorOutput, narrator_input
@@ -108,6 +172,7 @@ class V3RunCreationTests(TestCase):
     def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
         from world.v3.choices import freeze_housekeeper_choice
         from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import _parse
 
         run = create_run(HotelStart("staff-narrator-scope", 28800, 1, 4, 1),
                          HotelSettings(seed=285))
@@ -122,6 +187,19 @@ class V3RunCreationTests(TestCase):
         self.assertNotIn("break_end_seconds", profile)
         self.assertNotIn("remaining_shift_seconds", profile)
         self.assertNotIn("remaining_shift_seconds", facts.options[0].details)
+        _, rendered = _parse({
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are choosing whether to take available housekeeping work.",
+                "knowledge": [item.model_dump(mode="json") for item in facts.knowledge_references],
+                "options": [{"id": option.id, "description": option.label}
+                            for option in facts.options],
+                "question": "What do you do?",
+            }),
+        }, facts)
+        self.assertIn("You are choosing whether to take available housekeeping work.", rendered)
+        self.assertNotIn("staff private marker", rendered)
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission
