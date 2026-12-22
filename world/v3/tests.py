@@ -20,7 +20,7 @@ from world.v3.housekeeping import (
 )
 from world.v3.persistence import commit_preparation_boundary, create_run
 from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
-from world.v3.restaurant_runtime import restore_preparations
+from world.v3.restaurant_runtime import restore_restaurant_timers
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import (
     apply_cook_choice,
@@ -148,28 +148,41 @@ class V3RestaurantTests(TestCase):
         self.first = arrive(self.run.pk, self.guests[0].pk, 79200, 30)
         self.waiter = arrive(self.run.pk, self.guests[1].pk, 79200, 10)
 
-    def test_guest_arrival_api_worker_then_cook_choice_uses_one_retained_run_environment(self):
+    def test_guest_d1_choice_travels_to_seating_then_cook_choice_and_meal_keep_one_environment(self):
         run = create_run(
-            HotelStart("worker-guest-arrival", 79200, 1, 4, 1),
+            HotelStart("worker-guest-arrival", 68400, 1, 4, 1),
             HotelSettings(restaurant_tables=1, seed=224),
         )
         run.provider = "scripted"
         run.save(update_fields=["provider"])
         guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger, guest.fatigue = 1.0, 0.1
+        guest.save(update_fields=["hunger", "fatigue"])
         self.assertNotEqual(guest.location.code, "restaurant")
 
-        arrival = self.client.post(
-            reverse("runs:resolve", args=[run.pk]),
-            data=json.dumps({"action": "restaurant_arrival", "person_id": guest.pk}),
+        choice = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
             content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-guest-arrival",
         )
-        self.assertEqual(arrival.status_code, 202, arrival.json())
+        self.assertEqual(choice.status_code, 202, choice.json())
         worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
             self.assertTrue(worker.run_once())
             environment = worker.runtime.env
             guest.refresh_from_db()
             order = V3RestaurantOrder.objects.get(person=guest)
+            self.assertEqual(guest.location_id, guest.v3_room_assignment.room_id)
+            self.assertEqual(order.status, V3RestaurantOrder.Status.TRAVELLING)
+            self.assertEqual(order.arrival_due_at, run.simulation_time + 60)
+
+            arrival = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-guest-arrival-boundary",
+            )
+            self.assertEqual(arrival.status_code, 202, arrival.json())
+            self.assertTrue(worker.run_once())
+            guest.refresh_from_db()
+            order.refresh_from_db()
             self.assertEqual(guest.location.code, "restaurant")
             self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
             self.assertIsNotNone(order.table_id)
@@ -198,7 +211,7 @@ class V3RestaurantTests(TestCase):
 
     def test_guest_departure_during_preparation_preserves_due_time_and_discards_meal(self):
         run = create_run(
-            HotelStart("worker-guest-departure", 79200, 1, 4, 1),
+            HotelStart("worker-guest-departure", 68400, 1, 4, 1),
             HotelSettings(restaurant_tables=1, seed=225),
         )
         run.provider = "scripted"
@@ -206,14 +219,21 @@ class V3RestaurantTests(TestCase):
         guest = run.people.get(role=Person.Role.GUEST)
         worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
+            guest.hunger, guest.fatigue = 1.0, 0.1
+            guest.save(update_fields=["hunger", "fatigue"])
             arrival = self.client.post(
-                reverse("runs:resolve", args=[run.pk]),
-                data=json.dumps({"action": "restaurant_arrival", "person_id": guest.pk}),
+                reverse("runs:resolve", args=[run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-arrival",
             )
             self.assertEqual(arrival.status_code, 202, arrival.json())
             self.assertTrue(worker.run_once())
             order = V3RestaurantOrder.objects.get(person=guest)
+            travel = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-arrived",
+            )
+            self.assertEqual(travel.status_code, 202, travel.json())
+            self.assertTrue(worker.run_once())
 
             cook = self.client.post(
                 reverse("runs:resolve", args=[run.pk]), data="{}",
@@ -295,6 +315,49 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(order.preparation_due_at, original_due_at)
         self.assertEqual(order.status, V3RestaurantOrder.Status.BURNED)
         self.assertEqual(order.meal_outcome, "burned")
+
+    def test_replacement_owner_restores_guest_travel_due_from_sql(self):
+        run = create_run(
+            HotelStart("worker-guest-travel-recovery", 68400, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=227),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger, guest.fatigue = 1.0, 0.1
+        guest.save(update_fields=["hunger", "fatigue"])
+        choice = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-travel-recovery-choice",
+        )
+        self.assertEqual(choice.status_code, 202, choice.json())
+        first_owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(first_owner.run_once())
+        finally:
+            first_owner.close()
+
+        order = V3RestaurantOrder.objects.get(person=guest)
+        original_arrival_due = order.arrival_due_at
+        advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-travel-recovery-advance",
+        )
+        self.assertEqual(advance.status_code, 202, advance.json())
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+        finally:
+            replacement.close()
+
+        order.refresh_from_db()
+        guest.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(order.arrival_due_at, None)
+        self.assertEqual(order.arrived_at, original_arrival_due)
+        self.assertEqual(run.simulation_time, original_arrival_due)
+        self.assertEqual(guest.location.code, "restaurant")
 
     def test_fifo_waiter_wins_table_released_at_exact_patience_deadline(self):
         self.assertEqual(self.first.status, V3RestaurantOrder.Status.SEATED)
@@ -442,7 +505,7 @@ class V3RestaurantTests(TestCase):
     def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
         started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
         runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, "owner", 1), 79200)
-        restore_preparations(runtime, self.run)
+        restore_restaurant_timers(runtime, self.run)
 
         runtime.advance_to(79214)
         self.assertEqual(runtime.take_due_orders(79214), ())
@@ -458,7 +521,7 @@ class V3RestaurantTests(TestCase):
         )
         self.assertEqual(claim_next_run_command(self.run.pk, owner, generation).pk, command.pk)
         runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, str(owner), generation), 79200)
-        restore_preparations(runtime, self.run)
+        restore_restaurant_timers(runtime, self.run)
         runtime.advance_to(79215)
 
         result = commit_preparation_boundary(
@@ -519,7 +582,7 @@ class V3RestaurantTests(TestCase):
                 RunIdentity(self.run.pk, self.run.revision, str(first_owner), first_worker.generation),
                 self.run.simulation_time,
             )
-            restore_preparations(first_worker.runtime, self.run)
+            restore_restaurant_timers(first_worker.runtime, self.run)
             first_worker.runtime.advance_to(79210)
         finally:
             first_worker.close()

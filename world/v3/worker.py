@@ -3,9 +3,12 @@
 from world.decision import DecisionError
 from world.models import Person, Run, V3ChoiceRequest, V3HousekeepingVisit, V3RestaurantOrder
 from world.v3.persistence import commit_preparation_boundary
-from world.v3.restaurant_runtime import restore_preparations
+from world.v3.restaurant_runtime import restore_restaurant_timers
 from world.v3.runtime import RunIdentity, RunRuntime
-from world.v3.choices import apply_cook_choice, freeze_cook_choice, resolve_frozen_choice
+from world.v3.choices import (
+    apply_cook_choice, apply_guest_choice, freeze_cook_choice, freeze_guest_choice,
+    resolve_frozen_choice,
+)
 from world.v3.hotel import cook_is_available
 from world.v3.housekeeping import sync_housekeeping_timers
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
@@ -20,7 +23,7 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
             RunIdentity(run.pk, run.revision, str(owner_id), fencing_generation),
             run.simulation_time,
         )
-        restore_preparations(runtime, run)
+        restore_restaurant_timers(runtime, run)
     sync_housekeeping_timers(runtime, run)
     next_due = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.PREPARING,
@@ -28,6 +31,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).order_by("preparation_due_at", "arrival_order").values_list(
         "preparation_due_at", flat=True,
     ).first()
+    arrival_due = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.TRAVELLING,
+        arrival_due_at__gte=run.simulation_time,
+    ).order_by("arrival_due_at", "arrival_order").values_list("arrival_due_at", flat=True).first()
+    if arrival_due is not None:
+        next_due = min([due for due in (next_due, arrival_due) if due is not None])
     housekeeping_due = [
         V3HousekeepingVisit.objects.filter(
             run=run, status=V3HousekeepingVisit.Status.TRAVELLING,
@@ -85,7 +94,7 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
             run.simulation_time,
         )
-        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         try:
             runtime.schedule_order(order.pk, order.preparation_due_at)
@@ -98,48 +107,57 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                 RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
                 run.simulation_time,
             )
-            restore_preparations(runtime, Run.objects.get(pk=run.pk))
+            restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
 
 
-def arrive_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
-                     fencing_generation, command_id: int, person_id: int):
-    """Commit one guest's restaurant arrival and resulting table/order demand."""
-    from world.v3.restaurant import arrive
+def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                      fencing_generation, command_id: int):
+    """Resolve one hungry guest's intention choice and start its travel timer."""
+    choice = V3ChoiceRequest.objects.filter(
+        run=run, person__role=Person.Role.GUEST,
+        status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
+        source_revision=run.revision,
+    ).order_by("created_at", "person__code").first()
+    if choice is None:
+        guests = Person.objects.filter(
+            run=run, role=Person.Role.GUEST, location__code__startswith="room-",
+        ).select_related("v3_room_assignment", "location").order_by("code")
+        from world.codex import PRESSURE_DEFINITIONS, PressureName
+        from world.models import V3RestaurantOrder
 
-    with transaction.atomic():
-        current = Run.objects.select_for_update().get(pk=run.pk)
-        assert_run_lease_locked(current.pk, owner_id, fencing_generation)
-        guest = Person.objects.select_for_update().select_related("location").get(
-            pk=person_id, run=current, role=Person.Role.GUEST,
-        )
-        if guest.location.code == "restaurant":
-            raise DecisionError("guest_unavailable", "Guest is already at the restaurant")
-        guest.location = current.locations.get(code="restaurant")
-        guest.save(update_fields=["location"])
-        order = arrive(current.pk, guest.pk, current.simulation_time, patience_seconds=600)
-        current.revision += 1
-        current.save(update_fields=["revision"])
-        result = {
-            "id": current.pk, "revision": current.revision,
-            "simulation_time": current.simulation_time,
-            "arrived_person_id": guest.pk, "restaurant_order_id": order.pk,
-            "order_status": order.status,
-            "table_code": order.table.code if order.table_id else None,
-        }
-        complete_run_command_locked(
-            current, command_id, owner_id, fencing_generation, result,
-        )
+        guest = next((person for person in guests
+                      if person.location_id == person.v3_room_assignment.room_id
+                      and person.hunger >= PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+                      and not V3RestaurantOrder.objects.filter(
+                          run=run, person=person,
+                          status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                                      V3RestaurantOrder.Status.WAITING,
+                                      V3RestaurantOrder.Status.SEATED,
+                                      V3RestaurantOrder.Status.PREPARING,
+                                      V3RestaurantOrder.Status.READY),
+                      ).exists()), None)
+        if guest is None:
+            return None
+        choice = freeze_guest_choice(run.pk, guest.pk)
+    resolved = (resolve_frozen_choice(choice.pk)
+                if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
+    applied, order, result = apply_guest_choice(
+        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
         runtime = RunRuntime(
             RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
             run.simulation_time,
         )
-        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         runtime.identity = RunIdentity(
             run.pk, result["revision"], str(owner_id), fencing_generation,
         )
+    if order is not None:
+        runtime.schedule_order(order.pk, order.arrival_due_at)
     return runtime, result
 
 
@@ -182,7 +200,7 @@ def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
             run.simulation_time,
         )
-        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         runtime.identity = RunIdentity(
             run.pk, result["revision"], str(owner_id), fencing_generation,
@@ -226,7 +244,7 @@ def depart_restaurant_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
             run.simulation_time,
         )
-        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         runtime.identity = RunIdentity(
             run.pk, result["revision"], str(owner_id), fencing_generation,

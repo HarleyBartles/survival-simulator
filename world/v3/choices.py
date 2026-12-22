@@ -7,6 +7,7 @@ import inspect
 from uuid import uuid4
 
 from world.codex import (
+    ActivityName,
     ACTIVITY_DEFINITIONS,
     CODEX,
     CONDITION_DEFINITIONS,
@@ -22,8 +23,11 @@ from world.codex import (
     STAFF_WORK_DEFINITIONS,
     TRAIT_DEFINITIONS,
     DecisionEnvelope,
+    DecisionOption,
     DecisionPacket,
+    DecisionPhaseName,
     IntentionName,
+    PressureName,
     PersonState,
     StaffDutyStateName,
     StaffJobName,
@@ -33,8 +37,9 @@ from world.codex import (
     StaffWorkCommitmentName,
     StaffWorkName,
     StaffWorkStatusName,
-    DecisionPhaseName,
+    SettingName,
     StaffScheduleName,
+    TraitName,
 )
 from world.decision import DecisionError, provider_for
 from world.models import Person, Run, V3ChoiceRequest, V3RestaurantOrder
@@ -181,6 +186,121 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
         known_evidence=[], options=options,
     )
     return freeze_choice(run.pk, cook.pk, packet.model_dump(mode="json"))
+
+
+def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
+    """Offer a hungry guest distinct meals as choices before a routed journey."""
+    run = Run.objects.get(pk=run_id)
+    guest = Person.objects.select_related("location", "v3_room_assignment").filter(
+        pk=guest_id, run=run, role=Person.Role.GUEST,
+    ).first()
+    if (guest is None or guest.location_id != guest.v3_room_assignment.room_id
+            or guest.hunger < PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+            or V3RestaurantOrder.objects.filter(
+                run=run, person=guest,
+                status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                            V3RestaurantOrder.Status.WAITING,
+                            V3RestaurantOrder.Status.SEATED,
+                            V3RestaurantOrder.Status.PREPARING,
+                            V3RestaurantOrder.Status.READY),
+            ).exists()):
+        raise DecisionError("guest_choice_unavailable", "Guest has no current restaurant journey choice")
+    state = PersonState(
+        id=guest.code, name=guest.name, role="guest", age=guest.age,
+        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
+        conditions=guest.conditions, location_id=guest.location.code,
+        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
+        personal_room_code=guest.v3_room_assignment.room.code,
+        needs={"hunger": float(guest.hunger), "thirst": float(guest.thirst),
+               "fatigue": float(guest.fatigue), "recreation": float(guest.recreation),
+               "danger": float(guest.perceived_danger)},
+        traits={trait.value: float(guest.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+        pressure_deferrals=guest.pressure_deferrals,
+    )
+    menu = (
+        ("stew", "Order the house stew"),
+        ("vegetable_plate", "Order the vegetable plate"),
+        ("roast_chicken", "Order the roast chicken"),
+    )
+    options = [DecisionOption(
+        id=f"meal:{code}", kind="restaurant_menu_choice",
+        target_location_id="restaurant", activity_code=ActivityName.EAT.value,
+        service_window="dinner", service_location_code="restaurant",
+        intention_code=IntentionName.OBTAIN_FOOD, setting=SettingName.DINING.value,
+        reason="Hunger makes restaurant service a current opportunity.",
+        label=label, estimated_duration_seconds=0,
+    ) for code, label in menu]
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION, active_intention=IntentionName.OBTAIN_FOOD.value,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value for option in options},
+        ),
+        simulation_time=run.simulation_time, terms=CODEX, person=state,
+        meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        intention_definitions={IntentionName.OBTAIN_FOOD:
+                               INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
+        activity_definitions={ActivityName.EAT: ACTIVITY_DEFINITIONS[ActivityName.EAT]},
+        setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
+        known_evidence=[],
+        options=options,
+    )
+    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
+
+
+def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
+                       command_id=None) -> tuple[V3ChoiceRequest, V3RestaurantOrder | None, dict]:
+    """Commit the guest's meal choice and start a routed journey."""
+    from world.v3.restaurant import begin_restaurant_journey
+
+    stale = False
+    order = None
+    with transaction.atomic():
+        choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
+        run = Run.objects.select_for_update().get(pk=choice.run_id)
+        if owner_id is not None:
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+        choice = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+        if (run.revision != choice.source_revision
+                or choice.status != V3ChoiceRequest.Status.ANSWERED):
+            choice.status = V3ChoiceRequest.Status.STALE
+            choice.save(update_fields=["status"])
+            stale = True
+        else:
+            packet = DecisionPacket.model_validate(choice.packet)
+            option_id = choice.answer["answer"]["option_id"]
+            selected = next((option for option in packet.options if option.id == option_id), None)
+            if not isinstance(selected, DecisionOption) or not selected.id.startswith("meal:"):
+                raise DecisionError("invalid_guest_choice", "Guest answer does not name a frozen meal")
+            meal_choice = selected.id.removeprefix("meal:")
+            order = begin_restaurant_journey(
+                run.pk, choice.person_id, run.simulation_time,
+                patience_seconds=600, meal_choice=meal_choice,
+            )
+            choice.status = V3ChoiceRequest.Status.APPLIED
+            choice.save(update_fields=["status"])
+            run.revision += 1
+            run.save(update_fields=["revision"])
+            result = {
+                "id": run.pk, "revision": run.revision,
+                "simulation_time": run.simulation_time,
+                "applied_choice_id": choice.pk,
+                "selected_meal": meal_choice,
+                "restaurant_order_id": order.pk,
+                "arrival_due_at": order.arrival_due_at,
+            }
+            if command_id is not None:
+                complete_run_command_locked(
+                    run, command_id, owner_id, fencing_generation, result,
+                )
+    if stale:
+        raise DecisionError("stale_guest_choice", "Run or guest changed before choice application")
+    return choice, order, result
 
 
 def _shift_end(schedule_code: str, at: int) -> int:

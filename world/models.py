@@ -223,6 +223,7 @@ class V3GuestRoomAssignment(models.Model):
 
 class V3RestaurantOrder(models.Model):
     class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Travelling to the restaurant"
         WAITING = "waiting", "Waiting for a table"
         SEATED = "seated", "Seated"
         PREPARING = "preparing", "Preparing"
@@ -236,7 +237,10 @@ class V3RestaurantOrder(models.Model):
     person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_restaurant_orders")
     arrival_order = models.PositiveBigIntegerField()
     arrived_at = models.PositiveBigIntegerField()
+    arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    travel_route = models.JSONField(default=list)
     patience_deadline = models.PositiveBigIntegerField()
+    meal_choice = models.CharField(max_length=32, blank=True, default="")
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
     table = models.ForeignKey("RestaurantTable", on_delete=models.PROTECT, null=True, blank=True,
                               related_name="v3_orders")
@@ -253,8 +257,14 @@ class V3RestaurantOrder(models.Model):
                                    name="v3_restaurant_patience_after_arrival"),
             models.CheckConstraint(
                 condition=(Q(status="preparing", preparation_due_at__isnull=False, ordered_at__isnull=False)
-                           | Q(status__in=["waiting", "seated", "ready", "served", "left", "burned", "discarded"])),
+                           | Q(status__in=["travelling", "waiting", "seated", "ready", "served", "left", "burned", "discarded"])),
                 name="v3_restaurant_preparation_due_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status="travelling", arrival_due_at__isnull=False)
+                           | Q(status__in=["waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
+                               arrival_due_at__isnull=True)),
+                name="v3_restaurant_arrival_due_matches_status",
             ),
         ]
 

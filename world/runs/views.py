@@ -33,15 +33,6 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
-        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "restaurant_arrival":
-            unknown = set(body) - {"action", "person_id"}
-            if unknown or type(body.get("person_id")) is not int:
-                raise ValueError("restaurant_arrival requires only an integer person_id")
-            command = _enqueue_run_command(
-                request, run, RunCommand.Kind.RESOLVE, body,
-                validate=lambda locked_run: _require_v3_guest_arrival(locked_run, body),
-            )
-            return JsonResponse(command, status=202)
         if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") in {
                 "housekeeping_start", "housekeeping_consent"}:
             action = body["action"]
@@ -75,24 +66,6 @@ def run_resolve(request, run_id):
         return JsonResponse(command, status=202)
     except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
-
-
-def _require_v3_guest_arrival(run, payload):
-    if run.execution_version != Run.ExecutionVersion.V3:
-        raise DecisionError("wrong_execution_version", "Guest arrival requires a v3 Run")
-    from world.models import Person, V3RestaurantOrder
-
-    guest = Person.objects.filter(
-        pk=payload["person_id"], run=run, role=Person.Role.GUEST,
-    ).first()
-    if guest is None or guest.location.code == "restaurant":
-        raise DecisionError("guest_unavailable", "Guest is not available to arrive at the restaurant")
-    if V3RestaurantOrder.objects.filter(
-            run=run, person=guest,
-            status__in=(V3RestaurantOrder.Status.WAITING, V3RestaurantOrder.Status.SEATED,
-                        V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY),
-    ).exists():
-        raise DecisionError("guest_has_active_order", "Guest already has an active restaurant order")
 
 
 def _require_v3_housekeeping_action(run, payload):
@@ -192,7 +165,8 @@ def _enqueue_run_command(request, run, kind, payload, *, validate=None):
 
 def _require_pending_decision_boundary(run):
     if run.execution_version == Run.ExecutionVersion.V3:
-        from world.models import V3ChoiceRequest, V3RestaurantOrder
+        from world.codex import PRESSURE_DEFINITIONS, PressureName
+        from world.models import Person, V3ChoiceRequest, V3RestaurantOrder
 
         has_choice = V3ChoiceRequest.objects.filter(
             run=run, status__in=(V3ChoiceRequest.Status.FROZEN,
@@ -201,7 +175,22 @@ def _require_pending_decision_boundary(run):
         has_seated_diner = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
         ).exists()
-        if not has_choice and not has_seated_diner:
+        has_guest_demand = any(
+            guest.location_id == guest.v3_room_assignment.room_id
+            and guest.hunger >= PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+            and not V3RestaurantOrder.objects.filter(
+                run=run, person=guest,
+                status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                            V3RestaurantOrder.Status.WAITING,
+                            V3RestaurantOrder.Status.SEATED,
+                            V3RestaurantOrder.Status.PREPARING,
+                            V3RestaurantOrder.Status.READY),
+            ).exists()
+            for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).select_related(
+                "location", "v3_room_assignment",
+            )
+        )
+        if not has_choice and not has_seated_diner and not has_guest_demand:
             raise DecisionError("no_pending_boundary", "There is no v3 owner choice to resolve")
         if RunCommand.objects.filter(
                 run=run, kind=RunCommand.Kind.RESOLVE,

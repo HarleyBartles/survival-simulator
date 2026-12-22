@@ -1,5 +1,7 @@
 """Restaurant order, identifiable table and preparation rules for v3."""
 
+from heapq import heappop, heappush
+
 from django.db import transaction
 from django.db.models import Max
 
@@ -37,6 +39,49 @@ def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3Res
     return order
 
 
+@transaction.atomic
+def begin_restaurant_journey(run_id: int, person_id: int, at: int,
+                             patience_seconds: int, meal_choice: str) -> V3RestaurantOrder:
+    """Persist a guest's chosen route without moving them before arrival."""
+    run = Run.objects.select_for_update().get(pk=run_id)
+    _require_v3(run)
+    guest = Person.objects.select_for_update().get(pk=person_id, run=run, role=Person.Role.GUEST)
+    assignment = guest.v3_room_assignment
+    if at != run.simulation_time or guest.location_id != assignment.room_id:
+        raise RestaurantRuleError("restaurant travel must begin from the guest's assigned room at the Run clock")
+    if patience_seconds <= 0 or meal_choice not in {"stew", "vegetable_plate", "roast_chicken"}:
+        raise RestaurantRuleError("restaurant patience and meal choice must be valid")
+    route, travel_seconds = _shortest_route(run, guest.location_id,
+                                            run.locations.get(code="restaurant").pk)
+    if route is None:
+        raise RestaurantRuleError("restaurant is not reachable from the guest's assigned room")
+    arrival_at = at + travel_seconds
+    sequence = (V3RestaurantOrder.objects.filter(run=run).aggregate(value=Max("arrival_order"))["value"] or 0) + 1
+    return V3RestaurantOrder.objects.create(
+        run=run, person=guest, arrival_order=sequence,
+        arrived_at=arrival_at, arrival_due_at=arrival_at, travel_route=route,
+        patience_deadline=arrival_at + patience_seconds,
+        meal_choice=meal_choice,
+        status=V3RestaurantOrder.Status.TRAVELLING,
+    )
+
+
+@transaction.atomic
+def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
+    order = V3RestaurantOrder.objects.select_for_update().select_related("run", "person").get(pk=order_id)
+    _require_v3(order.run)
+    if (order.status != V3RestaurantOrder.Status.TRAVELLING
+            or order.arrival_due_at != at):
+        raise RestaurantRuleError("guest travel completes only at its original arrival time")
+    order.person.location_id = order.run.locations.get(code="restaurant").pk
+    order.person.save(update_fields=["location"])
+    order.status = V3RestaurantOrder.Status.WAITING
+    order.arrival_due_at = None
+    order.save(update_fields=["status", "arrival_due_at"])
+    allocate_waiters(order.run, at)
+    return order
+
+
 def _first_free_table(run):
     claimed = V3RestaurantOrder.objects.filter(
         run=run, table__isnull=False,
@@ -45,6 +90,29 @@ def _first_free_table(run):
                     V3RestaurantOrder.Status.READY),
     ).values_list("table_id", flat=True)
     return RestaurantTable.objects.filter(run=run).exclude(pk__in=claimed).order_by("code").first()
+
+
+def _shortest_route(run: Run, origin_id: int, target_id: int):
+    graph = {}
+    for first, second, seconds in run.connections.filter(is_locked=False).values_list(
+            "origin_id", "destination_id", "travel_seconds"):
+        graph.setdefault(first, []).append((second, seconds))
+    frontier = [(0, (origin_id,), origin_id)]
+    best = {origin_id: (0, (origin_id,))}
+    while frontier:
+        distance, path, location_id = heappop(frontier)
+        if best.get(location_id) != (distance, path):
+            continue
+        if location_id == target_id:
+            names = {location.pk: location.code for location in run.locations.filter(
+                pk__in=path).only("id", "code")}
+            return [names[location] for location in path], distance
+        for destination, seconds in graph.get(location_id, ()):
+            candidate = (distance + seconds, path + (destination,))
+            if candidate < best.get(destination, (float("inf"), ())):
+                best[destination] = candidate
+                heappush(frontier, (candidate[0], candidate[1], destination))
+    return None, None
 
 
 @transaction.atomic

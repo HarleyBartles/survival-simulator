@@ -4,6 +4,7 @@ from uuid import UUID
 from itertools import combinations
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from world.codex import StaffJobName, StaffScheduleName
@@ -178,10 +179,19 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             if at < run.simulation_time:
                 raise ValueError("v3 boundary cannot move simulation time backwards")
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
-                run=run, pk__in=due_ids, status=V3RestaurantOrder.Status.PREPARING,
-                preparation_due_at=at,
+                run=run, pk__in=due_ids,
+            ).filter(
+                Q(status=V3RestaurantOrder.Status.PREPARING, preparation_due_at=at)
+                | Q(status=V3RestaurantOrder.Status.TRAVELLING, arrival_due_at=at),
             ).order_by("arrival_order", "person_id"))
+            arrived_orders = []
+            settled_orders = []
             for order in orders:
+                if order.status == V3RestaurantOrder.Status.TRAVELLING:
+                    from world.v3.restaurant import arrive_from_travel
+
+                    arrived_orders.append(arrive_from_travel(order.pk, at).pk)
+                    continue
                 cook_attending = (
                     order.pk in attended and order.cook_id is not None
                     and order.cook.location.code == "kitchen"
@@ -197,6 +207,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     order.status = V3RestaurantOrder.Status.DISCARDED
                     order.meal_outcome = "unclaimed"
                 order.save(update_fields=["status", "meal_outcome"])
+                settled_orders.append(order.pk)
             from world.v3.housekeeping import (
                 arrive_at_room,
                 complete_cleaning,
@@ -234,7 +245,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "id": run.pk,
                 "revision": run.revision,
                 "simulation_time": at,
-                "settled_orders": [order.pk for order in orders],
+                "arrived_orders": arrived_orders,
+                "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
             }
             complete_run_command_locked(
