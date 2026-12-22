@@ -17,7 +17,7 @@ V3 gives each person a frozen typed decision packet and keeps the engine authori
 
 ## Decision
 
-For v3 choices, Qwen may narrate the person's observed situation and available choices from a typed projection of that person's frozen D1 packet and bounded history of that same person's earlier applied choices. D1 receives the narrated scene alongside the raw frozen packet; the scene cannot add, remove or rename eligible options, determine a mechanical outcome, or override engine checks. The configured decision provider remains the only chooser. Raw structured D1 remains the fallback when narration is unavailable, invalid, unsupported or ambiguous.
+For v3 choices, Qwen may narrate the person's observed situation and available choices from a typed projection of that person's frozen D1 packet and bounded history of that same person's earlier applied choices, whether or not those earlier choices had a saved Qwen scene. D1 receives the narrated scene alongside the raw frozen packet; the scene cannot add, remove or rename eligible options, determine a mechanical outcome, or override engine checks. The configured decision provider remains the only chooser. Raw structured D1 remains the fallback when narration is unavailable, invalid, unsupported or ambiguous.
 
 Generated personal beliefs and belief revision/history are deferred. Existing recorded evidence and same-person applied-choice history may inform narration, but Qwen-created belief state is not persisted or required by this capability.
 

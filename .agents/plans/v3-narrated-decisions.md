@@ -16,7 +16,7 @@ Send a bounded, person-scoped Qwen scene alongside the unchanged frozen D1 packe
 
 1. Reconcile v3 packet, provider ledger and historical read contracts; keep the experimental spike worktree untouched.
 2. Extend the shared provider ledger for v3 choices with exact-one-source relational integrity and versioned recovery while preserving historical v2 rows and reads.
-3. Add typed owner-scoped scene generation, semantic validation, bounded same-person applied-choice context, durable scene reuse, and raw structured fallback.
+3. Add typed owner-scoped scene generation, semantic validation, bounded typed same-person applied-choice context regardless of earlier narration outcome, durable scene reuse, and raw structured fallback.
 4. Pass the scene alongside the raw frozen packet to D1. Preserve option identity, stale-choice checks, owner fencing, one Qwen submission and one D1 submission per logical invocation.
 5. Prove failure-first behavior for privacy, unsupported packets, invalid narration, scene reuse, ambiguous calls, stale owners, two-connection MySQL fencing, and D1 receipt. Inspect representative guest and staff packets for grounded prose and verify the actual local Qwen destination.
 6. Verify a representative live Qwen-to-D1 Run, provider reconciliation, applicable CI, and independent review before any integration decision.

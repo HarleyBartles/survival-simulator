@@ -34,6 +34,12 @@ class NarratorPerson(ContractModel):
     conditions: dict[str, bool]
 
 
+class NarratorHistoryEntry(ContractModel):
+    id: StrictStr = Field(min_length=1, max_length=160)
+    simulation_time: int = Field(ge=0)
+    selected_option_label: StrictStr = Field(min_length=1, max_length=400)
+
+
 class NarratorOption(ContractModel):
     id: StrictStr
     kind: StrictStr
@@ -64,7 +70,7 @@ class NarratorInput(ContractModel):
     notice_beliefs: list[NoticeInterpretationBelief] = Field(max_length=30)
     options: list[NarratorOption] = Field(min_length=1, max_length=255)
     knowledge_references: list[KnowledgeReference] = Field(default_factory=list, max_length=90)
-    recent_history: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+    recent_history: list[NarratorHistoryEntry] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode='after')
     def derive_knowledge_references(self):

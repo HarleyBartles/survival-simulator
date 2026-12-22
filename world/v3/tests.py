@@ -258,7 +258,8 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(reconcile_run_provider_attempts(run.pk)["coverage_status"], "verified")
 
     def test_narrator_history_is_bounded_to_same_person_applied_choices(self):
-        from world.v3.presentation import _recent_history
+        from world.v3.narrator_contract import narrator_input, narrator_payload
+        from world.v3.presentation import _recent_history, presentation_for
 
         run = create_run(HotelStart("choice-history-privacy", 64800, 2, 4, 1),
                          HotelSettings(seed=284))
@@ -273,12 +274,12 @@ class V3RunCreationTests(TestCase):
         first_choice.status = V3ChoiceRequest.Status.APPLIED
         first_choice.source_revision = 1
         first_choice.answer = {"answer": {"option_id": "meal:standard"}}
-        first_choice.presentation = {"state": "ready", "source": "qwen"}
+        first_choice.presentation = None
         first_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
         other_choice.status = V3ChoiceRequest.Status.APPLIED
         other_choice.source_revision = 1
         other_choice.answer = {"answer": {"option_id": "meal:standard"}}
-        other_choice.presentation = {"state": "ready", "source": "qwen"}
+        other_choice.presentation = {"state": "ready", "source": "fallback_raw"}
         other_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
 
         next_first = freeze_guest_choice(run.pk, first_guest.pk)
@@ -287,16 +288,53 @@ class V3RunCreationTests(TestCase):
         next_other = freeze_guest_choice(run.pk, other_guest.pk)
         next_other.source_revision = 2
         next_other.save(update_fields=["source_revision"])
+        run.revision = 2
+        run.save(update_fields=["revision"])
 
         first_history = _recent_history(next_first)
         other_history = _recent_history(next_other)
         self.assertEqual(len(first_history), 1)
         self.assertEqual(len(other_history), 1)
-        self.assertEqual(first_history[0]["id"], f"choice:{first_choice.pk}")
-        self.assertEqual(other_history[0]["id"], f"choice:{other_choice.pk}")
-        self.assertEqual(first_history[0]["selected_option_label"],
+        self.assertEqual(first_history[0].id, f"choice:{first_choice.pk}")
+        self.assertEqual(other_history[0].id, f"choice:{other_choice.pk}")
+        self.assertEqual(first_history[0].selected_option_label,
                          "Go to the restaurant for the standard meal")
-        self.assertNotIn("beliefs", first_history[0])
+        self.assertEqual(first_history[0].simulation_time, first_choice.packet["simulation_time"])
+        current_facts = narrator_input(DecisionPacket.model_validate(next_first.packet))
+        current_facts.recent_history = first_history
+        payload = narrator_payload(current_facts)
+        self.assertEqual(payload["recent_history"][0]["id"], f"choice:{first_choice.pk}")
+        self.assertEqual(payload["recent_history"][0]["selected_option_label"],
+                         "Go to the restaurant for the standard meal")
+        self.assertNotIn(f"choice:{other_choice.pk}",
+                         [item["id"] for item in payload["recent_history"]])
+
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        qwen_inputs = []
+
+        def narrate(facts):
+            qwen_inputs.append(narrator_payload(facts))
+            return {
+                "done": True,
+                "done_reason": "stop",
+                "response": json.dumps({
+                    "scene": "You are considering another meal decision in your room.",
+                    "knowledge": [],
+                    "options": [{"id": option.id, "description": option.label}
+                                for option in facts.options],
+                    "question": "What do you do?",
+                }),
+            }
+
+        try:
+            with patch("world.v3.presentation.request_scene", side_effect=narrate):
+                presentation_for(next_first.pk, owner.owner_id, owner.generation)
+        finally:
+            owner.close()
+        self.assertEqual(qwen_inputs[0]["recent_history"][0]["id"],
+                         f"choice:{first_choice.pk}")
+        self.assertEqual(qwen_inputs[0]["recent_history"][0]["selected_option_label"],
+                         "Go to the restaurant for the standard meal")
 
     def test_versioned_v3_choice_records_provider_post_and_answer_on_one_choice_invocation(self):
         from world.models import ProviderInvocation, ProviderSubmission

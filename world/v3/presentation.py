@@ -17,7 +17,7 @@ from world.provider_attempt_history import (
 )
 from world.run_runtime_commands import assert_run_lease_locked
 from world.v3.narrator_contract import (
-    NarratorOutput, narrator_input, narrator_payload, output_schema_for,
+    NarratorHistoryEntry, NarratorOutput, narrator_input, narrator_payload, output_schema_for,
 )
 
 MODEL = os.environ.get('V3_SCENE_MODEL', 'qwen3.5:4b')
@@ -123,25 +123,24 @@ def _invalid_reason(error):
 
 
 def _recent_history(choice):
-    # This exploratory projection deliberately excludes other owners and non-applied choices.
+    # Use applied owner history even when its earlier scene was unavailable or unsupported.
     rows = V3ChoiceRequest.objects.filter(
         run_id=choice.run_id, person_id=choice.person_id,
         status=V3ChoiceRequest.Status.APPLIED,
-        source_revision__lt=choice.source_revision, presentation__isnull=False,
+        source_revision__lt=choice.source_revision,
         packet__simulation_time__lte=choice.packet['simulation_time'],
     ).order_by('-source_revision', '-pk')[:5]
     history = []
     for previous in rows:
-        saved = previous.presentation or {}
-        if saved.get('state') != 'ready' or saved.get('source') != 'qwen':
-            continue
         selected_id = (previous.answer or {}).get('answer', {}).get('option_id')
         selected_label = next((item.get('label') for item in previous.packet.get('options', [])
                                if item.get('id') == selected_id), None)
         if selected_label:
-            history.append({'id': f'choice:{previous.pk}',
-                            'simulation_time': previous.packet.get('simulation_time'),
-                            'selected_option_label': selected_label})
+            history.append(NarratorHistoryEntry(
+                id=f'choice:{previous.pk}',
+                simulation_time=previous.packet['simulation_time'],
+                selected_option_label=selected_label,
+            ))
     history.reverse()
     return history
 
