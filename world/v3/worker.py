@@ -189,3 +189,46 @@ def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         )
     sync_housekeeping_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
+
+
+def depart_restaurant_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                          fencing_generation, command_id: int, order_id: int,
+                          person_id: int):
+    """Return a diner to their assigned room while preparation keeps its timer."""
+    from world.v3.restaurant import leave
+
+    with transaction.atomic():
+        current = Run.objects.select_for_update().get(pk=run.pk)
+        assert_run_lease_locked(current.pk, owner_id, fencing_generation)
+        order = V3RestaurantOrder.objects.select_for_update().select_related(
+            "person__v3_room_assignment",
+        ).get(pk=order_id, run=current, person_id=person_id)
+        if (order.status != V3RestaurantOrder.Status.PREPARING
+                or order.person.v3_room_assignment.run_id != current.pk):
+            raise DecisionError("restaurant_order_unavailable",
+                                "Guest has no active preparation or assigned room")
+        guest = Person.objects.select_for_update().get(pk=person_id, run=current)
+        guest.location_id = order.person.v3_room_assignment.room_id
+        guest.save(update_fields=["location"])
+        leave(order.pk, current.simulation_time)
+        current.revision += 1
+        current.save(update_fields=["revision"])
+        result = {"id": current.pk, "revision": current.revision,
+                  "simulation_time": current.simulation_time,
+                  "departed_person_id": guest.pk, "order_id": order.pk,
+                  "preparation_due_at": order.preparation_due_at,
+                  "table_released": True}
+        complete_run_command_locked(
+            current, command_id, owner_id, fencing_generation, result,
+        )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = RunRuntime(
+            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
+            run.simulation_time,
+        )
+        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+    else:
+        runtime.identity = RunIdentity(
+            run.pk, result["revision"], str(owner_id), fencing_generation,
+        )
+    return runtime, result

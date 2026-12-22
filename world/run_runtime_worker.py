@@ -123,6 +123,16 @@ class RunRuntimeWorker:
                         payload=command.payload,
                     )
                     return result
+                if command.payload.get("action") == "restaurant_departure":
+                    from world.v3.worker import depart_restaurant_one
+
+                    self.runtime, result = depart_restaurant_one(
+                        run, runtime=self.runtime, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                        order_id=command.payload["order_id"],
+                        person_id=command.payload["person_id"],
+                    )
+                    return result
                 from world.v3.worker import resolve_cook_one
 
                 self.runtime, result = resolve_cook_one(

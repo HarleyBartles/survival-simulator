@@ -58,6 +58,16 @@ def run_resolve(request, run_id):
                 validate=lambda locked_run: _require_v3_housekeeping_action(locked_run, body),
             )
             return JsonResponse(command, status=202)
+        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "restaurant_departure":
+            if (set(body) != {"action", "order_id", "person_id"}
+                    or type(body.get("order_id")) is not int
+                    or type(body.get("person_id")) is not int):
+                raise ValueError("restaurant_departure requires integer order_id and person_id")
+            command = _enqueue_run_command(
+                request, run, RunCommand.Kind.RESOLVE, body,
+                validate=lambda locked_run: _require_v3_guest_departure(locked_run, body),
+            )
+            return JsonResponse(command, status=202)
         command = _enqueue_run_command(
             request, run, RunCommand.Kind.RESOLVE, body,
             validate=_require_pending_decision_boundary,
@@ -104,6 +114,19 @@ def _require_v3_housekeeping_action(run, payload):
     ).exists():
         raise DecisionError("housekeeping_consent_unavailable",
                             "Occupant has no answerable room visit")
+
+
+def _require_v3_guest_departure(run, payload):
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise DecisionError("wrong_execution_version", "Restaurant departure requires a v3 Run")
+    from world.models import V3RestaurantOrder
+
+    if not V3RestaurantOrder.objects.filter(
+            pk=payload["order_id"], run=run, person_id=payload["person_id"],
+            status=V3RestaurantOrder.Status.PREPARING,
+    ).exists():
+        raise DecisionError("restaurant_order_unavailable",
+                            "Guest has no meal currently being prepared")
 
 @csrf_exempt
 @require_http_methods(["POST"])
