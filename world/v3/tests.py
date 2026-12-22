@@ -212,10 +212,9 @@ class V3RunCreationTests(TestCase):
         other_guest = run.people.get(code="guest-002")
 
         def record_belief(owner, claim):
-            packet_data = valid_d1_packet().model_dump(mode="json")
-            packet_data["person"]["id"] = owner.code
-            packet_data["simulation_time"] = run.simulation_time
-            origin = freeze_choice(run.pk, owner.pk, packet_data)
+            owner.hunger = owner.hunger_tolerance
+            owner.save(update_fields=["hunger"])
+            origin = freeze_guest_choice(run.pk, owner.pk)
             origin.status = V3ChoiceRequest.Status.APPLIED
             origin.answer = {"answer": {"option_id": "eat"}}
             origin.save(update_fields=["status", "answer"])
@@ -230,13 +229,17 @@ class V3RunCreationTests(TestCase):
                 provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
                 model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
             )
-            return V3PersonBelief.objects.create(
+            belief = V3PersonBelief.objects.create(
                 run=run, owner=owner, origin_choice=origin, origin_submission=submission,
                 ordinal=1, claim=claim, uncertainty=Decimal("0.250"),
                 source_ids=["situation"], source_input_digest="a" * 64,
                 model_code="v3_narrator_qwen3_5_4b", prompt_version="typed-person-scene-v3",
                 simulation_time=run.simulation_time,
             )
+            run.refresh_from_db()
+            run.revision += 1
+            run.save(update_fields=["revision"])
+            return belief
 
         first_beliefs = [record_belief(first_guest, f"first-owner-belief-{index}")
                          for index in range(7)]
@@ -254,7 +257,7 @@ class V3RunCreationTests(TestCase):
                          [str(other_belief.pk)])
         self.assertEqual(other_packet.personal_beliefs[0].claim, "other-owner-private-marker")
 
-        legacy_packet = valid_d1_packet().model_dump(mode="json")
+        legacy_packet = first_choice.packet.copy()
         legacy_packet["contract_version"] = 42
         legacy_packet.pop("personal_beliefs", None)
         self.assertEqual(DecisionPacket.model_validate(legacy_packet).personal_beliefs, [])
@@ -265,6 +268,52 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(person_detail.status_code, 200, person_detail.json())
         self.assertNotIn("other-owner-private-marker", detail.content.decode())
         self.assertNotIn("first-owner-belief-6", person_detail.content.decode())
+
+    def test_applied_qwen_belief_reaches_the_same_persons_next_decision(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+
+        run = create_run(HotelStart("belief-continuity", 28800, 1, 4, 1),
+                         HotelSettings(seed=289))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        choice.answer = {"answer": {"option_id": "defer:hunger"}}
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=run.revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
+            "submission_id": str(submission.pk),
+            "input": {"source_references": [{"id": "situation"}]},
+            "narration": {
+                "beliefs": [{"claim": "You expect the restaurant to be calm right now.",
+                             "uncertainty": 0.4, "source_ids": ["situation"],
+                             "revision_of": None}],
+                "retractions": [],
+            },
+        }
+        choice.save(update_fields=["answer", "status", "presentation"])
+
+        apply_guest_choice(choice.pk)
+
+        stored = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
+        self.assertEqual(stored.origin_submission_id, submission.pk)
+        self.assertEqual(stored.source_ids, ["situation"])
+        next_choice = freeze_choice(run.pk, guest.pk, choice.packet)
+        next_packet = DecisionPacket.model_validate(next_choice.packet)
+        self.assertEqual(len(next_packet.personal_beliefs), 1)
+        self.assertEqual(next_packet.personal_beliefs[0].id, str(stored.pk))
+        self.assertEqual(next_packet.personal_beliefs[0].claim, stored.claim)
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission

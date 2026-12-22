@@ -31,6 +31,7 @@ class Migration(migrations.Migration):
                 ('run', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='v3_person_beliefs', to='world.run')),
             ],
             options={
+                'db_table': 'world_v3_owner_belief_memory',
                 'indexes': [models.Index(fields=['run', 'owner', 'status', 'simulation_time'], name='v3_belief_owner_status_idx')],
                 'constraints': [models.UniqueConstraint(fields=('origin_choice', 'ordinal'), name='v3_belief_choice_ordinal_unique'), models.CheckConstraint(condition=models.Q(('uncertainty__gte', 0), ('uncertainty__lte', 1)), name='v3_belief_uncertainty_range'), models.CheckConstraint(condition=models.Q(('ordinal__gte', 1), ('ordinal__lte', 2)), name='v3_belief_ordinal_bounded')],
             },

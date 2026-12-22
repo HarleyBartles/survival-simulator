@@ -26,6 +26,7 @@ from world.codex import (
     DecisionEnvelope,
     DecisionOption,
     DecisionPacket,
+    PersonalBeliefMemory,
     DecisionPhaseName,
     IntentionName,
     PressureName,
@@ -115,16 +116,17 @@ def freeze_choice(run_id: int, person_id: int, packet_data: dict) -> V3ChoiceReq
     beliefs = list(V3PersonBelief.objects.filter(
         run=run, owner=person, status=V3PersonBelief.Status.ACTIVE,
     ).order_by("-simulation_time", "-pk")[:5])
-    packet = packet.model_copy(update={"personal_beliefs": [
-        {
-            "id": str(belief.pk), "claim": belief.claim,
-            "uncertainty": float(belief.uncertainty), "source_ids": belief.source_ids,
-            "origin_choice_id": belief.origin_choice_id,
-            "simulation_time": belief.simulation_time,
-            "revision_of_id": str(belief.revision_of_id) if belief.revision_of_id else None,
-        }
+    personal_beliefs = [
+        PersonalBeliefMemory(
+            id=str(belief.pk), claim=belief.claim,
+            uncertainty=float(belief.uncertainty), source_ids=belief.source_ids,
+            origin_choice_id=belief.origin_choice_id,
+            simulation_time=belief.simulation_time,
+            revision_of_id=str(belief.revision_of_id) if belief.revision_of_id else None,
+        )
         for belief in reversed(beliefs)
-    ]})
+    ]
+    packet = packet.model_copy(update={"personal_beliefs": personal_beliefs})
     choice = V3ChoiceRequest.objects.create(
         run=run, person=person, source_revision=run.revision,
         packet=packet.model_dump(mode="json"),

@@ -321,6 +321,7 @@ class V3PersonBelief(models.Model):
                                     related_name="revisions")
 
     class Meta:
+        db_table = "world_v3_owner_belief_memory"
         constraints = [
             models.UniqueConstraint(fields=("origin_choice", "ordinal"),
                                     name="v3_belief_choice_ordinal_unique"),
