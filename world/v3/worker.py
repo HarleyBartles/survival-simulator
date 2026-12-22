@@ -1,13 +1,13 @@
 """V3 actor command handling for one Run owner."""
 
 from world.decision import DecisionError
-from world.models import Run, V3RestaurantOrder
-from world.models import Person, V3ChoiceRequest
+from world.models import Person, Run, V3ChoiceRequest, V3HousekeepingVisit, V3RestaurantOrder
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.restaurant_runtime import restore_preparations
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import apply_cook_choice, freeze_cook_choice, resolve_frozen_choice
 from world.v3.hotel import cook_is_available
+from world.v3.housekeeping import sync_housekeeping_timers
 
 
 def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_generation,
@@ -19,12 +19,27 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
             run.simulation_time,
         )
         restore_preparations(runtime, run)
+    sync_housekeeping_timers(runtime, run)
     next_due = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.PREPARING,
         preparation_due_at__gte=run.simulation_time,
     ).order_by("preparation_due_at", "arrival_order").values_list(
         "preparation_due_at", flat=True,
     ).first()
+    housekeeping_due = [
+        V3HousekeepingVisit.objects.filter(
+            run=run, status=V3HousekeepingVisit.Status.TRAVELLING,
+        ).order_by("arrived_at").values_list("arrived_at", flat=True).first(),
+        V3HousekeepingVisit.objects.filter(
+            run=run, status=V3HousekeepingVisit.Status.ACCESS_PENDING,
+        ).order_by("access_deadline_at").values_list("access_deadline_at", flat=True).first(),
+        V3HousekeepingVisit.objects.filter(
+            run=run, status=V3HousekeepingVisit.Status.CLEANING,
+        ).order_by("cleaning_due_at").values_list("cleaning_due_at", flat=True).first(),
+    ]
+    housekeeping_due = [due for due in housekeeping_due if due is not None]
+    if housekeeping_due:
+        next_due = min([due for due in (next_due, *housekeeping_due) if due is not None])
     if next_due is None:
         raise DecisionError("no_v3_timed_work", "The v3 Run has no scheduled preparation boundary")
     runtime.advance_to(next_due)

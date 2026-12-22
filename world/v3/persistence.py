@@ -8,7 +8,12 @@ from django.utils import timezone
 
 from world.codex import StaffJobName, StaffScheduleName
 from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
-from world.models import RunCommand, V3HousekeepingObligation, V3RestaurantOrder
+from world.models import (
+    RunCommand,
+    V3HousekeepingObligation,
+    V3HousekeepingVisit,
+    V3RestaurantOrder,
+)
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     assert_run_lease_locked,
@@ -158,8 +163,9 @@ def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
 def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID,
                                 fencing_generation: int, command_id: int,
                                 attended_order_ids=()) -> dict:
-    """Settle due orders and their command receipt atomically under the fence."""
+    """Commit all due kitchen and housekeeping phases under the Run fence."""
     due_ids = runtime.take_due_orders(at)
+    due_housekeeping = runtime.take_due_housekeeping(at)
     attended = set(attended_order_ids)
     try:
         with transaction.atomic():
@@ -191,6 +197,36 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     order.status = V3RestaurantOrder.Status.DISCARDED
                     order.meal_outcome = "unclaimed"
                 order.save(update_fields=["status", "meal_outcome"])
+            from world.v3.housekeeping import (
+                arrive_at_room,
+                complete_cleaning,
+                expire_visit_access,
+            )
+
+            settled_housekeeping = []
+            for visit_id, phase, due_at in due_housekeeping:
+                visit_state = V3HousekeepingVisit.objects.filter(pk=visit_id).values_list(
+                    "status", flat=True,
+                ).first()
+                expected_status = {
+                    "arrive": V3HousekeepingVisit.Status.TRAVELLING,
+                    "expire_access": V3HousekeepingVisit.Status.ACCESS_PENDING,
+                    "complete_cleaning": V3HousekeepingVisit.Status.CLEANING,
+                }.get(phase)
+                if expected_status is None:
+                    raise ValueError(f"unsupported housekeeping phase {phase!r}")
+                if visit_state != expected_status:
+                    continue
+                if due_at != at:
+                    raise ValueError("active housekeeping work was advanced past its durable due time")
+                if phase == "arrive":
+                    visit = arrive_at_room(visit_id, at)
+                elif phase == "expire_access":
+                    visit = expire_visit_access(visit_id, at)
+                elif phase == "complete_cleaning":
+                    visit = complete_cleaning(visit_id, at)
+                settled_housekeeping.append({"visit_id": visit.pk, "phase": phase,
+                                             "status": visit.status})
             run.simulation_time = at
             run.revision += 1
             run.save(update_fields=["simulation_time", "revision"])
@@ -199,6 +235,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "revision": run.revision,
                 "simulation_time": at,
                 "settled_orders": [order.pk for order in orders],
+                "settled_housekeeping": settled_housekeeping,
             }
             complete_run_command_locked(
                 run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
@@ -208,6 +245,9 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             owner_id=runtime.identity.owner_id,
             fencing_generation=runtime.identity.fencing_generation,
         )
+        from world.v3.housekeeping import sync_housekeeping_timers
+
+        sync_housekeeping_timers(runtime, run)
         return result
     except Exception:
         runtime.invalidate()

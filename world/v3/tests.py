@@ -4,11 +4,20 @@ from uuid import uuid4
 import json
 from unittest.mock import patch
 
-from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingObligation, V3RestaurantOrder
+from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder
 from world.decision import DecisionError
 from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
-from world.v3.housekeeping import claim_room_obligation, select_room_obligation
+from world.v3.housekeeping import (
+    HousekeepingRuleError,
+    arrive_at_room,
+    claim_room_obligation,
+    complete_cleaning,
+    expire_visit_access,
+    select_room_obligation,
+    start_room_visit,
+    respond_to_visit,
+)
 from world.v3.persistence import commit_preparation_boundary, create_run
 from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
 from world.v3.restaurant_runtime import restore_preparations
@@ -386,6 +395,104 @@ class V3RestaurantTests(TestCase):
 
 
 class V3HousekeepingTests(TestCase):
+    def setUp(self):
+        self.start_at = 8 * 3600
+        self.run = create_run(
+            HotelStart("housekeeping-visit-test", self.start_at, 1, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=212),
+        )
+        self.housekeeper = self.run.people.get(job_code="housekeeper")
+        self.housekeeper.location = self.run.locations.get(code="lobby")
+        self.housekeeper.save(update_fields=["location"])
+        self.guest = self.run.people.get(role=Person.Role.GUEST)
+        self.obligation = self.run.v3_housekeeping_obligations.get()
+
+    def begin_visit(self):
+        claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
+        return visit, arrive_at_room(visit.pk, visit.arrived_at)
+
+    def test_occupant_permission_starts_cleaning_and_due_timer_completes_obligation(self):
+        visit, arrived = self.begin_visit()
+        self.assertEqual(arrived.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
+        consent = arrived.consents.get(occupant=self.guest)
+
+        cleaning = respond_to_visit(
+            arrived.pk, self.guest.pk, "allow", arrived.arrived_at + 10,
+        )
+
+        self.assertEqual(cleaning.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(cleaning.cleaning_due_at, arrived.arrived_at + 40)
+        completed = complete_cleaning(cleaning.pk, cleaning.cleaning_due_at)
+        self.obligation.refresh_from_db()
+        consent.refresh_from_db()
+        self.assertEqual(completed.status, V3HousekeepingVisit.Status.COMPLETED)
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
+        self.assertEqual(consent.status, V3HousekeepingConsent.Status.ALLOWED)
+
+    def test_consent_at_exact_deadline_expires_without_entry_or_cleaning(self):
+        visit, arrived = self.begin_visit()
+        deadline = arrived.access_deadline_at
+
+        with self.assertRaisesMessage(HousekeepingRuleError, "no longer answerable"):
+            respond_to_visit(arrived.pk, self.guest.pk, "allow", deadline)
+        expired = expire_visit_access(arrived.pk, deadline)
+
+        self.obligation.refresh_from_db()
+        consent = expired.consents.get(occupant=self.guest)
+        self.assertEqual(expired.status, V3HousekeepingVisit.Status.EXPIRED)
+        self.assertEqual(consent.status, V3HousekeepingConsent.Status.EXPIRED)
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+    def test_sleeping_guest_dnd_blocks_arrival_without_consent_request(self):
+        self.guest.v3_room_assignment.do_not_disturb = True
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+
+        visit, arrived = self.begin_visit()
+
+        self.assertEqual(arrived.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        self.assertFalse(arrived.consents.exists())
+        self.assertEqual(visit.housekeeper.location.code, "lobby")
+        self.obligation.refresh_from_db()
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+    def test_fenced_worker_runs_visit_consent_and_cleaning_on_one_retained_environment(self):
+        claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            first = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-arrival",
+            )
+            self.assertEqual(first.status_code, 202, first.json())
+            self.assertTrue(worker.run_once())
+            environment = worker.runtime.env
+            visit.refresh_from_db()
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
+            self.assertEqual(visit.run.simulation_time, visit.arrived_at)
+
+            respond_to_visit(visit.pk, self.guest.pk, "allow", visit.arrived_at + 10)
+            second = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-complete",
+            )
+            self.assertEqual(second.status_code, 202, second.json())
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime.env is environment and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        visit.refresh_from_db()
+        self.obligation.refresh_from_db()
+        self.run.refresh_from_db()
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.COMPLETED,
+                         f"status={visit.status} run_time={self.run.simulation_time} "
+                         f"arrived={visit.arrived_at} clean_due={visit.cleaning_due_at}")
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
+        self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
+        self.assertTrue(retained)
+
     def test_occupied_room_remains_a_visit_candidate_without_granting_entry(self):
         start_at = 8 * 3600
         run = create_run(

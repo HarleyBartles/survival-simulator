@@ -5,7 +5,15 @@ from heapq import heappop, heappush
 from django.db import transaction
 
 from world.codex import STAFF_SCHEDULE_DEFINITIONS, StaffJobName, StaffScheduleName
-from world.models import Person, Run, V3HousekeepingObligation
+from world.models import (
+    Person,
+    Run,
+    V3GuestRoomAssignment,
+    V3HousekeepingConsent,
+    V3HousekeepingObligation,
+    V3HousekeepingVisit,
+)
+from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 
 
 class HousekeepingRuleError(ValueError):
@@ -61,6 +69,195 @@ def claim_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3Housek
     task.claimed_at = at
     task.save(update_fields=["status", "owner", "claimed_at"])
     return task
+
+
+@transaction.atomic
+def start_room_visit(obligation_id: int, housekeeper_id: int, at: int) -> V3HousekeepingVisit:
+    """Persist travel toward a claimed room without entering or notifying occupants."""
+    obligation = V3HousekeepingObligation.objects.select_related("run", "room").get(pk=obligation_id)
+    run = Run.objects.select_for_update().get(pk=obligation.run_id)
+    task = V3HousekeepingObligation.objects.select_for_update().get(pk=obligation_id)
+    housekeeper = Person.objects.select_for_update().select_related("location").get(
+        pk=housekeeper_id, run=run, role=Person.Role.STAFF,
+        job_code=StaffJobName.HOUSEKEEPER.value,
+    )
+    if (task.status != V3HousekeepingObligation.Status.CLAIMED
+            or task.owner_id != housekeeper_id or at < run.simulation_time):
+        raise HousekeepingRuleError("room visit requires this housekeeper's current claim")
+    if not housekeeper_is_available(housekeeper.staff_schedule_code, at):
+        raise HousekeepingRuleError("a new room visit cannot begin off shift or during a break")
+    route, travel_seconds = _shortest_route(run, housekeeper.location_id, task.room_id)
+    if route is None:
+        raise HousekeepingRuleError("the claimed room is no longer reachable")
+    return V3HousekeepingVisit.objects.create(
+        run=run, obligation=task, housekeeper=housekeeper,
+        route=route, started_at=at, arrived_at=at + travel_seconds,
+    )
+
+
+@transaction.atomic
+def arrive_at_room(visit_id: int, at: int) -> V3HousekeepingVisit:
+    """Recheck DND at arrival, then request private permission from each occupant."""
+    visit = V3HousekeepingVisit.objects.select_related("run", "obligation__room").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=visit.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().get(pk=visit_id)
+    if visit.status != V3HousekeepingVisit.Status.TRAVELLING or visit.arrived_at != at:
+        raise HousekeepingRuleError("housekeeper may arrive only at the committed travel time")
+    occupants = list(Person.objects.select_for_update().filter(
+        run=run, location_id=visit.obligation.room_id,
+    ).order_by("code"))
+    sleeping = V3GuestRoomAssignment.objects.filter(
+        run=run, room_id=visit.obligation.room_id, person__in=occupants,
+        do_not_disturb=True,
+    ).exists()
+    if sleeping:
+        visit.status = V3HousekeepingVisit.Status.DND_BLOCKED
+        visit.save(update_fields=["status"])
+        _release_obligation(visit.obligation_id)
+        return visit
+    if occupants:
+        visit.access_deadline_at = at + ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+        visit.status = V3HousekeepingVisit.Status.ACCESS_PENDING
+        visit.save(update_fields=["access_deadline_at", "status"])
+        V3HousekeepingConsent.objects.bulk_create([
+            V3HousekeepingConsent(visit=visit, occupant=occupant)
+            for occupant in occupants
+        ])
+    else:
+        _begin_cleaning(visit, at)
+    return visit
+
+
+@transaction.atomic
+def respond_to_visit(visit_id: int, occupant_id: int, action: str,
+                     at: int) -> V3HousekeepingVisit:
+    visit = V3HousekeepingVisit.objects.select_related("run", "obligation").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=visit.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().get(pk=visit_id)
+    consent = V3HousekeepingConsent.objects.select_for_update().filter(
+        visit=visit, occupant_id=occupant_id,
+    ).first()
+    if (visit.status != V3HousekeepingVisit.Status.ACCESS_PENDING or consent is None
+            or consent.status not in (V3HousekeepingConsent.Status.PENDING,
+                                      V3HousekeepingConsent.Status.IGNORED)
+            or visit.access_deadline_at is None or at >= visit.access_deadline_at):
+        raise HousekeepingRuleError("room consent is no longer answerable")
+    if consent.occupant.location_id != visit.obligation.room_id:
+        raise HousekeepingRuleError("only a current room occupant may answer its access request")
+    if action not in {"allow", "refuse", "ignore"}:
+        raise HousekeepingRuleError("room access response must be allow, refuse, or ignore")
+    consent.status = {
+        "allow": V3HousekeepingConsent.Status.ALLOWED,
+        "refuse": V3HousekeepingConsent.Status.REFUSED,
+        "ignore": V3HousekeepingConsent.Status.IGNORED,
+    }[action]
+    consent.responded_at = at
+    consent.save(update_fields=["status", "responded_at"])
+    if action == "refuse":
+        visit.status = V3HousekeepingVisit.Status.REFUSED
+        visit.save(update_fields=["status"])
+        _release_obligation(visit.obligation_id)
+    elif not visit.consents.exclude(status=V3HousekeepingConsent.Status.ALLOWED).exists():
+        _begin_cleaning(visit, at)
+    return visit
+
+
+@transaction.atomic
+def expire_visit_access(visit_id: int, at: int) -> V3HousekeepingVisit:
+    visit = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=visit.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().get(pk=visit_id)
+    if (visit.status != V3HousekeepingVisit.Status.ACCESS_PENDING
+            or visit.access_deadline_at != at):
+        raise HousekeepingRuleError("consent expires only at its original deadline")
+    visit.consents.filter(status__in=(V3HousekeepingConsent.Status.PENDING,
+                                      V3HousekeepingConsent.Status.IGNORED)).update(
+        status=V3HousekeepingConsent.Status.EXPIRED,
+    )
+    visit.status = V3HousekeepingVisit.Status.EXPIRED
+    visit.save(update_fields=["status"])
+    _release_obligation(visit.obligation_id)
+    return visit
+
+
+@transaction.atomic
+def complete_cleaning(visit_id: int, at: int) -> V3HousekeepingVisit:
+    visit = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=visit.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().get(pk=visit_id)
+    if (visit.status != V3HousekeepingVisit.Status.CLEANING
+            or visit.cleaning_due_at != at):
+        raise HousekeepingRuleError("cleaning completes only at its original due time")
+    visit.status = V3HousekeepingVisit.Status.COMPLETED
+    visit.completed_at = at
+    visit.save(update_fields=["status", "completed_at"])
+    task = V3HousekeepingObligation.objects.select_for_update().get(pk=visit.obligation_id)
+    task.status = V3HousekeepingObligation.Status.COMPLETED
+    task.completed_at = at
+    task.owner = visit.housekeeper
+    task.save(update_fields=["status", "completed_at", "owner"])
+    return visit
+
+
+def _begin_cleaning(visit: V3HousekeepingVisit, at: int) -> None:
+    duration = visit.run.v3_configuration["effective_settings"]["room_cleaning_seconds"]
+    visit.status = V3HousekeepingVisit.Status.CLEANING
+    visit.cleaning_started_at = at
+    visit.cleaning_due_at = at + duration
+    visit.save(update_fields=["status", "cleaning_started_at", "cleaning_due_at"])
+    V3HousekeepingObligation.objects.filter(pk=visit.obligation_id).update(
+        status=V3HousekeepingObligation.Status.CLEANING,
+    )
+
+
+def _release_obligation(obligation_id: int) -> None:
+    V3HousekeepingObligation.objects.filter(pk=obligation_id).update(
+        status=V3HousekeepingObligation.Status.AVAILABLE, owner=None,
+    )
+
+
+def _shortest_route(run: Run, origin_id: int, target_id: int):
+    graph = {}
+    for first, second, seconds in run.connections.filter(is_locked=False).values_list(
+            "origin_id", "destination_id", "travel_seconds"):
+        graph.setdefault(first, []).append((second, seconds))
+    frontier = [(0, (origin_id,), origin_id)]
+    best = {origin_id: (0, (origin_id,))}
+    while frontier:
+        distance, path, location_id = heappop(frontier)
+        if best.get(location_id) != (distance, path):
+            continue
+        if location_id == target_id:
+            codes = list(run.locations.filter(pk__in=path).in_bulk().values())
+            by_id = {location.pk: location.code for location in codes}
+            return [by_id[item] for item in path], distance
+        for destination, seconds in graph.get(location_id, ()):
+            candidate = (distance + seconds, path + (destination,))
+            if candidate < best.get(destination, (float("inf"), ())):
+                best[destination] = candidate
+                heappush(frontier, (candidate[0], candidate[1], destination))
+    return None, None
+
+
+def sync_housekeeping_timers(runtime, run: Run) -> None:
+    """Project active durable visit phases into the one Run environment."""
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise HousekeepingRuleError("housekeeping timers require a v3 Run")
+    visits = run.v3_housekeeping_visits.filter(status__in=(
+        V3HousekeepingVisit.Status.TRAVELLING,
+        V3HousekeepingVisit.Status.ACCESS_PENDING,
+        V3HousekeepingVisit.Status.CLEANING,
+    ))
+    for visit in visits:
+        if visit.status == V3HousekeepingVisit.Status.TRAVELLING:
+            phase, due_at = "arrive", visit.arrived_at
+        elif visit.status == V3HousekeepingVisit.Status.ACCESS_PENDING:
+            phase, due_at = "expire_access", visit.access_deadline_at
+        else:
+            phase, due_at = "complete_cleaning", visit.cleaning_due_at
+        if due_at is None:
+            raise HousekeepingRuleError("active visit is missing its durable due time")
+        runtime.schedule_housekeeping(visit.pk, phase, due_at)
 
 
 def _reachable_distances(run: Run, origin_id: int) -> dict[int, int]:

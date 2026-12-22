@@ -212,6 +212,7 @@ class V3GuestRoomAssignment(models.Model):
     person = models.OneToOneField("Person", on_delete=models.CASCADE, related_name="v3_room_assignment")
     room = models.ForeignKey("Location", on_delete=models.PROTECT, related_name="v3_guest_assignments")
     assigned_at = models.PositiveBigIntegerField()
+    do_not_disturb = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -303,6 +304,59 @@ class V3HousekeepingObligation(models.Model):
         constraints = [
             models.UniqueConstraint(fields=("run", "room", "due_at"),
                                     name="v3_housekeeping_room_due_unique"),
+        ]
+
+
+class V3HousekeepingVisit(models.Model):
+    class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Travelling to room"
+        ACCESS_PENDING = "access_pending", "Waiting for occupant consent"
+        CLEANING = "cleaning", "Cleaning"
+        COMPLETED = "completed", "Completed"
+        REFUSED = "refused", "Refused"
+        EXPIRED = "expired", "Consent expired"
+        DND_BLOCKED = "dnd_blocked", "Do not disturb"
+        STOPPED = "stopped", "Stopped by guest"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_housekeeping_visits")
+    obligation = models.ForeignKey(V3HousekeepingObligation, on_delete=models.PROTECT,
+                                   related_name="visits")
+    housekeeper = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                    related_name="v3_housekeeping_visits")
+    route = models.JSONField(default=list)
+    started_at = models.PositiveBigIntegerField()
+    arrived_at = models.PositiveBigIntegerField()
+    access_deadline_at = models.PositiveBigIntegerField(null=True, blank=True)
+    cleaning_started_at = models.PositiveBigIntegerField(null=True, blank=True)
+    cleaning_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.TRAVELLING)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(arrived_at__gte=F("started_at")),
+                                   name="v3_housekeeping_visit_arrival_after_start"),
+        ]
+
+
+class V3HousekeepingConsent(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ALLOWED = "allowed", "Allowed"
+        REFUSED = "refused", "Refused"
+        IGNORED = "ignored", "Ignored"
+        EXPIRED = "expired", "Expired"
+
+    visit = models.ForeignKey(V3HousekeepingVisit, on_delete=models.CASCADE, related_name="consents")
+    occupant = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                 related_name="v3_housekeeping_consents")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("visit", "occupant"),
+                                    name="v3_housekeeping_consent_occupant_unique"),
         ]
 
 
