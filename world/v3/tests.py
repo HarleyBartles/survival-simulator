@@ -8,7 +8,8 @@ from unittest.mock import patch
 import threading
 
 from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder
-from world.decision import DecisionError
+from world.codex import DecisionPacket
+from world.decision import DecisionError, build_decision_body
 from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
 from world.v3.hunger import (
@@ -232,6 +233,13 @@ class V3RestaurantTests(TestCase):
                          guest.hunger_growth_per_hour)
         self.assertEqual(profile_for(9901, guest.code).tolerance, guest.hunger_tolerance)
         self.assertIn("pressure_tolerances", choice.packet["person"])
+        body, criteria = build_decision_body(
+            DecisionPacket.model_validate(choice.packet), "test-model",
+        )
+        instructions = body["questions"][choice.packet["request_id"]]["instructions"]
+        self.assertIn("active goal", instructions)
+        self.assertNotIn("staff break", instructions)
+        self.assertNotIn("Meal service window", criteria["meal:standard"])
 
     def test_seeded_people_cross_tolerance_independently_and_growth_is_partition_exact(self):
         run = create_run(
