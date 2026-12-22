@@ -232,3 +232,44 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
         self.assertEqual(self.first.status, V3RestaurantOrder.Status.READY)
         self.assertTrue(retained)
+
+    def test_replacement_owner_reconstructs_interrupted_preparation_timer(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="v3-recovery-advance", kind=RunCommand.Kind.ADVANCE,
+        )
+        first_owner = uuid4()
+        first_worker = RunRuntimeWorker(
+            self.run.pk, owner_id=first_owner, heartbeat_seconds=60,
+        )
+        try:
+            claimed = claim_next_run_command(self.run.pk, first_owner, first_worker.generation)
+            self.assertEqual(claimed.pk, command.pk)
+            first_worker.runtime = RunRuntime(
+                RunIdentity(self.run.pk, self.run.revision, str(first_owner), first_worker.generation),
+                self.run.simulation_time,
+            )
+            restore_preparations(first_worker.runtime, self.run)
+            first_worker.runtime.advance_to(79210)
+        finally:
+            first_worker.close()
+
+        replacement = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+            retained = replacement.runtime is not None and not replacement.runtime.invalidated
+        finally:
+            replacement.close()
+
+        self.run.refresh_from_db()
+        started.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(self.run.simulation_time, 79215)
+        self.assertEqual(started.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.owner_generation, replacement.generation)
+        self.assertEqual(command.result["settled_orders"], [started.pk])
+        self.assertTrue(retained)
