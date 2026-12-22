@@ -42,7 +42,7 @@ def select_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3House
 
 def eligible_room_obligations(run_id: int, housekeeper_id: int,
                               at: int) -> list[V3HousekeepingObligation]:
-    """Return every due room a qualified housekeeper can currently reach, in priority order."""
+    """Return due reachable rooms, deferring each DND obligation after one recorded visit."""
     run = Run.objects.get(pk=run_id)
     if run.execution_version != Run.ExecutionVersion.V3:
         raise HousekeepingRuleError("housekeeping v3 rules require a v3 Run")
@@ -59,7 +59,14 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
     dnd_room_ids = set(V3GuestRoomAssignment.objects.filter(
         run=run, do_not_disturb=True,
     ).values_list("room_id", flat=True))
-    candidates = [task for task in due_candidates if task.room_id not in dnd_room_ids]
+    blocked_obligations = set(V3HousekeepingVisit.objects.filter(
+        run=run, status=V3HousekeepingVisit.Status.DND_BLOCKED,
+        obligation_id__in=[task.pk for task in due_candidates],
+    ).values_list("obligation_id", flat=True))
+    candidates = [
+        task for task in due_candidates
+        if task.room_id not in dnd_room_ids or task.pk not in blocked_obligations
+    ]
     if not candidates:
         if due_candidates and all(task.room_id in dnd_room_ids for task in due_candidates):
             return []

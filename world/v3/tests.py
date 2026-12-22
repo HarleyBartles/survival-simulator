@@ -7,7 +7,11 @@ import json
 from unittest.mock import patch
 import threading
 
-from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder
+from world.models import (
+    Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand,
+    V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, WorldEvent,
+)
 from world.codex import ChoiceAnswer, DecisionPacket
 from world.decision import DecisionError, build_decision_body
 from world.run_runtime_commands import (
@@ -1340,7 +1344,7 @@ class V3HousekeepingTests(TestCase):
             [self.obligation.pk],
         )
 
-    def test_housekeeper_moves_to_another_due_room_while_dnd_room_is_deferred(self):
+    def test_housekeeper_records_dnd_room_not_done_then_moves_to_another_due_room(self):
         run = create_run(
             HotelStart("housekeeping-dnd-rotation", self.start_at, 2, 4, 1),
             HotelSettings(seed=213),
@@ -1353,8 +1357,26 @@ class V3HousekeepingTests(TestCase):
         sleeping_guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
 
         eligible = eligible_room_obligations(run.pk, housekeeper.pk, self.start_at)
-
-        self.assertEqual([task.room.code for task in eligible], ["room-002"])
+        self.assertEqual([task.room.code for task in eligible], ["room-001", "room-002"])
+        claimed = claim_room_obligation(run.pk, housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, housekeeper.pk, self.start_at)
+        blocked = arrive_at_room(visit.pk, visit.arrived_at)
+        self.assertEqual(blocked.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        self.assertFalse(blocked.consents.exists())
+        blocked_event = WorldEvent.objects.get(
+            run=run, kind="v3.housekeeping.dnd_blocked",
+        )
+        self.assertFalse(blocked_event.payload["knock_attempted"])
+        self.assertEqual(blocked_event.payload["work_outcome"], "not_done_dnd")
+        self.assertEqual(
+            [task.room.code for task in eligible_room_obligations(
+                run.pk, housekeeper.pk, blocked.arrived_at,
+            )],
+            ["room-002"],
+        )
+        next_claim = claim_room_obligation(run.pk, housekeeper.pk, blocked.arrived_at)
+        next_visit = start_room_visit(next_claim.pk, housekeeper.pk, blocked.arrived_at)
+        self.assertEqual(next_visit.obligation.room.code, "room-002")
 
     def test_fenced_worker_runs_visit_consent_and_cleaning_on_one_retained_environment(self):
         worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
