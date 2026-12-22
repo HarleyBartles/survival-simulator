@@ -61,6 +61,7 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
     sequence = (V3RestaurantOrder.objects.filter(run=run).aggregate(value=Max("arrival_order"))["value"] or 0) + 1
     order = V3RestaurantOrder.objects.create(
         run=run, person=guest, arrival_order=sequence,
+        choice_request_id=choice_request_id,
         arrived_at=arrival_at, arrival_due_at=arrival_at, travel_route=route,
         patience_deadline=arrival_at + patience_seconds,
         meal_choice=meal_choice,

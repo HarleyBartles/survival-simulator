@@ -39,6 +39,7 @@ class NarratorHistoryEntry(ContractModel):
     id: StrictStr = Field(min_length=1, max_length=160)
     simulation_time: int = Field(ge=0)
     selected_option_label: StrictStr = Field(min_length=1, max_length=400)
+    outcome: StrictStr | None = Field(default=None, max_length=400)
     beliefs: list["NarratorBeliefMemory"] = Field(default_factory=list, max_length=2)
 
 
@@ -257,6 +258,8 @@ class NarratorOutput(ContractModel):
         history_lines = []
         for item in source.recent_history:
             history_lines.append(f"Earlier, you chose: {item.selected_option_label}.")
+            if item.outcome:
+                history_lines.append(f"You later experienced: {item.outcome}.")
             for belief in item.beliefs:
                 state = {
                     "active": "you previously believed",

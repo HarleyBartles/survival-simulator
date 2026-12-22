@@ -79,6 +79,7 @@ class V3RunCreationTests(TestCase):
         prior_choice = NarratorHistoryEntry(
             id="choice:7", simulation_time=28000,
             selected_option_label="You chose to wait and look again later.",
+            outcome="You later ate the standard meal you ordered.",
             beliefs=[prior_belief],
         )
         facts = narrator_input(
@@ -110,6 +111,7 @@ class V3RunCreationTests(TestCase):
             "done": True, "done_reason": "stop", "response": json.dumps(output),
         }, facts)
         self.assertIn("Earlier, you chose: You chose to wait and look again later.", rendered)
+        self.assertIn("You later experienced: You later ate the standard meal you ordered.", rendered)
         self.assertIn("You believe: You expect the meal to help with hunger.", rendered)
 
         empty_beliefs = NarratorOutput(
@@ -314,6 +316,34 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(len(next_packet.personal_beliefs), 1)
         self.assertEqual(next_packet.personal_beliefs[0].id, str(stored.pk))
         self.assertEqual(next_packet.personal_beliefs[0].claim, stored.claim)
+
+    def test_recorded_meal_outcome_appears_in_owner_history(self):
+        from world.v3.presentation import _recent_history
+
+        run = create_run(HotelStart("narrator-history-outcome", 28800, 1, 4, 1),
+                         HotelSettings(seed=290))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        first = freeze_guest_choice(run.pk, guest.pk)
+        first.status = V3ChoiceRequest.Status.APPLIED
+        first.answer = {"answer": {"option_id": "meal:standard"}}
+        first.save(update_fields=["status", "answer"])
+        V3RestaurantOrder.objects.create(
+            run=run, person=guest, choice_request=first, arrival_order=1,
+            arrived_at=run.simulation_time, patience_deadline=run.simulation_time + 600,
+            status=V3RestaurantOrder.Status.SERVED, meal_outcome="consumed",
+        )
+        run.refresh_from_db()
+        run.revision += 1
+        run.save(update_fields=["revision"])
+        next_choice = freeze_choice(run.pk, guest.pk, first.packet)
+
+        history = _recent_history(next_choice)
+
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].selected_option_label, "Go to the restaurant for the standard meal")
+        self.assertEqual(history[0].outcome, "You ate the standard meal you ordered.")
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission
@@ -1051,6 +1081,7 @@ class V3RestaurantTests(TestCase):
                 run=run, person=guest, status=V3ChoiceRequest.Status.APPLIED,
             ).order_by("created_at").first()
             self.assertEqual(meal_events[0].payload["choice_request_id"], applied_choice.pk)
+            self.assertEqual(order.choice_request_id, applied_choice.pk)
             retained = worker.runtime.env is environment and not worker.runtime.invalidated
         finally:
             worker.close()

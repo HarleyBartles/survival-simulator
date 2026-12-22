@@ -235,6 +235,10 @@ class V3RestaurantOrder(models.Model):
         DISCARDED = "discarded", "Finished meal left unclaimed"
 
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_restaurant_orders")
+    choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="restaurant_orders",
+    )
     person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_restaurant_orders")
     arrival_order = models.PositiveBigIntegerField()
     arrived_at = models.PositiveBigIntegerField()

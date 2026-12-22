@@ -52,7 +52,7 @@ def request_scene(facts):
         'second-person scene beginning "You are", then describe every supplied option '
         'exactly once using its unchanged id, and end with a question. Describe who the '
         'person is, their place, current activity, relevant pressures, profile and '
-        'person-owned knowledge and earlier applied choices where supplied. Preserve '
+        'person-owned knowledge, earlier applied choices, and direct outcomes of those choices where supplied. Preserve '
         'the source and uncertainty of observations or reports; do not turn a report '
         'into a verified fact. Null or missing means unknown, not false. '
         'Known-location and evidence lists may be incomplete; never infer that unlisted '
@@ -146,6 +146,7 @@ def _recent_history(choice):
         selected_label = next((item.get('label') for item in previous.packet.get('options', [])
                                if item.get('id') == selected_id), None)
         if selected_label:
+            consumed_meal = previous.restaurant_orders.filter(meal_outcome='consumed').exists()
             beliefs = [
                 {
                     'id': str(item.pk), 'claim': item.claim,
@@ -160,6 +161,7 @@ def _recent_history(choice):
                 id=f'choice:{previous.pk}',
                 simulation_time=previous.packet['simulation_time'],
                 selected_option_label=selected_label,
+                outcome=('You ate the standard meal you ordered.' if consumed_meal else None),
                 beliefs=beliefs,
             ))
     history.reverse()
