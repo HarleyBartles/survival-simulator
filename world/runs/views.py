@@ -33,6 +33,15 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
+        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "restaurant_arrival":
+            unknown = set(body) - {"action", "person_id"}
+            if unknown or type(body.get("person_id")) is not int:
+                raise ValueError("restaurant_arrival requires only an integer person_id")
+            command = _enqueue_run_command(
+                request, run, RunCommand.Kind.RESOLVE, body,
+                validate=lambda locked_run: _require_v3_guest_arrival(locked_run, body),
+            )
+            return JsonResponse(command, status=202)
         command = _enqueue_run_command(
             request, run, RunCommand.Kind.RESOLVE, body,
             validate=_require_pending_decision_boundary,
@@ -40,6 +49,24 @@ def run_resolve(request, run_id):
         return JsonResponse(command, status=202)
     except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
         return _error(error)
+
+
+def _require_v3_guest_arrival(run, payload):
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise DecisionError("wrong_execution_version", "Guest arrival requires a v3 Run")
+    from world.models import Person, V3RestaurantOrder
+
+    guest = Person.objects.filter(
+        pk=payload["person_id"], run=run, role=Person.Role.GUEST,
+    ).first()
+    if guest is None or guest.location.code == "restaurant":
+        raise DecisionError("guest_unavailable", "Guest is not available to arrive at the restaurant")
+    if V3RestaurantOrder.objects.filter(
+            run=run, person=guest,
+            status__in=(V3RestaurantOrder.Status.WAITING, V3RestaurantOrder.Status.SEATED,
+                        V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY),
+    ).exists():
+        raise DecisionError("guest_has_active_order", "Guest already has an active restaurant order")
 
 @csrf_exempt
 @require_http_methods(["POST"])

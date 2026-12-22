@@ -104,6 +104,15 @@ class RunRuntimeWorker:
                 )
                 return result
             if command.kind == RunCommand.Kind.RESOLVE:
+                if command.payload.get("action") == "restaurant_arrival":
+                    from world.v3.worker import arrive_guest_one
+
+                    self.runtime, result = arrive_guest_one(
+                        run, runtime=self.runtime, owner_id=self.owner_id,
+                        fencing_generation=self.generation,
+                        command_id=command.pk, person_id=command.payload["person_id"],
+                    )
+                    return result
                 from world.v3.worker import resolve_cook_one
 
                 self.runtime, result = resolve_cook_one(

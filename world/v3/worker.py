@@ -8,6 +8,8 @@ from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import apply_cook_choice, freeze_cook_choice, resolve_frozen_choice
 from world.v3.hotel import cook_is_available
 from world.v3.housekeeping import sync_housekeeping_timers
+from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
+from django.db import transaction
 
 
 def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_generation,
@@ -97,4 +99,45 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                 run.simulation_time,
             )
             restore_preparations(runtime, Run.objects.get(pk=run.pk))
+    return runtime, result
+
+
+def arrive_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                     fencing_generation, command_id: int, person_id: int):
+    """Commit one guest's restaurant arrival and resulting table/order demand."""
+    from world.v3.restaurant import arrive
+
+    with transaction.atomic():
+        current = Run.objects.select_for_update().get(pk=run.pk)
+        assert_run_lease_locked(current.pk, owner_id, fencing_generation)
+        guest = Person.objects.select_for_update().select_related("location").get(
+            pk=person_id, run=current, role=Person.Role.GUEST,
+        )
+        if guest.location.code == "restaurant":
+            raise DecisionError("guest_unavailable", "Guest is already at the restaurant")
+        guest.location = current.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(current.pk, guest.pk, current.simulation_time, patience_seconds=600)
+        current.revision += 1
+        current.save(update_fields=["revision"])
+        result = {
+            "id": current.pk, "revision": current.revision,
+            "simulation_time": current.simulation_time,
+            "arrived_person_id": guest.pk, "restaurant_order_id": order.pk,
+            "order_status": order.status,
+            "table_code": order.table.code if order.table_id else None,
+        }
+        complete_run_command_locked(
+            current, command_id, owner_id, fencing_generation, result,
+        )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = RunRuntime(
+            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
+            run.simulation_time,
+        )
+        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+    else:
+        runtime.identity = RunIdentity(
+            run.pk, result["revision"], str(owner_id), fencing_generation,
+        )
     return runtime, result

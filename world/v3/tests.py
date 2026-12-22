@@ -148,6 +148,54 @@ class V3RestaurantTests(TestCase):
         self.first = arrive(self.run.pk, self.guests[0].pk, 79200, 30)
         self.waiter = arrive(self.run.pk, self.guests[1].pk, 79200, 10)
 
+    def test_guest_arrival_api_worker_then_cook_choice_uses_one_retained_run_environment(self):
+        run = create_run(
+            HotelStart("worker-guest-arrival", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=224),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        self.assertNotEqual(guest.location.code, "restaurant")
+
+        arrival = self.client.post(
+            reverse("runs:resolve", args=[run.pk]),
+            data=json.dumps({"action": "restaurant_arrival", "person_id": guest.pk}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-guest-arrival",
+        )
+        self.assertEqual(arrival.status_code, 202, arrival.json())
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+            environment = worker.runtime.env
+            guest.refresh_from_db()
+            order = V3RestaurantOrder.objects.get(person=guest)
+            self.assertEqual(guest.location.code, "restaurant")
+            self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+            self.assertIsNotNone(order.table_id)
+
+            cook_choice = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-cook-after-guest-arrival",
+            )
+            self.assertEqual(cook_choice.status_code, 202, cook_choice.json())
+            self.assertTrue(worker.run_once())
+            self.assertIs(worker.runtime.env, environment)
+            advance = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-meal-completion",
+            )
+            self.assertEqual(advance.status_code, 202, advance.json())
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime.env is environment and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(order.person_id, guest.pk)
+        self.assertTrue(retained)
+
     def test_fifo_waiter_wins_table_released_at_exact_patience_deadline(self):
         self.assertEqual(self.first.status, V3RestaurantOrder.Status.SEATED)
         self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.WAITING)
