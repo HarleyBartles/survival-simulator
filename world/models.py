@@ -229,6 +229,7 @@ class V3RestaurantOrder(models.Model):
         SERVED = "served", "Served"
         LEFT = "left", "Left before preparation"
         BURNED = "burned", "Burned"
+        DISCARDED = "discarded", "Finished meal left unclaimed"
 
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_restaurant_orders")
     person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_restaurant_orders")
@@ -251,7 +252,7 @@ class V3RestaurantOrder(models.Model):
                                    name="v3_restaurant_patience_after_arrival"),
             models.CheckConstraint(
                 condition=(Q(status="preparing", preparation_due_at__isnull=False, ordered_at__isnull=False)
-                           | Q(status__in=["waiting", "seated", "ready", "served", "left", "burned"])),
+                           | Q(status__in=["waiting", "seated", "ready", "served", "left", "burned", "discarded"])),
                 name="v3_restaurant_preparation_due_matches_status",
             ),
         ]

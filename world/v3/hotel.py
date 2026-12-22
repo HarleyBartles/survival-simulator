@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from world.codex import STAFF_SCHEDULE_DEFINITIONS, StaffScheduleName
+
 
 @dataclass(frozen=True)
 class HotelSettings:
@@ -40,7 +42,44 @@ class HotelStart:
             raise ValueError("hotel start time must be non-negative")
         if self.guest_count < 1:
             raise ValueError("the first hotel requires at least one guest")
-        if self.cook_count < 2:
-            raise ValueError("the 24-hour first-hotel rota requires at least two cooks")
+        if self.cook_count < 4:
+            raise ValueError("the 24-hour first-hotel rota requires two qualified cooks per shift")
         if self.housekeeper_count < 1:
             raise ValueError("the first hotel requires a housekeeper")
+
+
+COOK_ROTA = (
+    StaffScheduleName.DAY_COOK_EARLY,
+    StaffScheduleName.DAY_COOK_LATE,
+    StaffScheduleName.OVERNIGHT_COOK_EARLY,
+    StaffScheduleName.OVERNIGHT_COOK_LATE,
+)
+SECONDS_PER_DAY = 86_400
+
+
+def cook_coverage_at(schedule_codes, second_of_day: int) -> int:
+    """Count qualified cooks on shift and outside their scheduled break."""
+    second = second_of_day % SECONDS_PER_DAY
+    count = 0
+    for schedule_code in schedule_codes:
+        definition = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(schedule_code)]
+        if definition.job_code.value not in {"cook", "head_chef"}:
+            continue
+        if definition.shift.value == "day":
+            on_shift = 6 * 3600 <= second < 18 * 3600
+        else:
+            on_shift = second >= 18 * 3600 or second < 6 * 3600
+        on_break = definition.break_start_seconds <= second < definition.break_end_seconds
+        count += int(on_shift and not on_break)
+    return count
+
+
+def validate_cook_coverage(schedule_codes) -> None:
+    boundaries = {0, SECONDS_PER_DAY, 6 * 3600, 18 * 3600}
+    for code in schedule_codes:
+        definition = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(code)]
+        boundaries.update((definition.break_start_seconds, definition.break_end_seconds))
+    ordered = sorted(boundaries)
+    for start, end in zip(ordered, ordered[1:]):
+        if cook_coverage_at(schedule_codes, (start + end) // 2) < 1:
+            raise ValueError(f"cook rota has no qualified coverage during {start}-{end}")

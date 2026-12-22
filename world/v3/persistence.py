@@ -15,7 +15,7 @@ from world.run_runtime_commands import (
     complete_run_command_locked,
 )
 from world.v3.boundary import BoundaryOutcome
-from world.v3.hotel import HotelSettings, HotelStart
+from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
 
 
 @transaction.atomic
@@ -95,10 +95,10 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
             supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
         )
-    overnight_start = (start.cook_count + 1) // 2 + 1
+    cook_schedules = list(COOK_ROTA)
+    validate_cook_coverage(cook_schedules * ((start.cook_count + 3) // 4))
     for index in range(1, start.cook_count + 1):
-        schedule = (StaffScheduleName.DAY_COOK_LATE if index < overnight_start
-                    else StaffScheduleName.OVERNIGHT_COOK_EARLY)
+        schedule = cook_schedules[(index - 1) % len(cook_schedules)]
         Person.objects.create(
             run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
@@ -163,13 +163,20 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 preparation_due_at=at,
             ).order_by("arrival_order", "person_id"))
             for order in orders:
-                served = (
-                    order.pk in attended and order.person.location.code == "restaurant"
-                    and order.cook_id is not None and order.cook.location.code == "kitchen"
+                cook_attending = (
+                    order.pk in attended and order.cook_id is not None
+                    and order.cook.location.code == "kitchen"
                 )
-                order.status = (V3RestaurantOrder.Status.READY if served
-                                else V3RestaurantOrder.Status.BURNED)
-                order.meal_outcome = "ready" if served else "burned"
+                diner_present = order.person.location.code == "restaurant"
+                if not cook_attending:
+                    order.status = V3RestaurantOrder.Status.BURNED
+                    order.meal_outcome = "burned"
+                elif diner_present:
+                    order.status = V3RestaurantOrder.Status.READY
+                    order.meal_outcome = "ready"
+                else:
+                    order.status = V3RestaurantOrder.Status.DISCARDED
+                    order.meal_outcome = "unclaimed"
                 order.save(update_fields=["status", "meal_outcome"])
             run.simulation_time = at
             run.revision += 1

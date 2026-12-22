@@ -5,7 +5,7 @@ import json
 
 from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3GuestRoomAssignment, V3RestaurantOrder
 from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
-from world.v3.hotel import HotelSettings, HotelStart
+from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
 from world.v3.persistence import commit_preparation_boundary, create_run
 from world.v3.restaurant import arrive, leave, settle_preparation, start_preparation
 from world.v3.restaurant_runtime import restore_preparations
@@ -14,10 +14,15 @@ from world.run_runtime_worker import RunRuntimeWorker
 
 
 class V3RunCreationTests(TestCase):
+    def test_declared_rota_proves_qualified_coverage_across_both_shifts_and_breaks(self):
+        validate_cook_coverage(COOK_ROTA)
+        for second in range(0, 86_400, 60):
+            self.assertGreaterEqual(cook_coverage_at(COOK_ROTA, second), 1, second)
+
     def test_declared_start_persists_v3_identity_and_effective_settings_without_v2_rows(self):
         start = HotelStart(
             code="first-hotel-test", start_time=64800,
-            guest_count=4, cook_count=2, housekeeper_count=1,
+            guest_count=4, cook_count=4, housekeeper_count=1,
         )
         settings = HotelSettings(
             meal_preparation_seconds=720, room_cleaning_seconds=900,
@@ -36,10 +41,10 @@ class V3RunCreationTests(TestCase):
         )
         self.assertEqual(run.people.filter(role=Person.Role.GUEST).count(), 4)
         self.assertEqual(run.v3_guest_room_assignments.count(), 4)
-        self.assertEqual(run.people.filter(job_code="cook").count(), 2)
+        self.assertEqual(run.people.filter(job_code="cook").count(), 4)
         self.assertEqual(
             set(run.people.filter(job_code="cook").values_list("staff_schedule_code", flat=True)),
-            {"day_cook_late", "overnight_cook_early"},
+            {"day_cook_early", "day_cook_late", "overnight_cook_early", "overnight_cook_late"},
         )
         self.assertEqual(run.people.filter(job_code="housekeeper").count(), 1)
         self.assertEqual(run.locations.count(), 8)
@@ -54,7 +59,7 @@ class V3RunCreationTests(TestCase):
             data=json.dumps({
                 "start": {
                     "code": "api-hotel", "start_time": 70000,
-                    "guest_count": 2, "cook_count": 2, "housekeeper_count": 1,
+                    "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
                 },
                 "settings": {"seed": 712, "restaurant_tables": 2},
             }),
@@ -65,14 +70,14 @@ class V3RunCreationTests(TestCase):
         run = Run.objects.get(pk=response.json()["id"])
         self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
         self.assertEqual(run.simulation_time, 70000)
-        self.assertEqual(run.people.count(), 6)
+        self.assertEqual(run.people.count(), 8)
         self.assertEqual(run.v3_guest_room_assignments.count(), 2)
 
 
 class V3RestaurantTests(TestCase):
     def setUp(self):
         self.run = create_run(
-            HotelStart("restaurant-test", 100, 2, 2, 1),
+            HotelStart("restaurant-test", 100, 2, 4, 1),
             HotelSettings(restaurant_tables=1, seed=98),
         )
         self.guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code"))
@@ -91,6 +96,9 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
 
     def test_preparation_settles_attended_outcome_at_original_due_time(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
         started = start_preparation(self.first.pk, self.cook.pk, 100, 15)
         self.assertEqual(started.preparation_due_at, 115)
 
@@ -98,6 +106,14 @@ class V3RestaurantTests(TestCase):
 
         self.assertEqual(result.status, V3RestaurantOrder.Status.READY)
         self.assertEqual(result.meal_outcome, "ready")
+
+    def test_departed_diner_does_not_burn_attended_preparation(self):
+        started = start_preparation(self.first.pk, self.cook.pk, 100, 15)
+
+        result = settle_preparation(started.pk, 115, attended=True)
+
+        self.assertEqual(result.status, V3RestaurantOrder.Status.DISCARDED)
+        self.assertEqual(result.meal_outcome, "unclaimed")
 
     def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
         started = start_preparation(self.first.pk, self.cook.pk, 100, 15)

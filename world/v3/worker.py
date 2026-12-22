@@ -28,7 +28,6 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     attended = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.PREPARING,
         preparation_due_at=next_due, cook__location__code="kitchen",
-        person__location__code="restaurant",
     ).values_list("pk", flat=True)
     result = commit_preparation_boundary(
         run.pk, runtime, next_due, owner_id=owner_id,

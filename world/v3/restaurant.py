@@ -112,8 +112,15 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
     _require_v3(order.run)
     if order.status != V3RestaurantOrder.Status.PREPARING or order.preparation_due_at != at:
         raise RestaurantRuleError("preparation may settle only at its original due time")
-    order.status = (V3RestaurantOrder.Status.READY if attended
-                    else V3RestaurantOrder.Status.BURNED)
-    order.meal_outcome = "ready" if attended else "burned"
+    diner_present = order.person.location.code == "restaurant"
+    if not attended:
+        order.status = V3RestaurantOrder.Status.BURNED
+        order.meal_outcome = "burned"
+    elif diner_present:
+        order.status = V3RestaurantOrder.Status.READY
+        order.meal_outcome = "ready"
+    else:
+        order.status = V3RestaurantOrder.Status.DISCARDED
+        order.meal_outcome = "unclaimed"
     order.save(update_fields=["status", "meal_outcome"])
     return order
