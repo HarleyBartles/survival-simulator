@@ -7,7 +7,7 @@ from world.v3.restaurant_runtime import restore_restaurant_timers
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import (
     apply_cook_choice, apply_guest_choice, freeze_cook_choice, freeze_guest_choice,
-    resolve_frozen_choice,
+    apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
 )
 from world.v3.hotel import cook_is_available
 from world.v3.housekeeping import sync_housekeeping_timers
@@ -161,33 +161,59 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     return runtime, result
 
 
+def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                            fencing_generation, command_id: int):
+    """Resolve an on-shift housekeeper's room choice through D1 and start travel."""
+    choice = V3ChoiceRequest.objects.filter(
+        run=run, person__job_code="housekeeper",
+        status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
+        source_revision=run.revision,
+    ).order_by("created_at", "person__code").first()
+    if choice is None:
+        from world.v3.housekeeping import housekeeper_is_available
+
+        staff = Person.objects.filter(
+            run=run, role=Person.Role.STAFF, job_code="housekeeper",
+        ).select_related("location").order_by("code")
+        housekeeper = next((person for person in staff if housekeeper_is_available(
+            person.staff_schedule_code, run.simulation_time,
+        )), None)
+        if housekeeper is None:
+            raise DecisionError("no_eligible_housekeeper", "No housekeeper is on shift")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+    resolved = resolve_frozen_choice(choice.pk) if choice.status == V3ChoiceRequest.Status.FROZEN else choice
+    applied, visit, result = apply_housekeeper_choice(
+        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = RunRuntime(
+            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
+            run.simulation_time,
+        )
+        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
+    else:
+        runtime.identity = RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation)
+    sync_housekeeping_timers(runtime, Run.objects.get(pk=run.pk))
+    return runtime, result
+
+
 def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                              fencing_generation, command_id: int, payload: dict):
     """Commit one housekeeper work choice or occupant access decision."""
     from world.v3.housekeeping import (
-        claim_room_obligation, respond_to_visit, start_room_visit,
-        sync_housekeeping_timers,
+        respond_to_visit, sync_housekeeping_timers,
     )
 
     with transaction.atomic():
         current = Run.objects.select_for_update().get(pk=run.pk)
         assert_run_lease_locked(current.pk, owner_id, fencing_generation)
-        if payload["action"] == "housekeeping_start":
-            obligation = claim_room_obligation(
-                current.pk, payload["person_id"], current.simulation_time,
-            )
-            visit = start_room_visit(
-                obligation.pk, payload["person_id"], current.simulation_time,
-            )
-            detail = {"visit_id": visit.pk, "arrived_at": visit.arrived_at,
-                      "room_code": obligation.room.code}
-        else:
-            visit = respond_to_visit(
-                payload["visit_id"], payload["person_id"], payload["response"],
-                current.simulation_time,
-            )
-            detail = {"visit_id": visit.pk, "visit_status": visit.status,
-                      "cleaning_due_at": visit.cleaning_due_at}
+        visit = respond_to_visit(
+            payload["visit_id"], payload["person_id"], payload["response"],
+            current.simulation_time,
+        )
+        detail = {"visit_id": visit.pk, "visit_status": visit.status,
+                  "cleaning_due_at": visit.cleaning_due_at}
         current.revision += 1
         current.save(update_fields=["revision"])
         result = {"id": current.pk, "revision": current.revision,

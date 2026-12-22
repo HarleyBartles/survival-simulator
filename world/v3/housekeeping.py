@@ -31,7 +31,16 @@ def housekeeper_is_available(schedule_code: str, at: int) -> bool:
 
 
 def select_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3HousekeepingObligation:
-    """Choose most overdue accessible empty room, then nearest, then room code."""
+    """Choose the most overdue reachable room, then nearest, then room code."""
+    candidates = eligible_room_obligations(run_id, housekeeper_id, at)
+    if not candidates:
+        raise HousekeepingRuleError("no due room is reachable by this housekeeper")
+    return candidates[0]
+
+
+def eligible_room_obligations(run_id: int, housekeeper_id: int,
+                              at: int) -> list[V3HousekeepingObligation]:
+    """Return every due room a qualified housekeeper can currently reach, in priority order."""
     run = Run.objects.get(pk=run_id)
     if run.execution_version != Run.ExecutionVersion.V3:
         raise HousekeepingRuleError("housekeeping v3 rules require a v3 Run")
@@ -50,8 +59,8 @@ def select_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3House
     distances = _reachable_distances(run, housekeeper.location_id)
     reachable = [task for task in candidates if task.room_id in distances]
     if not reachable:
-        raise HousekeepingRuleError("no due room is reachable by this housekeeper")
-    return min(reachable, key=lambda task: (task.due_at, distances[task.room_id], task.room.code))
+        return []
+    return sorted(reachable, key=lambda task: (task.due_at, distances[task.room_id], task.room.code))
 
 
 @transaction.atomic

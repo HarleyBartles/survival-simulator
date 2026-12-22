@@ -8,7 +8,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from world.decision import DecisionError
-from world.models import Run, RunCommand
+from world.models import Run, RunCommand, V3RestaurantOrder
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     acquire_run_lease,
@@ -103,8 +103,7 @@ class RunRuntimeWorker:
                 )
                 return result
             if command.kind == RunCommand.Kind.RESOLVE:
-                if command.payload.get("action") in {
-                        "housekeeping_start", "housekeeping_consent"}:
+                if command.payload.get("action") == "housekeeping_consent":
                     from world.v3.worker import housekeeping_command_one
 
                     self.runtime, result = housekeeping_command_one(
@@ -133,6 +132,23 @@ class RunRuntimeWorker:
                     if guest_result is not None:
                         self.runtime, result = guest_result
                         return result
+                    if V3RestaurantOrder.objects.filter(
+                            run=run, status=V3RestaurantOrder.Status.SEATED,
+                            person__location__code="restaurant").exists():
+                        from world.v3.worker import resolve_cook_one
+
+                        self.runtime, result = resolve_cook_one(
+                            run, runtime=self.runtime, owner_id=self.owner_id,
+                            fencing_generation=self.generation, command_id=command.pk,
+                        )
+                    else:
+                        from world.v3.worker import resolve_housekeeper_one
+
+                        self.runtime, result = resolve_housekeeper_one(
+                            run, runtime=self.runtime, owner_id=self.owner_id,
+                            fencing_generation=self.generation, command_id=command.pk,
+                        )
+                    return result
                 from world.v3.worker import resolve_cook_one
 
                 self.runtime, result = resolve_cook_one(

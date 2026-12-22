@@ -33,11 +33,12 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
-        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") in {
-                "housekeeping_start", "housekeeping_consent"}:
+        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "housekeeping_start":
+            raise DecisionError("person_choice_required",
+                                "Housekeeping begins from the housekeeper's own D1 work choice")
+        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "housekeeping_consent":
             action = body["action"]
-            allowed = ({"action", "person_id"} if action == "housekeeping_start"
-                       else {"action", "visit_id", "person_id", "response"})
+            allowed = {"action", "visit_id", "person_id", "response"}
             if (set(body) != allowed or any(type(body.get(key)) is not int for key in
                     ("person_id",) if key in allowed)
                     or (action == "housekeeping_consent"
@@ -73,14 +74,7 @@ def _require_v3_housekeeping_action(run, payload):
         raise DecisionError("wrong_execution_version", "Housekeeping requires a v3 Run")
     from world.models import Person, V3HousekeepingVisit
 
-    if payload["action"] == "housekeeping_start":
-        person = Person.objects.filter(
-            pk=payload["person_id"], run=run, role=Person.Role.STAFF,
-            job_code="housekeeper",
-        ).first()
-        if person is None:
-            raise DecisionError("housekeeper_unavailable", "Person is not this Run's housekeeper")
-    elif not V3HousekeepingVisit.objects.filter(
+    if not V3HousekeepingVisit.objects.filter(
             pk=payload["visit_id"], run=run,
             status__in=(V3HousekeepingVisit.Status.ACCESS_PENDING,),
             consents__occupant_id=payload["person_id"],
@@ -175,6 +169,9 @@ def _require_pending_decision_boundary(run):
         has_seated_diner = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
         ).exists()
+        has_housekeeping_demand = run.v3_housekeeping_obligations.filter(
+            status="available", due_at__lte=run.simulation_time,
+        ).exists()
         has_guest_demand = any(
             guest.location_id == guest.v3_room_assignment.room_id
             and guest.hunger >= PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
@@ -190,7 +187,7 @@ def _require_pending_decision_boundary(run):
                 "location", "v3_room_assignment",
             )
         )
-        if not has_choice and not has_seated_diner and not has_guest_demand:
+        if not has_choice and not has_seated_diner and not has_guest_demand and not has_housekeeping_demand:
             raise DecisionError("no_pending_boundary", "There is no v3 owner choice to resolve")
         if RunCommand.objects.filter(
                 run=run, kind=RunCommand.Kind.RESOLVE,

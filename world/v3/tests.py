@@ -633,6 +633,8 @@ class V3HousekeepingTests(TestCase):
             HotelStart("housekeeping-visit-test", self.start_at, 1, 4, 1),
             HotelSettings(room_cleaning_seconds=30, seed=212),
         )
+        self.run.provider = "scripted"
+        self.run.save(update_fields=["provider"])
         self.housekeeper = self.run.people.get(job_code="housekeeper")
         self.housekeeper.location = self.run.locations.get(code="lobby")
         self.housekeeper.save(update_fields=["location"])
@@ -643,6 +645,18 @@ class V3HousekeepingTests(TestCase):
         claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
         visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
         return visit, arrive_at_room(visit.pk, visit.arrived_at)
+
+    def test_direct_housekeeping_start_is_rejected_in_favor_of_housekeeper_choice(self):
+        response = self.client.post(
+            reverse("runs:resolve", args=[self.run.pk]),
+            data=json.dumps({"action": "housekeeping_start", "person_id": self.housekeeper.pk}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="direct-housekeeping-start",
+        )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "person_choice_required")
+        self.assertFalse(RunCommand.objects.filter(run=self.run).exists())
+        self.assertFalse(V3HousekeepingVisit.objects.filter(run=self.run).exists())
 
     def test_occupant_permission_starts_cleaning_and_due_timer_completes_obligation(self):
         visit, arrived = self.begin_visit()
@@ -695,13 +709,17 @@ class V3HousekeepingTests(TestCase):
         try:
             start = self.client.post(
                 reverse("runs:resolve", args=[self.run.pk]),
-                data=json.dumps({"action": "housekeeping_start",
-                                 "person_id": self.housekeeper.pk}),
-                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-start",
+                data="{}", content_type="application/json",
+                HTTP_IDEMPOTENCY_KEY="v3-housekeeper-d1-choice",
             )
             self.assertEqual(start.status_code, 202, start.json())
             self.assertTrue(worker.run_once())
             visit = V3HousekeepingVisit.objects.get(run=self.run)
+            accepted_choice = V3ChoiceRequest.objects.get(
+                run=self.run, person=self.housekeeper, status=V3ChoiceRequest.Status.APPLIED,
+            )
+            self.assertEqual(accepted_choice.answer["answer"]["option_id"],
+                             f"accept-v3-room-{self.obligation.pk}")
             environment = worker.runtime.env
             first = self.client.post(
                 reverse("runs:advance", args=[self.run.pk]), data="{}",
@@ -740,6 +758,40 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
         self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
         self.assertTrue(retained)
+
+    def test_replacement_owner_restores_housekeeping_arrival_timer_from_sql(self):
+        first_worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            start = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-recovery-start",
+            )
+            self.assertEqual(start.status_code, 202, start.json())
+            self.assertTrue(first_worker.run_once())
+            visit = V3HousekeepingVisit.objects.get(run=self.run)
+            first_generation = first_worker.generation
+        finally:
+            first_worker.close()
+
+        replacement = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            advance = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-recovery-arrival",
+            )
+            self.assertEqual(advance.status_code, 202, advance.json())
+            self.assertTrue(replacement.run_once())
+            restored_environment = replacement.runtime.env
+        finally:
+            replacement.close()
+
+        visit.refresh_from_db()
+        self.run.refresh_from_db()
+        command = RunCommand.objects.get(idempotency_key="housekeeping-recovery-arrival")
+        self.assertGreater(command.owner_generation, first_generation)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
+        self.assertEqual(visit.run.simulation_time, visit.arrived_at)
+        self.assertEqual(restored_environment.now, visit.arrived_at)
 
     def test_occupied_room_remains_a_visit_candidate_without_granting_entry(self):
         start_at = 8 * 3600

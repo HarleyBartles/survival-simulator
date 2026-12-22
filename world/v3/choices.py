@@ -37,12 +37,13 @@ from world.codex import (
     StaffWorkCommitmentName,
     StaffWorkName,
     StaffWorkStatusName,
+    StaffWorkOption,
     SettingName,
     StaffScheduleName,
     TraitName,
 )
 from world.decision import DecisionError, provider_for
-from world.models import Person, Run, V3ChoiceRequest, V3RestaurantOrder
+from world.models import Person, Run, V3ChoiceRequest, V3RestaurantOrder, V3HousekeepingObligation
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.v3.hotel import cook_is_available
 from world.v3.restaurant import start_preparation
@@ -186,6 +187,83 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
         known_evidence=[], options=options,
     )
     return freeze_choice(run.pk, cook.pk, packet.model_dump(mode="json"))
+
+
+def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceRequest:
+    """Offer due rooms as a qualified housekeeper's own shift-work choice."""
+    from world.v3.housekeeping import eligible_room_obligations, housekeeper_is_available
+
+    run = Run.objects.get(pk=run_id)
+    housekeeper = Person.objects.select_related("location", "supervisor").filter(
+        pk=housekeeper_id, run=run, role=Person.Role.STAFF,
+        job_code=StaffJobName.HOUSEKEEPER.value,
+    ).first()
+    if housekeeper is None or not housekeeper_is_available(
+            housekeeper.staff_schedule_code, run.simulation_time):
+        raise DecisionError("housekeeper_unavailable", "Housekeeper is outside their shift or break")
+    obligations = eligible_room_obligations(run.pk, housekeeper.pk, run.simulation_time)
+    if not obligations:
+        raise DecisionError("no_housekeeping_demand", "There are no due reachable rooms awaiting cleaning")
+    schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(housekeeper.staff_schedule_code)]
+    remaining_shift = _shift_end(housekeeper.staff_schedule_code, run.simulation_time) - run.simulation_time
+    supervisor = StaffSupervisor(
+        id=housekeeper.supervisor.code, name=housekeeper.supervisor.name,
+        job_code=StaffJobName(housekeeper.supervisor.job_code),
+    )
+    profile = StaffProfile(
+        job_code=StaffJobName.HOUSEKEEPER,
+        title=STAFF_JOB_DEFINITIONS[StaffJobName.HOUSEKEEPER].title,
+        department=STAFF_JOB_DEFINITIONS[StaffJobName.HOUSEKEEPER].department,
+        reports_to=supervisor, schedule_code=StaffScheduleName(housekeeper.staff_schedule_code),
+        shift_code=schedule.shift, duty_state=StaffDutyStateName.ON_SHIFT,
+        remaining_shift_seconds=remaining_shift,
+        break_start_seconds=schedule.break_start_seconds,
+        break_end_seconds=schedule.break_end_seconds,
+    )
+    state = PersonState(
+        id=housekeeper.code, name=housekeeper.name, role="staff", staff_profile=profile,
+        age=housekeeper.age,
+        gender=housekeeper.gender if housekeeper.gender != "unspecified" else "nonbinary",
+        conditions=housekeeper.conditions, location_id=housekeeper.location.code,
+        known_location_codes=sorted(set(housekeeper.known_location_codes + [housekeeper.location.code])),
+        needs={"hunger": float(housekeeper.hunger), "thirst": float(housekeeper.thirst),
+               "fatigue": float(housekeeper.fatigue), "recreation": float(housekeeper.recreation),
+               "danger": float(housekeeper.perceived_danger)},
+        traits={trait.value: float(housekeeper.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+        pressure_deferrals=housekeeper.pressure_deferrals,
+    )
+    options = [StaffWorkOption(
+        id=f"accept-v3-room-{task.pk}", kind="task", action=StaffWorkActionName.ACCEPT,
+        task_id=f"v3-room:{task.pk}", task_code=StaffWorkName.GUEST_ROOM_CLEANING,
+        task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+        commitment=StaffWorkCommitmentName.SHIFT_DUTY,
+        remaining_shift_seconds=remaining_shift,
+        reason=f"{task.room.name} is due for housekeeping.",
+        label=f"Clean {task.room.name}", estimated_duration_seconds=run.v3_configuration[
+            "effective_settings"]["room_cleaning_seconds"],
+    ) for task in obligations]
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION, active_intention=IntentionName.DO_WORK.value,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={option.id: IntentionName.DO_WORK.value for option in options},
+        ),
+        simulation_time=run.simulation_time, terms=CODEX, person=state,
+        meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        trait_definitions=TRAIT_DEFINITIONS,
+        condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions=INTENTION_DEFINITIONS,
+        activity_definitions=ACTIVITY_DEFINITIONS,
+        staff_work_definitions={StaffWorkName.GUEST_ROOM_CLEANING:
+            STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING]},
+        known_evidence=[], options=options,
+    )
+    return freeze_choice(run.pk, housekeeper.pk, packet.model_dump(mode="json"))
 
 
 def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
@@ -379,3 +457,60 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
     if stale:
         raise DecisionError("stale_cook_choice", "Run, cook, or diner changed before application")
     return choice, order, result
+
+
+def apply_housekeeper_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
+                             command_id=None):
+    """Commit the selected room task and start the housekeeper's routed visit."""
+    from world.v3.housekeeping import start_room_visit
+
+    stale = False
+    with transaction.atomic():
+        choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
+        run = Run.objects.select_for_update().get(pk=choice.run_id)
+        if owner_id is not None:
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+        choice = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+        if (run.revision != choice.source_revision
+                or choice.status != V3ChoiceRequest.Status.ANSWERED):
+            choice.status = V3ChoiceRequest.Status.STALE
+            choice.save(update_fields=["status"])
+            stale = True
+        else:
+            packet = DecisionPacket.model_validate(choice.packet)
+            option = next((item for item in packet.options
+                           if item.id == choice.answer["answer"]["option_id"]), None)
+            if not isinstance(option, StaffWorkOption) or option.task_code != StaffWorkName.GUEST_ROOM_CLEANING:
+                raise DecisionError("invalid_housekeeper_choice", "Answer does not name a room-cleaning task")
+            try:
+                obligation_id = int(option.task_id.removeprefix("v3-room:"))
+            except (TypeError, ValueError, AttributeError) as error:
+                raise DecisionError("invalid_housekeeper_choice", "Answer has an invalid room task") from error
+            task = V3HousekeepingObligation.objects.select_for_update().select_related("room").filter(
+                pk=obligation_id, run=run, status=V3HousekeepingObligation.Status.AVAILABLE,
+                due_at__lte=run.simulation_time,
+            ).first()
+            if task is None:
+                choice.status = V3ChoiceRequest.Status.STALE
+                choice.save(update_fields=["status"])
+                stale = True
+            else:
+                task.status = V3HousekeepingObligation.Status.CLAIMED
+                task.owner_id = choice.person_id
+                task.claimed_at = run.simulation_time
+                task.save(update_fields=["status", "owner", "claimed_at"])
+                visit = start_room_visit(task.pk, choice.person_id, run.simulation_time)
+                choice.status = V3ChoiceRequest.Status.APPLIED
+                choice.save(update_fields=["status"])
+                run.revision += 1
+                run.save(update_fields=["revision"])
+                result = {"id": run.pk, "revision": run.revision,
+                          "simulation_time": run.simulation_time,
+                          "applied_choice_id": choice.pk, "visit_id": visit.pk,
+                          "room_code": task.room.code, "arrived_at": visit.arrived_at}
+                if command_id is not None:
+                    complete_run_command_locked(run, command_id, owner_id,
+                                                fencing_generation, result)
+    if stale:
+        raise DecisionError("stale_housekeeper_choice", "Run or room demand changed before choice application")
+    return choice, visit, result
