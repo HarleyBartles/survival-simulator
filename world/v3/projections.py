@@ -5,6 +5,7 @@ from world.history.event_history import _event_payload
 from world.map_layout import marker_grid_for
 from world.models import V3RestaurantOrder
 from world.time_format import clock_label
+from world.v3.choices import next_choice_available
 
 
 def serialize_run(run):
@@ -119,6 +120,7 @@ def serialize_run(run):
             "activities": run.activities.count(), "evidence": run.evidence.count(),
         },
         "pending_decisions": [],
+        "available_person_choice": next_choice_available(run),
         "people": projected_people,
         "locations": projected_locations,
         "connections": connections,

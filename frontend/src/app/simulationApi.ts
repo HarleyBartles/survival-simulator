@@ -170,6 +170,7 @@ function isPlaybackEvent(value: unknown): value is PlaybackEvent {
 function isSimulationRun(value: unknown): value is SimulationRun {
   return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
     && isOptional(item.execution_version, isString)
+    && isOptional(item.available_person_choice, (choice) => typeof choice === 'boolean')
     && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
     && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds)
     && isNumber(item.guest_room_cleaning_seconds) && isString(item.clock)

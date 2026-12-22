@@ -2,6 +2,7 @@
 
 from asgiref.sync import async_to_sync
 from django.db import transaction
+from django.db.models import F
 import inspect
 
 from uuid import uuid4
@@ -103,6 +104,47 @@ def resolve_frozen_choice(choice_id: int) -> V3ChoiceRequest:
     if stale:
         raise DecisionError("stale_choice_answer", "Run changed while D1 was resolving the choice")
     return current
+
+
+def next_choice_available(run: Run) -> bool:
+    """Report whether a guest, cook, or available housekeeper can make a choice now."""
+    if V3ChoiceRequest.objects.filter(
+            run=run, source_revision=run.revision,
+            status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
+    ).exists():
+        return True
+    if Person.objects.filter(
+            run=run, role=Person.Role.GUEST,
+            location_id=F("v3_room_assignment__room_id"),
+            hunger__gte=PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at,
+    ).exclude(v3_restaurant_orders__status__in=(
+            V3RestaurantOrder.Status.TRAVELLING, V3RestaurantOrder.Status.WAITING,
+            V3RestaurantOrder.Status.SEATED, V3RestaurantOrder.Status.PREPARING,
+            V3RestaurantOrder.Status.READY,
+    )).exists():
+        return True
+    if V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.SEATED,
+            person__location__code="restaurant",
+    ).exists():
+        return True
+    from world.v3.housekeeping import housekeeper_is_available
+
+    active_housekeepers = set(run.v3_housekeeping_visits.filter(status__in=(
+        V3HousekeepingVisit.Status.TRAVELLING,
+        V3HousekeepingVisit.Status.ACCESS_PENDING,
+        V3HousekeepingVisit.Status.CLEANING,
+    )).values_list("housekeeper_id", flat=True))
+    if not run.v3_housekeeping_obligations.filter(
+            status=V3HousekeepingObligation.Status.AVAILABLE,
+            due_at__lte=run.simulation_time,
+    ).exists():
+        return False
+    return any(
+        person.pk not in active_housekeepers
+        and housekeeper_is_available(person.staff_schedule_code, run.simulation_time)
+        for person in run.people.filter(role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER)
+    )
 
 
 def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:

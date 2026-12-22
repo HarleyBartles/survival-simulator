@@ -179,7 +179,8 @@ export default function App() {
         (decision.status === 'claimed' && decision.claim_is_stale))
       const allAnswered = decisions.length > 0 && decisions.every((decision) => decision.status === 'answered')
       const freshClaimed = decisions.some((decision) => decision.status === 'claimed' && !decision.claim_is_stale)
-      if (outstanding || allAnswered) {
+      const v3ChoiceAvailable = run.execution_version === 'v3' && run.available_person_choice === true
+      if (outstanding || allAnswered || v3ChoiceAvailable) {
         await resolveRun(run.id)
         resolvedWave = true
       } else if (freshClaimed) {

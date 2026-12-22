@@ -548,7 +548,7 @@ components:
     V3Run:
       type: object
       required: [id, execution_version, scenario, status, simulation_time, clock, seed,
-                 bootstrap_ruleset, provider, day, revision, counts, pending_decisions,
+                 bootstrap_ruleset, provider, day, revision, available_person_choice, counts, pending_decisions,
                  people, locations, connections, events, meal_service]
       properties:
         id: { type: integer }
@@ -562,6 +562,7 @@ components:
         provider: { type: string }
         day: { type: integer, minimum: 1 }
         revision: { type: integer, minimum: 0 }
+        available_person_choice: { type: boolean }
         counts: { type: object, additionalProperties: { type: integer, minimum: 0 } }
         pending_decisions: { type: array, items: { type: object, additionalProperties: true } }
         people: { type: array, items: { type: object, additionalProperties: true } }

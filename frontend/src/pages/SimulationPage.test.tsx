@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -7,6 +7,7 @@ import type { PersonDetail, SimulationRun } from '../app/simulationTypes'
 import SimulationPage from './SimulationPage'
 
 afterEach(() => {
+  cleanup()
   vi.unstubAllGlobals()
 })
 
@@ -111,6 +112,33 @@ function PersonDetailHarness(props: typeof pageProps) {
   const [currentDetail, setCurrentDetail] = useState<PersonDetail | null>(detail)
   return <SimulationPage {...props} selectedPersonDetail={currentDetail} updatePersonDetail={setCurrentDetail} />
 }
+
+test('a v3 person choice is resolved before the next SimPy boundary', async () => {
+  const user = userEvent.setup()
+  const resolve = vi.fn(async () => {})
+  const advance = vi.fn(async () => {})
+  const v3Run = { ...run, execution_version: 'v3', available_person_choice: true } as SimulationRun
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={v3Run} resolve={resolve} advance={advance} />
+  </QueryClientProvider>)
+
+  await user.click(screen.getByRole('button', { name: 'Resolve next person choice' }))
+
+  expect(resolve).toHaveBeenCalledOnce()
+  expect(advance).not.toHaveBeenCalled()
+})
+
+test('historical run snapshots keep the simulation controls read only', () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} />
+  </QueryClientProvider>)
+
+  expect(screen.getByRole('button', { name: /Auto-advance simulation/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Next boundary →' })).toBeDisabled()
+})
 
 test('person history renders understanding and appends older decisions through the existing page-owned request', async () => {
   const user = userEvent.setup()

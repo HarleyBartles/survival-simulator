@@ -313,14 +313,17 @@ export default function SimulationPage(props: SimulationPageProps) {
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
         <div className="run-controls">
-          <button className="control-button play-button" onClick={() => setPlaying(!playing)} disabled={busy || run.status === 'complete'}>
+          <button className="control-button play-button" onClick={() => setPlaying(!playing)}
+            disabled={busy || run.status === 'complete' || run.execution_version !== 'v3'}>
             {playing ? 'Ⅱ Pause auto-advance' : '▶ Auto-advance simulation'}
           </button>
-          <button className="control-button" onClick={pendingCount ? resolve : advance}
-            disabled={busy || playing || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
+          <button className="control-button" onClick={pendingCount || run.available_person_choice ? resolve : advance}
+            disabled={busy || playing || run.execution_version !== 'v3'
+              || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
             {busy ? 'Working…' : retryableDecisionCount ? `Resolve ${retryableDecisionCount} decisions`
               : canApplySavedAnswers ? 'Apply saved answers' : freshClaimedDecisions.length
-                ? 'Decision response in progress' : 'Next boundary →'}
+                ? 'Decision response in progress' : run.available_person_choice
+                  ? 'Resolve next person choice' : 'Next boundary →'}
           </button>
         </div>
       </section>
