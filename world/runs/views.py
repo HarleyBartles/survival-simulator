@@ -7,7 +7,7 @@ from world.api.http import _body, _error
 from world.decision import DecisionError
 from world.models import Run, RunCommand
 from world.run_runtime_commands import RunCommandConflict, submit_run_command
-from world.services import serialize_run
+from world.runs.projections import serialize_run
 
 
 @csrf_exempt
