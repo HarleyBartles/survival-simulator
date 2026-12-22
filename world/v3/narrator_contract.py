@@ -241,6 +241,22 @@ class NarratorOutput(ContractModel):
                      r'(?:records?|says?|shows?|decides?|indicates?|allows?|provides?|requires?)\b',
                      text, flags=re.IGNORECASE):
             raise ValueError('internal contract terms must not appear in the narrated scene')
+        has_report_evidence = any(
+            re.search(r'\b(?:report|briefing)\b', item.predicate, flags=re.IGNORECASE)
+            for item in source.evidence
+        )
+        if not has_report_evidence and re.search(
+            r'\b(?:a|the|this|that)\s+(?:situation\s+)?(?:report|briefing)\b',
+            text, flags=re.IGNORECASE,
+        ):
+            raise ValueError('narrated report is not present in the owner evidence')
+        supervisor = (source.person.staff_profile.reports_to
+                      if source.person.staff_profile is not None else None)
+        if supervisor is not None and re.search(
+            rf'\b{re.escape(supervisor.name)}\s+(?:reports?|is\s+reporting)\s+to\s+you\b',
+            self.scene, flags=re.IGNORECASE,
+        ):
+            raise ValueError('staff supervisor direction is reversed')
         def normalized_claim(value):
             return re.sub(r'\W+', ' ', value.casefold()).strip()
 

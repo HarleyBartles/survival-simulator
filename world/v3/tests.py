@@ -251,6 +251,24 @@ class V3RunCreationTests(TestCase):
         self.assertNotIn("break_end_seconds", profile)
         self.assertNotIn("remaining_shift_seconds", profile)
         self.assertNotIn("remaining_shift_seconds", facts.options[0].details)
+        from world.v3.narrator_contract import NarratorOutput
+        report_claim = NarratorOutput(
+            scene=("You are deciding whether to clean a room. A situation report indicates "
+                   "that guest room cleaning tasks are available."),
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "narrated report is not present in the owner evidence"):
+            report_claim.render_for(facts)
+        supervisor_reversal = NarratorOutput(
+            scene="You are a housekeeper on shift. Hotel manager reports to you.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "staff supervisor direction is reversed"):
+            supervisor_reversal.render_for(facts)
         _, rendered = _parse({
             "done": True,
             "done_reason": "stop",

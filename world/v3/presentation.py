@@ -25,7 +25,7 @@ MODEL_CODE = {
     'qwen3.5:4b': 'v3_narrator_qwen3_5_4b',
     'qwen3.5:9b': 'v3_narrator_qwen3_5_9b',
 }.get(MODEL, 'ollama_configured')
-PROMPT_VERSION = 'typed-person-scene-v6'
+PROMPT_VERSION = 'typed-person-scene-v9'
 
 
 def _advance(run):
@@ -52,9 +52,8 @@ def request_scene(facts):
         'second-person scene beginning "You are", then describe every supplied option '
         'exactly once using its unchanged id, and end with a question. Describe who the '
         'person is, their place, current activity, relevant pressures, profile and '
-        'person-owned knowledge, earlier applied choices, and direct outcomes of those choices where supplied. The renderer will separately append supplied choice and outcome history, so do not repeat those lines. Preserve '
-        'the source and uncertainty of observations or reports; do not turn a report '
-        'into a verified fact. Null or missing means unknown, not false. '
+        'person-owned knowledge, earlier applied choices, and direct outcomes of those choices where supplied. The renderer will separately append supplied choice and outcome history, so do not repeat those lines. '
+        'If the input includes an observation or report, preserve its source and uncertainty; do not turn reports into verified facts. Null or missing means unknown, not false. '
         'Known-location and evidence lists may be incomplete; never infer that unlisted '
         'places or experiences do not exist. Recent choices and owner knowledge are partial, '
         'not a complete life history; never say that no other past choices, experiences, '
@@ -90,11 +89,14 @@ def request_scene(facts):
         'from source_references. Do not cite a source that is not listed. The knowledge array contains only '
         'knowledge_references and remains separate from belief source_ids. '
         'Keep the scene body to present situation, experienced evidence and pressure. '
+        'Do not invent reports or briefings; mention one only when this person-owned evidence explicitly records it. '
         'Do not invent observed activities or private facts. Do not invent '
         'specific staff break or shift times unless they are explicitly present in the input; '
         'do not derive them from the clock or duty state. Do not invent numeric remaining-time '
         'claims from a task label or work category. '
         'Do not claim a choice duration means a whole journey is instantaneous. '
+        "A person's reports_to entry names their direct supervisor; the person reports to that supervisor, not the other way around. "
+        'Never say the supervisor reports to the person. '
         'A predicted sleep wake time is only an estimate. Preserve the stated route time and never present it as an alarm or guarantee. '
         'Do not mention the simulation, engine, model, system, internal fields, ids, schemas '
         'or machinery, and never attribute a choice, option or event to them. '
@@ -139,6 +141,8 @@ def _invalid_reason(error):
         'history-dependent scene claim has no supplied history': 'unsupported_history_claim',
         'belief cannot restate a current situational fact': 'belief_is_current_fact',
         'personal beliefs must be kept out of scene prose': 'personal_belief_prose_invalid',
+        'narrated report is not present in the owner evidence': 'unsupported_report_claim',
+        'staff supervisor direction is reversed': 'staff_reporting_direction_invalid',
     }
     if message in semantic_reasons:
         return semantic_reasons[message]
