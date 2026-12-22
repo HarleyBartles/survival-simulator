@@ -803,6 +803,14 @@ class Person(models.Model):
                                  decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     fatigue = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                   decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    fatigue_growth_per_hour = models.DecimalField(
+        max_digits=6, decimal_places=5, null=True, blank=True,
+    )
+    fatigue_tolerance = models.DecimalField(
+        max_digits=5, decimal_places=3, null=True, blank=True,
+    )
+    fatigue_recovery_seconds = models.PositiveIntegerField(null=True, blank=True)
+    fatigue_growth_remainder = models.PositiveBigIntegerField(default=0)
     recreation = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                     decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     perceived_danger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
@@ -854,7 +862,93 @@ class Person(models.Model):
                 condition=Q(hunger_growth_remainder__gte=0, hunger_growth_remainder__lt=360_000),
                 name="person_hunger_growth_remainder_v3_range",
             ),
+            models.CheckConstraint(
+                condition=(Q(fatigue_growth_per_hour__isnull=True)
+                           | Q(fatigue_growth_per_hour__gte="0.04500",
+                               fatigue_growth_per_hour__lte="0.05500")),
+                name="person_fatigue_growth_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=(Q(fatigue_tolerance__isnull=True)
+                           | Q(fatigue_tolerance__gte="0.800", fatigue_tolerance__lte="0.950")),
+                name="person_fatigue_tolerance_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=(Q(fatigue_recovery_seconds__isnull=True)
+                           | Q(fatigue_recovery_seconds__gte=18_000,
+                               fatigue_recovery_seconds__lte=36_000)),
+                name="person_fatigue_recovery_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(fatigue_growth_remainder__gte=0,
+                            fatigue_growth_remainder__lt=360_000),
+                name="person_fatigue_remainder_v3_range",
+            ),
         ]
+
+
+class V3SleepEpisode(models.Model):
+    class Kind(models.TextChoices):
+        NATURAL = "natural", "Natural sleep"
+        NAP = "nap", "Nap"
+
+    class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Travelling to room"
+        SLEEPING = "sleeping", "Sleeping"
+        COMPLETE = "complete", "Complete"
+        CANCELLED = "cancelled", "Cancelled"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_sleep_episodes")
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="v3_sleep_episodes")
+    active_person = models.OneToOneField(
+        Person, null=True, blank=True, on_delete=models.CASCADE,
+        related_name="active_v3_sleep_episode",
+    )
+    choice = models.OneToOneField("V3ChoiceRequest", on_delete=models.PROTECT,
+                                  related_name="sleep_episode")
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    status = models.CharField(max_length=12, choices=Status.choices)
+    selected_at = models.PositiveBigIntegerField()
+    arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    sleep_started_at = models.PositiveBigIntegerField(null=True, blank=True)
+    wake_due_at = models.PositiveBigIntegerField()
+    wake_at = models.PositiveBigIntegerField(null=True, blank=True)
+    initial_fatigue = models.DecimalField(max_digits=10, decimal_places=8)
+    initial_fatigue_remainder = models.PositiveIntegerField(default=0)
+    recovery_seconds = models.PositiveIntegerField()
+    dnd_was_enabled = models.BooleanField(default=False)
+    route = models.JSONField(default=list)
+    wake_reason = models.CharField(max_length=32, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(status__in=("travelling", "sleeping"),
+                             active_person=F("person"))
+                           | Q(status__in=("complete", "cancelled"),
+                              active_person__isnull=True)),
+                name="v3_sleep_active_person_matches_status",
+            ),
+            models.CheckConstraint(condition=Q(initial_fatigue__gte=0, initial_fatigue__lte=1),
+                                   name="v3_sleep_initial_fatigue_normalized"),
+            models.CheckConstraint(condition=Q(initial_fatigue_remainder__gte=0,
+                                               initial_fatigue_remainder__lt=360_000),
+                                   name="v3_sleep_initial_remainder_valid"),
+            models.CheckConstraint(condition=Q(recovery_seconds__gte=18_000,
+                                               recovery_seconds__lte=36_000),
+                                   name="v3_sleep_recovery_bounded"),
+            models.CheckConstraint(
+                condition=(Q(status="travelling", arrival_due_at__isnull=False,
+                             sleep_started_at__isnull=True)
+                           | Q(status="sleeping", arrival_due_at__isnull=True,
+                              sleep_started_at__isnull=False)
+                           | Q(status__in=("complete", "cancelled"))),
+                name="v3_sleep_status_times_consistent",
+            ),
+            models.CheckConstraint(condition=Q(wake_due_at__gte=F("selected_at")),
+                                   name="v3_sleep_wake_after_selection"),
+        ]
+        indexes = [models.Index(fields=["run", "status", "wake_due_at"])]
 
 
 class Activity(models.Model):

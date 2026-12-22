@@ -195,6 +195,12 @@ def build_decision_body(packet, model):
                 if option.service_location_code is not None:
                     description.append(f"Meal service location: {option.service_location_code}")
             description.append(f"Estimated duration: {option.estimated_duration_seconds} simulated seconds")
+            if option.expected_wake_at is not None:
+                description.append(
+                    f"Predicted wake time: simulated second {option.expected_wake_at} "
+                    f"({option.expected_wake_label}). This is a forecast, not an alarm or guarantee."
+                )
+                description.append(f"Travel to the assigned bedroom: {option.travel_seconds} simulated seconds.")
         else:
             raise DecisionError("unsupported_option_contract",
                                 "This typed decision option has no provider criteria mapping")
@@ -205,6 +211,12 @@ def build_decision_body(packet, model):
             instructions = ("Choose one currently feasible goal for this person. These are distinct outcomes, "
                             "not concrete actions or destinations. Choose only an offered option ID; the engine "
                             "will freeze the selected goal's feasible actions in a fresh, causally linked decision.")
+        elif packet.decision_envelope.phase == DecisionPhaseName.COMPETING:
+            instructions = (
+                "Choose the one offered action that best fits this person's current pressures and situation. "
+                "The listed food, rest and deferral alternatives are all feasible; they are not forced. "
+                "Choose only an offered option ID."
+            )
         elif packet.decision_envelope.active_intention:
             active = packet.intention_definitions[
                 next(key for key in packet.intention_definitions

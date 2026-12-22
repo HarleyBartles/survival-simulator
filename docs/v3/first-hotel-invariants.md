@@ -14,10 +14,14 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 
 - Qwen scene input is a typed, person-scoped projection of the frozen D1 packet and a bounded history of that person's earlier applied choices. D1 receives the scene alongside the unchanged frozen packet; engine options and mechanics remain authoritative.
 - Saved scenes are reused across recovery. A possibly delivered scene POST is never repeated; unavailable, invalid or unsupported scene generation uses raw structured D1 fallback.
-- Proposed beliefs are uncertain personal interpretations, never world facts or shared evidence. Persist claim, uncertainty, allowed source IDs and origin choice/attempt/model/prompt provenance with the frozen choice. A later revision explicitly supersedes an earlier belief ID while retaining its history.
-- Only the same person may receive their prior belief history. Other people and non-applied choices are excluded. Qwen becomes the normal presentation path only after representative semantic grounding and MySQL recovery gates pass.
+- Generated personal beliefs and belief revision are deferred. Recorded evidence and prior same-person applied choices can inform narration; no generated belief is required or persisted as person state.
+- Only the same person may receive their own recorded evidence and applied-choice history. Other people and non-applied choices are excluded. Qwen becomes the normal presentation path only after representative semantic grounding and MySQL recovery gates pass.
 
 ## Guests and meals
+
+- Each new v3 guest receives a stable seeded fatigue growth rate, tolerance and recovery duration. Fatigue grows only while awake at committed time boundaries with an exact persisted remainder. Crossing personal tolerance offers a choice; it does not force rest.
+- Between 20:00 and 05:59, the rest option is natural sleep until refreshed. Between 06:00 and 19:59 it is a nap, capped at 90 minutes or ending when refreshed. The selected mode stays fixed across travel and the frozen option includes an absolute predicted wake time plus readable day/time. No alarm is selected. These global hours, ranges, cap and deferral intervals are provisional.
+- During sleep the assigned room door has DND enabled. Housekeeping does not knock; it records the visit as DND blocked/not done, releases the room obligation and moves on. Sleep is not interrupted. The prior DND setting is restored when the episode ends.
 
 - Each guest receives a persisted stable seeded hunger growth rate in `[0.04000, 0.07000]` per simulated hour and tolerance in `[0.250, 0.550]`.
 - Hunger grows only with committed simulation time, using a persisted exact remainder. A tolerance crossing makes a D1 opportunity available; it does not force the guest to eat. The guest's packet uses their persisted tolerance and growth rate in both personal context and the hunger pressure definition, with no conflicting shared threshold.

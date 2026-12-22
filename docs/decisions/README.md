@@ -43,7 +43,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0033](0033-record-run-meal-batch-capacity-policy.md) | Record the meal-batch capacity policy on each run | Superseded by 0034 |
 | [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; numeric tuning remains under evaluation |
 | [0035](0035-personal-use-of-assigned-bedrooms.md) | Restrict personal use of bedrooms to assigned guests | Accepted, amends 0009 |
-| [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted, amends 0022 |
+| [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted; amended for v3 by 0062; amends 0022 |
 | [0037](0037-capacity-limited-reception-service.md) | Model reception as a capacity-limited staffed service | Proposed |
 | [0038](0038-idempotent-boundary-provider-work.md) | Claim provider work for an engine boundary | Accepted; amends 0003; amended by 0057 |
 | [0039](0039-explicit-party-meal-invitations.md) | Coordinate party meals through explicit invitations | Accepted; amends 0029, 0031 and 0034 |
@@ -67,8 +67,9 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md) | Persist provider submissions and stop on ambiguous delivery | Accepted; amends 0003, 0026 and 0038 |
 | [0058](0058-domain-owned-operations-in-run-simpy-runtime.md) | Keep domain operations in one Run-owned SimPy runtime | Accepted; amends 0053 |
 | [0059](0059-housekeeping-active-cleaning-rollover-and-recovery.md) | Preserve and recover active housekeeping work at daily rollover | Accepted; amends 0010 and 0040 |
-| [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs |
+| [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs; amended by 0062 |
 | [0061](0061-narrated-v3-decisions.md) | Narrate v3 choices with owner-scoped scenes | Accepted; amends 0048 and 0057 |
+| [0062](0062-v3-person-chosen-sleep-and-housekeeping-dnd.md) | Model v3 guest sleep as a person-chosen sustained activity | Accepted; amends 0036, 0053 and 0060 |
 
 ## Writing and changing decisions
 

@@ -257,6 +257,18 @@ function isPressureDeferrals(value: unknown): boolean {
     isNumber(item.repeat_count) && (item.review_at === undefined || isNullableNumber(item.review_at))))
 }
 
+function isSleepProjection(value: unknown): value is NonNullable<PersonDetail['sleep']> {
+  return hasFields(value, (item) => isString(item.kind) && isString(item.status)
+    && isNumber(item.selected_at) && isNumber(item.predicted_wake_at)
+    && (item.wake_at === null || isNumber(item.wake_at))
+    && isString(item.wake_reason) && typeof item.door_dnd === 'boolean')
+}
+
+function isFatigueProfile(value: unknown): value is NonNullable<PersonDetail['fatigue_profile']> {
+  return hasFields(value, (item) => isNumber(item.growth_per_hour)
+    && isNumber(item.tolerance) && isNumber(item.recovery_seconds))
+}
+
 function isPersonDetail(value: unknown): value is PersonDetail {
   return hasFields<PersonDetail>(value, (item) => isId(item.id)
     && isArrayOf(item.meal_history, isMealHistory)
@@ -268,6 +280,8 @@ function isPersonDetail(value: unknown): value is PersonDetail {
     && isArrayOf(item.activities, isActivityHistory)
     && isArrayOf(item.events, isEventHistory)
     && isArrayOf(item.room_visits, isRoomVisitHistory)
+    && isOptional(item.sleep, (sleep) => sleep === null || isSleepProjection(sleep))
+    && isOptional(item.fatigue_profile, (profile) => profile === null || isFatigueProfile(profile))
     && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
     && isOptional(item.meal_seat_wait, (wait) => hasFields(wait, (record) => isString(record.status)
       && isNumber(record.people_ahead) && isNumber(record.deadline_at) && isNumber(record.remaining_seconds)

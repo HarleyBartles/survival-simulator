@@ -131,7 +131,9 @@ def arrive_at_room(visit_id: int, at: int) -> V3HousekeepingVisit:
             actors=tuple([visit.housekeeper.code, *(person.code for person in occupants)]),
             location_id=visit.obligation.room_id,
             payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
-                     "sign_checked_before_access": True},
+                     "sign_checked_before_access": True,
+                     "knock_attempted": False,
+                     "work_outcome": "not_done_dnd"},
         )
         return visit
     if occupants:

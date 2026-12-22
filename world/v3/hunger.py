@@ -143,9 +143,12 @@ def sync_person_hunger_timers(runtime, run) -> None:
                     V3RestaurantOrder.Status.PREPARING,
                     V3RestaurantOrder.Status.READY),
     ).values_list("person_id", flat=True))
+    active_sleepers = set(run.v3_sleep_episodes.filter(
+        status__in=("travelling", "sleeping"),
+    ).values_list("person_id", flat=True))
     timers = {}
     for guest in run.people.filter(role=Person.Role.GUEST).order_by("code"):
-        if guest.pk in active_order_people:
+        if guest.pk in active_order_people or guest.pk in active_sleepers:
             continue
         due_at = next_guest_hunger_boundary(guest, run.simulation_time)
         if due_at is not None and due_at > run.simulation_time:

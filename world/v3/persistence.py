@@ -15,6 +15,7 @@ from world.models import (
     V3HousekeepingObligation,
     V3HousekeepingVisit,
     V3RestaurantOrder,
+    V3SleepEpisode,
 )
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
@@ -27,6 +28,7 @@ from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.hunger import (
     effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
 )
+from world.v3.sleep import profile_for as fatigue_profile_for, next_sleep_review
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,8 @@ class RuntimeSnapshot:
     restaurant_timers: tuple[tuple[int, int], ...]
     housekeeping_timers: tuple[tuple[int, str, int], ...]
     hunger_timers: tuple[tuple[int, int], ...]
+    fatigue_timers: tuple[tuple[int, int], ...]
+    sleep_timers: tuple[tuple[int, int], ...]
 
 
 @transaction.atomic
@@ -72,12 +76,27 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
                     V3RestaurantOrder.Status.READY),
     ).values_list("person_id", flat=True))
     hunger_timers = []
+    fatigue_timers = []
+    active_sleepers = set(run.v3_sleep_episodes.filter(
+        status__in=("travelling", "sleeping"),
+    ).values_list("person_id", flat=True))
     for guest in run.people.filter(role=Person.Role.GUEST).order_by("code"):
-        if guest.pk in active_diner_ids:
-            continue
-        due_at = next_guest_hunger_boundary(guest, run.simulation_time)
-        if due_at is not None and due_at > run.simulation_time:
-            hunger_timers.append((guest.pk, due_at))
+        if guest.pk not in active_diner_ids and guest.pk not in active_sleepers:
+            due_at = next_guest_hunger_boundary(guest, run.simulation_time)
+            if due_at is not None and due_at > run.simulation_time:
+                hunger_timers.append((guest.pk, due_at))
+        if guest.pk not in active_sleepers:
+            due_at = next_sleep_review(guest, run.simulation_time)
+            if due_at is not None and due_at > run.simulation_time:
+                fatigue_timers.append((guest.pk, due_at))
+    sleep_timers = []
+    for episode_id, status, arrival_due_at, wake_due_at in run.v3_sleep_episodes.filter(
+            status__in=("travelling", "sleeping"),
+    ).values_list("pk", "status", "arrival_due_at", "wake_due_at"):
+        due_at = arrival_due_at if status == "travelling" else wake_due_at
+        if due_at is None:
+            raise ValueError("active sleep episode is missing its durable deadline")
+        sleep_timers.append((episode_id, due_at))
     housekeeping_timers = []
     for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at, exit_due_at in (
             run.v3_housekeeping_visits.filter(
@@ -105,6 +124,8 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         restaurant_timers=tuple(sorted(restaurant_timers)),
         housekeeping_timers=tuple(sorted(housekeeping_timers)),
         hunger_timers=tuple(sorted(hunger_timers)),
+        fatigue_timers=tuple(sorted(fatigue_timers)),
+        sleep_timers=tuple(sorted(sleep_timers)),
     )
 
 
@@ -136,6 +157,9 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         runtime.schedule_housekeeping(visit_id, phase, due_at)
     for person_id, due_at in snapshot.hunger_timers:
         runtime.schedule_person_hunger(person_id, due_at)
+    for person_id, due_at in snapshot.fatigue_timers:
+        runtime.schedule_person_fatigue(person_id, due_at)
+    runtime.replace_sleep_timers(dict(snapshot.sleep_timers))
     if not runtime_snapshot_is_current(
             snapshot, owner_id=owner_id, fencing_generation=fencing_generation):
         runtime.invalidate()
@@ -215,11 +239,16 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         room = locations[f"room-{index:03d}"]
         guest_code = f"guest-{index:03d}"
         hunger_profile = profile_for(settings.seed, guest_code)
+        fatigue_profile = fatigue_profile_for(settings.seed, guest_code)
         guest = Person.objects.create(
             run=run, code=guest_code, name=f"Guest {index}",
             role=Person.Role.GUEST, age=30, gender="unspecified", location=room,
             hunger=0, hunger_growth_per_hour=hunger_profile.growth_per_hour,
             hunger_tolerance=hunger_profile.tolerance, hunger_growth_remainder=0,
+            fatigue_growth_per_hour=fatigue_profile.growth_per_hour,
+            fatigue_tolerance=fatigue_profile.tolerance,
+            fatigue_recovery_seconds=fatigue_profile.recovery_seconds,
+            fatigue_growth_remainder=0,
         )
         V3GuestRoomAssignment.objects.create(
             run=run, person=guest, room=room, assigned_at=start.start_time,
@@ -294,6 +323,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     due_ids = runtime.take_due_orders(at)
     due_housekeeping = runtime.take_due_housekeeping(at)
     due_hunger = runtime.take_due_person_hunger(at)
+    due_fatigue = runtime.take_due_person_fatigue(at)
+    due_sleep = runtime.take_due_sleep(at)
     attended = set(attended_order_ids)
     try:
         with transaction.atomic():
@@ -308,6 +339,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             if at < run.simulation_time:
                 raise ValueError("v3 boundary cannot move simulation time backwards")
             _grow_guest_hunger(run, at - run.simulation_time, at)
+            _grow_guest_fatigue(run, at - run.simulation_time, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -386,9 +418,25 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     visit = finish_housekeeper_exit(visit_id, at)
                 settled_housekeeping.append({"visit_id": visit.pk, "phase": phase,
                                              "status": visit.status})
+            # Sleep boundary helpers verify the committed time. This update is
+            # still inside the command transaction and rolls back with effects.
             run.simulation_time = at
+            run.save(update_fields=["simulation_time"])
+            settled_sleep = []
+            for episode_id in due_sleep:
+                episode = V3SleepEpisode.objects.filter(pk=episode_id).first()
+                if episode is None or episode.status not in ("travelling", "sleeping"):
+                    continue
+                if episode.status == "travelling":
+                    from world.v3.sleep import arrive_for_sleep_boundary
+                    episode = arrive_for_sleep_boundary(episode_id, at=at)
+                else:
+                    from world.v3.sleep import settle_sleep_boundary
+                    episode = settle_sleep_boundary(episode_id, at=at)
+                settled_sleep.append({"episode_id": episode.pk, "status": episode.status,
+                                      "wake_due_at": episode.wake_due_at})
             run.revision += 1
-            run.save(update_fields=["simulation_time", "revision"])
+            run.save(update_fields=["revision"])
             result = {
                 "id": run.pk,
                 "revision": run.revision,
@@ -398,6 +446,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
                 "hunger_boundaries": sorted(due_hunger),
+                "fatigue_boundaries": sorted(due_fatigue),
+                "settled_sleep": settled_sleep,
             }
             complete_run_command_locked(
                 run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
@@ -410,9 +460,13 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         )
         from world.v3.housekeeping import sync_housekeeping_timers
         from world.v3.hunger import sync_person_hunger_timers
+        from world.v3.sleep import sync_person_fatigue_timers
+        from world.v3.sleep import sync_sleep_timers
 
         sync_housekeeping_timers(runtime, run)
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
+        sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
+        sync_sleep_timers(runtime, Run.objects.get(pk=run_id))
         return result
     except Exception:
         runtime.invalidate()
@@ -440,6 +494,35 @@ def _grow_guest_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> None
                 "review_at": None,
                 "repeat_count": int(deferral.get("repeat_count", 0)),
             }
+            guest.pressure_deferrals = state
+            fields.append("pressure_deferrals")
+        guest.save(update_fields=fields)
+
+
+def _grow_guest_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
+    """Apply awake fatigue growth once with the committed Run clock."""
+    if elapsed_seconds <= 0:
+        return
+    sleeping_ids = set(run.v3_sleep_episodes.filter(status="sleeping")
+                       .values_list("person_id", flat=True))
+    guests = Person.objects.select_for_update().filter(run=run, role=Person.Role.GUEST)
+    for guest in guests.iterator():
+        if guest.pk in sleeping_ids:
+            continue
+        if guest.fatigue_growth_per_hour is None:
+            continue  # Historical v3 rows are readable and are not backfilled.
+        from world.v3.sleep import grow_fatigue
+        guest.fatigue, guest.fatigue_growth_remainder = grow_fatigue(
+            guest.fatigue, guest.fatigue_growth_remainder,
+            guest.fatigue_growth_per_hour, elapsed_seconds,
+        )
+        fields = ["fatigue", "fatigue_growth_remainder"]
+        state = dict(guest.pressure_deferrals or {})
+        deferral = state.get("fatigue")
+        if (deferral is not None and deferral.get("review_at") is not None
+                and deferral["review_at"] <= boundary_at):
+            state["fatigue"] = {"review_at": None,
+                                "repeat_count": int(deferral.get("repeat_count", 0))}
             guest.pressure_deferrals = state
             fields.append("pressure_deferrals")
         guest.save(update_fields=fields)

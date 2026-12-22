@@ -19,7 +19,7 @@ The initial seeded fatigue profile is a model candidate, not calibration: growth
 - `V3SleepEpisode` is one durable episode linked to one Run, person and applied choice. It records chosen kind, route, arrival, recovery input, initial fatigue, wake deadline and terminal reason. MySQL constraints prevent duplicate episode ownership and invalid time/status combinations; writers recheck owner generation and revisions.
 - Only newly created v3 guests receive the seeded fatigue profile. Existing v2 history and earlier v3 rows with null profile fields stay unchanged and are explicitly ineligible for new sleep choices. No data backfill or reset is part of this capability.
 - Generated beliefs remain deferred. Qwen receives current person-scoped state and available same-person recorded history only.
-- No synthetic `sleep_interrupt` operator command is accepted as a real-world wake event. Worker/process interruption is a recovery case. Any modeled event that wakes a person must be a source-linked delivery reaching that person and must define what they learn. A housekeeper knock is the one unresolved candidate; implementation of that wake path waits for the user's answer to the product question.
+- No synthetic `sleep_interrupt` operator command is accepted as a real-world wake event. Worker/process interruption is a recovery case. The user decided that a sleeping guest puts DND on the door; a housekeeper does not knock, marks the visit not done, releases the obligation and moves on. Sleep is uninterrupted by housekeeping.
 
 ## Task sequence and acceptance
 
@@ -50,13 +50,13 @@ The initial seeded fatigue profile is a model candidate, not calibration: growth
 - A capped nap that leaves fatigue at or above tolerance schedules a two-hour review. A nap ending earlier because the person is refreshed creates no cooldown. Hunger continues to accrue during sleep, but does not itself wake the guest; it is reconsidered after wake.
 - Snapshot collection includes each active sleep/travel deadline under a verified MySQL isolation level and Run-first locks. Rebuild after commit and recheck lease owner, fencing generation, Run revision and decision-state version before publishing. Ordinary committed decisions keep the existing environment.
 - Failure-first MySQL tests use independent Django connections for choice-versus-recovery, arrival, wake, stale-owner, repeated settlement, rollback and lost acknowledgement. A process restart must not double-grow fatigue, double-recover fatigue, duplicate a wake event or reuse stale timers.
-- Do not expose the spike's generic operator `sleep_interrupt`. If the user chooses a modeled housekeeping wake, implement it as an atomic event-linked interruption and an existing occupant access decision; otherwise only natural refresh and nap cap wake people in this slice.
+- Do not expose the spike's generic operator `sleep_interrupt`. The user decided that DND prevents housekeeping knocks, so housekeeping cannot wake the guest. Only natural refresh and nap cap wake people in this slice.
 
 ### 5. Integrate visible history and validate realistic runs
 
 - Expose active sleep, predicted/actual wake and completed outcome through the v3 person projection and current UI without leaking another person's state. Keep room assignment, housekeeping consent and sleeping distinct.
-- Verify D1 and Qwen packets at the 06:00/20:00 boundaries, a real daytime nap and an overnight natural sleep through API, fenced worker and MySQL restart. Verify the choice's predicted wake is visible before execution and compare it with actual wake after route travel or interrupted delivery.
-- Run scripted multi-seed cohorts separately from a real local Qwen/D1 Run. Measure cycle start intervals, episode duration, naps, residual fatigue, phase drift, interruption/cooldown outcomes, fallback rate and provider latency. Use enough guests and simulated days to identify obvious saturation or clustering; keep the 0.045-0.055, 0.800-0.950 and 90-minute values provisional unless evidence justifies changing them.
+- Verify D1 and Qwen packets at the 06:00/20:00 boundaries, a real daytime nap and an overnight natural sleep through API, fenced worker and MySQL restart. Verify the choice's predicted wake is visible before execution and compare it with actual wake after route travel.
+- Run scripted multi-seed cohorts separately from a real local Qwen/D1 Run. Measure cycle start intervals, episode duration, naps, residual fatigue, phase drift, cooldown outcomes, fallback rate and provider latency. Use enough guests and simulated days to identify obvious saturation or clustering; keep the 0.045-0.055, 0.800-0.950 and 90-minute values provisional unless evidence justifies changing them.
 - Preserve raw spike evidence in its existing worktree and keep new current-branch Runs in this worktree's database. Never clear user or historical Run/study data.
 - Run focused v3/provider/recovery tests, scenario and historical projection tests, Django checks, migration checks and applicable full CI. Obtain exact-head review and representative live recovery evidence before any integration decision. Keep `main` untouched.
 
@@ -66,11 +66,11 @@ The initial seeded fatigue profile is a model candidate, not calibration: growth
 - Hunger rises while a guest sleeps, but the worker does not offer a normal meal decision until the guest wakes.
 - A run revision, decision-state version or fencing generation changes during snapshot construction; no runtime with an old sleep timer is published.
 - An older v3 guest with null fatigue fields remains readable and does not receive fabricated fatigue history or sleep attributes.
-- A sleeping guest receives a housekeeping knock; wake behavior remains unresolved until the user selects whether that source wakes them.
+- A housekeeper reaches a sleeping guest's room; DND prevents the knock, the visit is marked not done, and the guest continues sleeping.
 
 ## Stop conditions
 
-- Stop before integrating the sleep interruption path until the user's wake-source decision is resolved. Continue the independent natural-wake, profile, choice and durable-recovery work.
+- Do not integrate an interruption path for housekeeping. The accepted DND rule means that source does not reach or wake the guest.
 - Stop any writer that cannot reserve and finish its durable provider submission under the current owner; never silently retry ambiguous POSTs.
 - Stop publication when Run revision, decision-state version, packet digest, sleep episode state or fencing generation changed.
 - Do not claim calibration, broaden to staff sleep or add an alarm/chronotype model from the current small evidence set.

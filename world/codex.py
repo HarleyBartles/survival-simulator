@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 41
+CONTRACT_VERSION = 42
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 CONTRACT_ID = "hotel-person-decision"
@@ -1881,6 +1881,9 @@ class DecisionOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
+    expected_wake_at: StrictInt | None = Field(default=None, ge=0)
+    expected_wake_label: StrictStr | None = Field(default=None, max_length=80)
+    travel_seconds: StrictInt | None = Field(default=None, ge=0)
     water_source_evidence_id: StrictInt | None = Field(default=None, gt=0)
     water_source_event_sequence: StrictInt | None = Field(default=None, gt=0)
     water_route: list[WaterRouteLeg] = Field(default_factory=list)
@@ -1918,6 +1921,15 @@ class DecisionOption(TypedModel):
               or self.water_source_evidence_id is not None
               or self.water_source_event_sequence is not None or self.water_route):
             raise ValueError("water travel metadata is reserved for the typed travel option")
+        has_wake_forecast = (self.expected_wake_at is not None
+                             and self.expected_wake_label is not None
+                             and self.travel_seconds is not None)
+        if self.kind == "sleep_choice":
+            if not has_wake_forecast:
+                raise ValueError("sleep choices require a predicted wake time and readable label")
+        elif (self.expected_wake_at is not None or self.expected_wake_label is not None
+              or self.travel_seconds is not None):
+            raise ValueError("wake forecasts are reserved for sleep choices")
         return self
 
 
@@ -2228,6 +2240,7 @@ class DecisionPhaseName(StrEnum):
     JOINT = "joint"
     INTENTION = "intention"
     ACTION = "action"
+    COMPETING = "competing"
 
 
 class DecisionEnvelope(TypedModel):
@@ -2379,6 +2392,16 @@ class DecisionPacket(TypedModel):
                        and option.intention_code.value != envelope.active_intention
                        for option in self.options):
                     raise ValueError("candidate intention must match the selected active intention")
+            if envelope.phase == DecisionPhaseName.COMPETING:
+                if (envelope.active_intention is not None
+                        or set(envelope.candidate_intentions) != set(option_ids)
+                        or any(code not in {item.value for item in self.intention_definitions}
+                               for code in envelope.candidate_intentions.values())):
+                    raise ValueError("competing choices require one declared intention per option")
+                if any(isinstance(option, DecisionOption)
+                       and envelope.candidate_intentions.get(option.id) != option.intention_code.value
+                       for option in self.options):
+                    raise ValueError("competing option intention must match its typed action")
             if envelope.phase == DecisionPhaseName.JOINT and self.contract_version >= 40:
                 raise ValueError("new decision packets must declare an intention or action phase")
         elif self.contract_version >= 40:
@@ -2465,6 +2488,29 @@ class DecisionPacket(TypedModel):
                     raise ValueError("party meal proposals require a guest with an introduced party roster")
                 continue
             if isinstance(option, PressureDeferralOption):
+                if self.contract_version >= 42:
+                    available_pressures = {
+                        self.activity_definitions[ActivityName(candidate.activity_code)].pressure
+                        for candidate in self.options if isinstance(candidate, DecisionOption)
+                    }
+                    review_interval = (pressure_deferral_review_interval(
+                        self.person.pressure_deferrals.get(
+                            option.pressure, PressureDeferralState(),
+                        ).repeat_count,
+                    ) if option.pressure == PressureName.HUNGER else 3_600)
+                    if (option.pressure not in available_pressures
+                            or self.person.needs.get(option.pressure.value, 0)
+                            < self.person.pressure_tolerances.get(
+                                option.pressure,
+                                self.pressure_definitions[option.pressure].offers_at,
+                            )
+                            or self.person.pressure_deferrals.get(
+                                option.pressure, PressureDeferralState(),
+                            ).review_at not in (None, self.simulation_time)
+                            or option.review_interval_seconds != review_interval
+                            or option.review_at != self.simulation_time + review_interval):
+                        raise ValueError("pressure deferral must match an eligible v3 pressure review")
+                    continue
                 activity_options = [candidate for candidate in self.options
                                     if isinstance(candidate, DecisionOption)]
                 deferral_options = [candidate for candidate in self.options
@@ -2486,6 +2532,23 @@ class DecisionPacket(TypedModel):
                     raise ValueError("pressure deferral review interval does not match the codex policy")
                 if option.review_at != self.simulation_time + option.review_interval_seconds:
                     raise ValueError("pressure deferral review must follow the frozen decision time")
+                continue
+            if (self.contract_version >= 42 and isinstance(option, DecisionOption)
+                    and option.kind == "sleep_choice"):
+                fatigue_tolerance = self.person.pressure_tolerances.get(
+                    PressureName.FATIGUE,
+                    self.pressure_definitions[PressureName.FATIGUE].offers_at,
+                )
+                if (self.person.role != "guest"
+                        or option.activity_code != ActivityName.SLEEP.value
+                        or option.intention_code != IntentionName.REST
+                        or option.target_location_id != self.person.personal_room_code
+                        or option.expected_wake_at is None
+                        or option.expected_wake_at <= self.simulation_time
+                        or option.travel_seconds is None
+                        or not option.expected_wake_label
+                        or self.person.needs.get(PressureName.FATIGUE.value, 0) < fatigue_tolerance):
+                    raise ValueError("sleep choice must match this fatigued guest's predicted room rest")
                 continue
             if isinstance(option, MealSeatWaitOption):
                 continue

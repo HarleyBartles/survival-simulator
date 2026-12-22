@@ -216,6 +216,8 @@ export interface PersonDetail extends Record<string, unknown> {
   room_visits: Array<HistoryRecord & { room: string; status: string; role: string; response: string; requested_at: number }>
   history_has_older?: Record<string, boolean>
   meal_seat_wait?: { status: string; people_ahead: number; deadline_at: number; remaining_seconds: number; service_window?: string }
+  fatigue_profile?: { growth_per_hour: number; tolerance: number; recovery_seconds: number } | null
+  sleep?: { kind: string; status: string; selected_at: number; predicted_wake_at: number; wake_at: number | null; wake_reason: string; door_dnd: boolean } | null
 }
 
 export interface HistoryPage { records: HistoryRecord[]; has_older: boolean }

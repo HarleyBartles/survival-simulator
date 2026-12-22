@@ -512,7 +512,8 @@ class DecisionProviderTests(SimpleTestCase):
 
         self.assertEqual(answer.option_id, typed.options[0].id)
         self.assertEqual(requests, [expected_body])
-        self.assertEqual(requests[0]["state"], typed.model_dump(mode="json", exclude={"options"}))
+        self.assertEqual(requests[0]["state"],
+                         typed.model_dump(mode="json", exclude={"options", "presentation"}))
         self.assertEqual(set(requests[0]["questions"]), {typed.request_id})
         self.assertEqual(set(requests[0]["questions"][typed.request_id]["criteria"]),
                          {option.id for option in typed.options})

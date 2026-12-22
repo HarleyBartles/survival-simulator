@@ -255,6 +255,21 @@ test('person detail parsing rejects malformed meal history records', async () =>
   await expect(getPersonDetail(1, 4)).rejects.toThrow('invalid response')
 })
 
+test('person detail parsing preserves the owner’s v3 sleep forecast and fatigue profile', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 'guest-001', meal_history: [], reception_service_history: [], known_understanding: [],
+    known_evidence: [], pressure_deferrals: {}, decision_history: [], activities: [], events: [],
+    room_visits: [], fatigue_profile: { growth_per_hour: 0.05, tolerance: 0.88, recovery_seconds: 28800 },
+    sleep: { kind: 'nap', status: 'sleeping', selected_at: 50000, predicted_wake_at: 55400,
+      wake_at: null, wake_reason: 'nap_cap', door_dnd: true },
+  })))
+
+  await expect(getPersonDetail(1, 'guest-001')).resolves.toMatchObject({
+    sleep: { predicted_wake_at: 55400, door_dnd: true },
+    fatigue_profile: { tolerance: 0.88 },
+  })
+})
+
 test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
   const run = {
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',

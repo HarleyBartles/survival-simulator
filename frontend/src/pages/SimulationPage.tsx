@@ -207,6 +207,20 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
         <div className="pressure-track"><div className="pressure-fill danger" style={{ width: displayPressure(person.needs.danger) }} /></div>
       </div>
     </div>
+    {detail?.fatigue_profile && <div className="staff-schedule-card sleep-card">
+      <div className="eyebrow">Personal fatigue profile</div>
+      <span>Sleep tolerance {Math.round(detail.fatigue_profile.tolerance * 100)}% · grows
+        {' '}{(detail.fatigue_profile.growth_per_hour * 100).toFixed(2)} points per simulated hour</span>
+    </div>}
+    {detail?.sleep && <div className="staff-schedule-card sleep-card">
+      <div className="eyebrow">{detail.sleep.status === 'sleeping' ? 'Sleeping' : 'Last sleep'}</div>
+      <span>{detail.sleep.kind === 'nap' ? 'Nap' : 'Natural sleep'} ·
+        {' '}{detail.sleep.status.replaceAll('_', ' ')}</span>
+      {detail.sleep.status !== 'complete' && <span>Predicted wake · {formatClock(detail.sleep.predicted_wake_at)}</span>}
+      {detail.sleep.wake_at !== null && <span>Woke · {formatClock(detail.sleep.wake_at)}</span>}
+      {detail.sleep.status === 'sleeping' && detail.sleep.door_dnd &&
+        <span>Do not disturb is on; housekeeping will skip this room.</span>}
+    </div>}
     <div className="intent-card">
       <div className="eyebrow">Current intention</div>
       <strong>{person.intention_label || 'None'}</strong>

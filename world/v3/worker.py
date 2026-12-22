@@ -12,6 +12,7 @@ from world.v3.choices import (
 )
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
+from world.v3.sleep import sleep_choice_due, sleep_route_available
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from django.db import transaction
 
@@ -56,6 +57,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         next_due = min([due for due in (next_due, *housekeeping_due) if due is not None])
     if runtime.next_person_hunger_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_person_hunger_due_at)
+                        if due is not None])
+    if runtime.next_person_fatigue_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_person_fatigue_due_at)
+                        if due is not None])
+    if runtime.next_sleep_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_sleep_due_at)
                         if due is not None])
     if next_due is None:
         raise DecisionError("no_v3_timed_work", "The v3 Run has no scheduled preparation boundary")
@@ -131,12 +138,18 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             choice = freeze_ready_meal_choice(run.pk, ready_order.person_id)
     if choice is None:
         guests = Person.objects.filter(
-            run=run, role=Person.Role.GUEST, location__code__startswith="room-",
+            run=run, role=Person.Role.GUEST, v3_room_assignment__isnull=False,
         ).select_related("v3_room_assignment", "location").order_by("code")
+        active_sleepers = set(run.v3_sleep_episodes.filter(
+            status__in=("travelling", "sleeping"),
+        ).values_list("person_id", flat=True))
 
         guest = next((person for person in guests
-                      if person.location_id == person.v3_room_assignment.room_id
-                      and guest_hunger_choice_due(person, run.simulation_time)
+                      if person.pk not in active_sleepers
+                      and ((person.location_id == person.v3_room_assignment.room_id
+                            and guest_hunger_choice_due(person, run.simulation_time))
+                           or (sleep_choice_due(person, run.simulation_time)
+                               and sleep_route_available(person)))
                       and not V3RestaurantOrder.objects.filter(
                           run=run, person=person,
                           status__in=(V3RestaurantOrder.Status.TRAVELLING,
@@ -159,6 +172,21 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
             command_id=command_id,
         )
+    elif any(option.get("id", "").startswith("sleep:")
+             for option in resolved.packet.get("options", ())):
+        selected_id = resolved.answer["answer"]["option_id"]
+        if selected_id.startswith("sleep:"):
+            from world.v3.sleep import apply_sleep_choice
+            applied, episode, result = apply_sleep_choice(
+                resolved.pk, owner_id=owner_id, generation=fencing_generation,
+                command_id=command_id,
+            )
+            order = None
+        else:
+            applied, order, result = apply_guest_choice(
+                resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+                command_id=command_id,
+            )
     else:
         applied, order, result = apply_guest_choice(
             resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
@@ -176,6 +204,10 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     if order is not None and not is_consumption:
         runtime.schedule_order(order.pk, order.arrival_due_at)
     sync_person_hunger_timers(runtime, Run.objects.get(pk=run.pk))
+    from world.v3.sleep import sync_person_fatigue_timers
+    from world.v3.sleep import sync_sleep_timers
+    sync_person_fatigue_timers(runtime, Run.objects.get(pk=run.pk))
+    sync_sleep_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
 
 

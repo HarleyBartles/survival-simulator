@@ -178,6 +178,8 @@ _OPTION_FIELDS = {
     'restaurant_meal_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'restaurant_consume_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'pressure_deferral': {'pressure', 'review_interval_seconds'},
+    'sleep_choice': {'activity_code', 'intention_code', 'setting',
+                     'expected_wake_at', 'expected_wake_label', 'travel_seconds'},
     'task': {'action', 'task_code', 'task_status', 'commitment'},
 }
 

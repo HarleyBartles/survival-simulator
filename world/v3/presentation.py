@@ -73,6 +73,7 @@ def request_scene(facts):
         'do not derive them from the clock or duty state. Do not invent numeric remaining-time '
         'claims from a task label or work category. '
         'Do not claim a choice duration means a whole journey is instantaneous. '
+        'A predicted sleep wake time is only an estimate. Preserve the stated route time and never present it as an alarm or guarantee. '
         'Do not mention the simulation, engine, model, system, internal fields, ids, schemas '
         'or machinery, and never attribute a choice, option or event to them. '
         'Only use this person-scoped frozen input: '
