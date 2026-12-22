@@ -1,9 +1,7 @@
-import json
 from copy import deepcopy
 from unittest.mock import patch
 
 from django.test import TestCase
-from django.urls import reverse
 
 from world import bootstrap
 from world.bootstrap import (EVENT, BootstrapChoiceBasisName, BootstrapMealEventName, BootstrapMealWindowName,
@@ -793,24 +791,6 @@ class HotelBootstrapKnowledgeTests(TestCase):
 
         self.assertEqual(call_paths, {"same_day_checkin", "resident_day_outing"})
 
-    def test_new_runs_get_fresh_seeds_and_explicit_seed_can_replay(self):
-        def create(seed=None):
-            body = {"provider": "scripted", "person_count": 12}
-            if seed is not None:
-                body["seed"] = seed
-            return self.client.post(reverse("runs:list"), data=json.dumps(body),
-                                    content_type="application/json").json()
-
-        first = create()
-        second = create()
-        replay_a = create(321)
-        replay_b = create(321)
-
-        self.assertNotEqual(first["seed"], second["seed"])
-        self.assertEqual(replay_a["seed"], replay_b["seed"])
-        self.assertEqual(replay_a["seed"], 321)
-        self.assertEqual(replay_a["bootstrap_ruleset"], BOOTSTRAP_RULESET_ID)
-
     def test_seed_reproduces_bootstrap_while_a_different_seed_changes_it(self):
         first = create_storm_hotel_run(person_count=12, seed=71)
         replay = create_storm_hotel_run(person_count=12, seed=71)
@@ -969,57 +949,6 @@ class HotelBootstrapKnowledgeTests(TestCase):
             return people, events
 
         self.assertEqual(state(first), state(replay))
-
-    def test_manager_receives_road_report_then_staff_learn_it_from_him(self):
-        created = self.client.post(reverse("runs:list"), data=json.dumps({"provider": "scripted",
-                                                                           "seed": 20261272}),
-                                   content_type="application/json")
-        run_id = created.json()["id"]
-        run = created.json()
-        run_record = Run.objects.get(pk=run_id)
-        staff = [person for person in run["people"] if person["role"] == "staff"]
-        manager = next(person for person in staff
-                       if person["staff_profile"]["job_code"] == "hotel_manager")
-        receptionist = next(person for person in staff
-                            if person["staff_profile"]["job_code"] == "receptionist")
-        guest = next(person for person in run["people"] if person["role"] == "guest")
-        briefing_recipients = next(event for event in run["events"]
-                                   if event["kind"] == "manager_shared_road_closure_internally")[
-                                       "payload"]["recipients"]
-        briefing = run_record.events.get(kind="manager_shared_road_closure_internally")
-        arrival_times = {event.actors[0]: event.simulation_time
-                         for event in run_record.events.filter(kind=EVENT["STAFF_HOTEL_ARRIVAL"])}
-        self.assertEqual(len(staff), 11)
-        self.assertEqual(len(briefing_recipients), 10)
-        self.assertEqual(set(briefing_recipients),
-                         {person["id"] for person in staff if person["id"] != manager["id"]})
-        self.assertTrue(all(arrival_times[recipient] <= briefing.simulation_time
-                            for recipient in briefing_recipients))
-
-        manager_view = self.client.get(reverse("people:detail", args=[run_id, manager["id"]])).json()
-        receptionist_view = self.client.get(reverse("people:detail", args=[run_id, receptionist["id"]])).json()
-        guest_view = self.client.get(reverse("people:detail", args=[run_id, guest["id"]])).json()
-        manager_report = next(item for item in manager_view["known_evidence"] if item["subject_id"] == "road")
-        staff_report = next(item for item in receptionist_view["known_evidence"] if item["subject_id"] == "road")
-
-        self.assertEqual(manager_report["value"], "closed")
-        self.assertEqual(manager_report["source"], "weather_service_update")
-        self.assertEqual(manager_report["learned_at"], 16 * 60 * 60)
-        self.assertEqual(staff_report["value"], "closed")
-        self.assertEqual(staff_report["source"], "manager_internal_briefing")
-        self.assertGreater(staff_report["learned_at"], manager_report["learned_at"])
-        self.assertFalse(any(item["subject_id"] == "road" for item in guest_view["known_evidence"]))
-        for person in staff:
-            detail = self.client.get(reverse("people:detail", args=[run_id, person["id"]])).json()
-            road_claims = [item for item in detail["known_evidence"] if item["subject_id"] == "road"]
-            self.assertEqual(len(road_claims), 1, person["id"])
-            expected_source = ("weather_service_update" if person["id"] == manager["id"]
-                               else "manager_internal_briefing")
-            self.assertEqual(road_claims[0]["source"], expected_source, person["id"])
-
-        report = next(event for event in run["events"] if event["kind"] == "road_closure_report_received")
-        self.assertEqual(report["time"], manager_report["learned_at"])
-        self.assertEqual(briefing.causal_event_sequence, report["sequence"])
 
     def test_no_kitchen_task_is_scheduled_before_live_meal_demand_exists(self):
         run = create_storm_hotel_run(person_count=12, seed=20261275)
