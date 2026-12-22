@@ -765,7 +765,8 @@ def apply_housekeeper_choice(choice_id: int, *, owner_id=None, fencing_generatio
                     actors=(choice.person.code,), location_id=choice.person.location_id,
                     payload={"visit_id": visit.pk, "obligation_id": task.pk,
                              "room_code": task.room.code,
-                             "arrived_at": visit.arrived_at},
+                             "arrived_at": visit.arrived_at,
+                             "choice_request_id": choice.pk},
                 )
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])

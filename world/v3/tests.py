@@ -988,6 +988,7 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
         self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
         work_events = list(self.run.events.filter(person=self.housekeeper).order_by("sequence"))
+        self.assertEqual(work_events[0].payload["choice_request_id"], accepted_choice.pk)
         self.assertEqual(
             [event.kind for event in work_events],
             ["v3.housekeeping.work_accepted", "v3.housekeeping.access_requested",
