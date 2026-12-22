@@ -47,6 +47,9 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         V3HousekeepingVisit.objects.filter(
             run=run, status=V3HousekeepingVisit.Status.CLEANING,
         ).order_by("cleaning_due_at").values_list("cleaning_due_at", flat=True).first(),
+        V3HousekeepingVisit.objects.filter(
+            run=run, status=V3HousekeepingVisit.Status.EXITING,
+        ).order_by("exit_due_at").values_list("exit_due_at", flat=True).first(),
     ]
     housekeeping_due = [due for due in housekeeping_due if due is not None]
     if housekeeping_due:
@@ -194,7 +197,8 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             run=run,
             status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                         V3HousekeepingVisit.Status.ACCESS_PENDING,
-                        V3HousekeepingVisit.Status.CLEANING),
+                        V3HousekeepingVisit.Status.CLEANING,
+                        V3HousekeepingVisit.Status.EXITING),
         ).values_list("housekeeper_id", flat=True))
         housekeeper = next((person for person in staff if person.pk not in active_owners
                             and housekeeper_is_available(person.staff_schedule_code,
@@ -223,20 +227,26 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                              fencing_generation, command_id: int, payload: dict):
-    """Commit one housekeeper work choice or occupant access decision."""
+    """Commit one housekeeper work choice, access response, or guest stop request."""
     from world.v3.housekeeping import (
-        respond_to_visit, sync_housekeeping_timers,
+        request_cleaning_stop, respond_to_visit, sync_housekeeping_timers,
     )
 
     with transaction.atomic():
         current = Run.objects.select_for_update().get(pk=run.pk)
         assert_run_lease_locked(current.pk, owner_id, fencing_generation)
-        visit = respond_to_visit(
-            payload["visit_id"], payload["person_id"], payload["response"],
-            current.simulation_time,
-        )
+        if payload.get("action") == "housekeeping_stop":
+            visit = request_cleaning_stop(
+                payload["visit_id"], payload["person_id"], current.simulation_time,
+            )
+        else:
+            visit = respond_to_visit(
+                payload["visit_id"], payload["person_id"], payload["response"],
+                current.simulation_time,
+            )
         detail = {"visit_id": visit.pk, "visit_status": visit.status,
-                  "cleaning_due_at": visit.cleaning_due_at}
+                  "cleaning_due_at": visit.cleaning_due_at,
+                  "exit_due_at": visit.exit_due_at}
         current.revision += 1
         current.save(update_fields=["revision"])
         result = {"id": current.pk, "revision": current.revision,

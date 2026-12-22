@@ -81,6 +81,7 @@ const pageProps = {
   resolve: vi.fn(async () => {}),
   advance: vi.fn(async () => {}),
   respondToRoomVisit: vi.fn(async () => {}),
+  stopRoomVisit: vi.fn(async () => {}),
   error: '',
   setError: vi.fn(),
   freshClaimedDecisions: [],
@@ -161,6 +162,28 @@ test('an occupant can answer the visible v3 housekeeping request from the person
   await user.click(screen.getByRole('button', { name: 'Allow entry' }))
 
   expect(respondToRoomVisit).toHaveBeenCalledWith(19, 71, 'allow')
+  queryClient.clear()
+})
+
+test('a guest can ask a cleaner to leave while cleaning is underway', async () => {
+  const user = userEvent.setup()
+  const stopRoomVisit = vi.fn(async () => {})
+  const v3Person = {
+    ...person,
+    room_visit: {
+      id: '19', visit_id: 19, person_id: 71, room: 'Guest room 1',
+      status: 'cleaning', role: 'occupant', response: 'cleaning',
+      requested_at: 110, deadline_at: 140, requester_name: 'Housekeeper 1',
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} selectedPerson={v3Person} stopRoomVisit={stopRoomVisit} />
+  </QueryClientProvider>)
+
+  await user.click(screen.getByRole('button', { name: 'Ask housekeeper to leave' }))
+
+  expect(stopRoomVisit).toHaveBeenCalledWith(19, 71)
   queryClient.clear()
 })
 

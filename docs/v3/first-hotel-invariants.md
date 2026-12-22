@@ -23,6 +23,7 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 
 - Cook coverage is continuous across 24 hours, with qualified cooks and explicit breaks.
 - A housekeeper chooses the guest-room cleaning category. The engine selects a demanded room by overdue priority, then proximity among equal-priority reachable rooms, then stable room code.
-- Room access remains private and consent-controlled. Housekeeping does not bypass DND or enter without required permission.
+- Room access remains private and consent-controlled. Housekeeping does not bypass DND or enter without required permission. Occupants can answer visible requests from the existing person panel.
+- A guest may ask an active cleaner to stop. The cleaner remains physically in the room until a durable exit boundary, then moves out and the unfinished obligation becomes available again. Recovery reconstructs that exit timer from SQL.
 
 The first-hotel scope is still in implementation. Completion requires person-driven housekeeping choice, access and cleaning outcomes, interruption recovery, representative live-run evidence, full CI, and independent final review.

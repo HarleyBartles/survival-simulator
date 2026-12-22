@@ -253,6 +253,69 @@ def complete_cleaning(visit_id: int, at: int) -> V3HousekeepingVisit:
     return visit
 
 
+@transaction.atomic
+def request_cleaning_stop(visit_id: int, occupant_id: int, at: int) -> V3HousekeepingVisit:
+    """Honor an occupant's stop request, then time the cleaner's actual exit."""
+    initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().select_related(
+        "obligation__room", "housekeeper",
+    ).get(pk=visit_id, run=run)
+    occupant = Person.objects.select_for_update().get(pk=occupant_id, run=run)
+    if (at != run.simulation_time
+            or visit.status != V3HousekeepingVisit.Status.CLEANING
+            or occupant.role != Person.Role.GUEST
+            or occupant.location_id != visit.obligation.room_id
+            or visit.housekeeper.location_id != visit.obligation.room_id):
+        raise HousekeepingRuleError("only a current room occupant can stop active cleaning")
+    route, travel_seconds = _shortest_route(
+        run, visit.housekeeper.location_id, run.locations.get(code="lobby").pk,
+    )
+    if route is None or travel_seconds <= 0:
+        raise HousekeepingRuleError("the cleaner cannot safely exit the guest room")
+    visit.status = V3HousekeepingVisit.Status.EXITING
+    visit.exit_due_at = at + travel_seconds
+    visit.save(update_fields=["status", "exit_due_at"])
+    append_event(
+        run, "v3.housekeeping.cleaner_stop_requested", at=at,
+        person_id=occupant.pk,
+        actors=(occupant.code, visit.housekeeper.code),
+        location_id=visit.obligation.room_id,
+        payload={"visit_id": visit.pk, "exit_route": route,
+                 "exit_due_at": visit.exit_due_at},
+    )
+    return visit
+
+
+@transaction.atomic
+def finish_housekeeper_exit(visit_id: int, at: int) -> V3HousekeepingVisit:
+    """Move the cleaner out before releasing an interrupted room obligation."""
+    initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().select_related(
+        "obligation__room", "housekeeper",
+    ).get(pk=visit_id, run=run)
+    if (visit.status != V3HousekeepingVisit.Status.EXITING
+            or visit.exit_due_at != at):
+        raise HousekeepingRuleError("cleaner exits only at the requested due time")
+    lobby = run.locations.get(code="lobby")
+    housekeeper = Person.objects.select_for_update().get(pk=visit.housekeeper_id, run=run)
+    housekeeper.location = lobby
+    housekeeper.save(update_fields=["location"])
+    visit.status = V3HousekeepingVisit.Status.STOPPED
+    visit.exit_due_at = None
+    visit.save(update_fields=["status", "exit_due_at"])
+    _release_obligation(visit.obligation_id)
+    append_event(
+        run, "v3.housekeeping.cleaner_exited_after_stop", at=at,
+        person_id=housekeeper.pk,
+        actors=(housekeeper.code,), location_id=lobby.pk,
+        payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
+                 "room_available": True},
+    )
+    return visit
+
+
 def _begin_cleaning(visit: V3HousekeepingVisit, at: int) -> None:
     duration = visit.run.v3_configuration["effective_settings"]["room_cleaning_seconds"]
     housekeeper = Person.objects.select_for_update().get(pk=visit.housekeeper_id)
@@ -304,12 +367,15 @@ def sync_housekeeping_timers(runtime, run: Run) -> None:
         V3HousekeepingVisit.Status.TRAVELLING,
         V3HousekeepingVisit.Status.ACCESS_PENDING,
         V3HousekeepingVisit.Status.CLEANING,
+        V3HousekeepingVisit.Status.EXITING,
     ))
     for visit in visits:
         if visit.status == V3HousekeepingVisit.Status.TRAVELLING:
             phase, due_at = "arrive", visit.arrived_at
         elif visit.status == V3HousekeepingVisit.Status.ACCESS_PENDING:
             phase, due_at = "expire_access", visit.access_deadline_at
+        elif visit.status == V3HousekeepingVisit.Status.EXITING:
+            phase, due_at = "exit_room", visit.exit_due_at
         else:
             phase, due_at = "complete_cleaning", visit.cleaning_due_at
         if due_at is None:

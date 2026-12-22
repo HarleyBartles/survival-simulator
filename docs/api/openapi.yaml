@@ -327,6 +327,13 @@ paths:
                     action: { type: string, const: restaurant_departure }
                     order_id: { type: integer, minimum: 1 }
                     person_id: { type: integer, minimum: 1 }
+                - type: object
+                  additionalProperties: false
+                  required: [action, visit_id, person_id]
+                  properties:
+                    action: { type: string, const: housekeeping_stop }
+                    visit_id: { type: integer, minimum: 1 }
+                    person_id: { type: integer, minimum: 1 }
       responses:
         '202':
           description: Durable resolve command receipt.

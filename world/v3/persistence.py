@@ -79,16 +79,20 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         if due_at is not None and due_at > run.simulation_time:
             hunger_timers.append((guest.pk, due_at))
     housekeeping_timers = []
-    for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at in (
+    for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at, exit_due_at in (
             run.v3_housekeeping_visits.filter(
                 status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                             V3HousekeepingVisit.Status.ACCESS_PENDING,
-                            V3HousekeepingVisit.Status.CLEANING),
-            ).values_list("pk", "status", "arrived_at", "access_deadline_at", "cleaning_due_at")):
+                            V3HousekeepingVisit.Status.CLEANING,
+                            V3HousekeepingVisit.Status.EXITING),
+            ).values_list("pk", "status", "arrived_at", "access_deadline_at",
+                          "cleaning_due_at", "exit_due_at")):
         if status == V3HousekeepingVisit.Status.TRAVELLING:
             phase, due_at = "arrive", arrived_at
         elif status == V3HousekeepingVisit.Status.ACCESS_PENDING:
             phase, due_at = "expire_access", access_deadline_at
+        elif status == V3HousekeepingVisit.Status.EXITING:
+            phase, due_at = "exit_room", exit_due_at
         else:
             phase, due_at = "complete_cleaning", cleaning_due_at
         if due_at is None:
@@ -351,6 +355,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 arrive_at_room,
                 complete_cleaning,
                 expire_visit_access,
+                finish_housekeeper_exit,
             )
 
             settled_housekeeping = []
@@ -362,6 +367,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     "arrive": V3HousekeepingVisit.Status.TRAVELLING,
                     "expire_access": V3HousekeepingVisit.Status.ACCESS_PENDING,
                     "complete_cleaning": V3HousekeepingVisit.Status.CLEANING,
+                    "exit_room": V3HousekeepingVisit.Status.EXITING,
                 }.get(phase)
                 if expected_status is None:
                     raise ValueError(f"unsupported housekeeping phase {phase!r}")
@@ -375,6 +381,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     visit = expire_visit_access(visit_id, at)
                 elif phase == "complete_cleaning":
                     visit = complete_cleaning(visit_id, at)
+                elif phase == "exit_room":
+                    visit = finish_housekeeper_exit(visit_id, at)
                 settled_housekeeping.append({"visit_id": visit.pk, "phase": phase,
                                              "status": visit.status})
             run.simulation_time = at

@@ -27,9 +27,18 @@ def serialize_run(run):
         for visit in V3HousekeepingVisit.objects.filter(
             run=run, status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                                  V3HousekeepingVisit.Status.ACCESS_PENDING,
-                                 V3HousekeepingVisit.Status.CLEANING),
+                                 V3HousekeepingVisit.Status.CLEANING,
+                                 V3HousekeepingVisit.Status.EXITING),
         ).select_related("obligation__room", "housekeeper")
     }
+    guest_cleaning_visits = {}
+    for visit in run.v3_housekeeping_visits.filter(
+            status__in=(V3HousekeepingVisit.Status.CLEANING,
+                        V3HousekeepingVisit.Status.EXITING),
+    ).select_related("obligation__room", "housekeeper"):
+        for guest in people:
+            if guest.role == "guest" and guest.location_id == visit.obligation.room_id:
+                guest_cleaning_visits[guest.pk] = visit
     locations = list(run.locations.order_by("floor", "y", "x", "code"))
     occupants = {}
     for person in people:
@@ -101,6 +110,7 @@ def serialize_run(run):
             item["personal_room_code"] = assignment.room.code
         consent = access_requests.get(person.pk)
         visit = active_visits.get(person.pk)
+        occupant_visit = guest_cleaning_visits.get(person.pk)
         if consent is not None:
             request = consent.visit
             item["room_visit"] = {
@@ -125,6 +135,21 @@ def serialize_run(run):
                 "room": visit.obligation.room.name,
                 "status": visit.status, "response": "",
                 "requested_at": visit.started_at, "deadline_at": deadline,
+            }
+        elif occupant_visit is not None:
+            deadline = (occupant_visit.exit_due_at
+                        if occupant_visit.status == V3HousekeepingVisit.Status.EXITING
+                        else occupant_visit.cleaning_due_at)
+            item["room_visit"] = {
+                "id": str(occupant_visit.pk), "visit_id": occupant_visit.pk,
+                "person_id": person.pk, "role": "occupant",
+                "room_id": occupant_visit.obligation.room.code,
+                "room": occupant_visit.obligation.room.name,
+                "status": occupant_visit.status,
+                "response": occupant_visit.status,
+                "requested_at": occupant_visit.cleaning_started_at or occupant_visit.started_at,
+                "deadline_at": deadline,
+                "requester_name": occupant_visit.housekeeper.name,
             }
         projected_people.append(item)
 

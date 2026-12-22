@@ -103,7 +103,9 @@ class RunRuntimeWorker:
                 )
                 return result
             if command.kind == RunCommand.Kind.RESOLVE:
-                if command.payload.get("action") == "housekeeping_consent":
+                if command.payload.get("action") in {
+                        "housekeeping_consent", "housekeeping_stop",
+                }:
                     from world.v3.worker import housekeeping_command_one
 
                     self.runtime, result = housekeeping_command_one(

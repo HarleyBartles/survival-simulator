@@ -1026,6 +1026,89 @@ class V3HousekeepingTests(TestCase):
         finally:
             worker.close()
 
+    def test_guest_stop_keeps_cleaner_in_room_until_timed_exit_then_releases_obligation(self):
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            start = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-start",
+            )
+            self.assertEqual(start.status_code, 202, start.json())
+            self.assertTrue(worker.run_once())
+            visit = V3HousekeepingVisit.objects.get(run=self.run)
+            arrival = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-arrival",
+            )
+            self.assertEqual(arrival.status_code, 202, arrival.json())
+            self.assertTrue(worker.run_once())
+
+            consent = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_consent", "visit_id": visit.pk,
+                                 "person_id": self.guest.pk, "response": "allow"}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-consent",
+            )
+            self.assertEqual(consent.status_code, 202, consent.json())
+            self.assertTrue(worker.run_once())
+            visit.refresh_from_db()
+            self.housekeeper.refresh_from_db()
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+            self.assertEqual(self.housekeeper.location_id, visit.obligation.room_id)
+
+            stop = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_stop", "visit_id": visit.pk,
+                                 "person_id": self.guest.pk}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-request",
+            )
+            self.assertEqual(stop.status_code, 202, stop.json())
+            self.assertTrue(worker.run_once())
+            visit.refresh_from_db()
+            self.housekeeper.refresh_from_db()
+            exit_due = visit.exit_due_at
+            first_generation = worker.generation
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.EXITING)
+            self.assertGreater(exit_due, self.run.simulation_time)
+            self.assertEqual(self.housekeeper.location_id, visit.obligation.room_id)
+            detail = self.client.get(reverse("runs:detail", args=[self.run.pk])).json()
+            guest_view = next(person for person in detail["people"] if person["id"] == self.guest.code)
+            self.assertEqual(guest_view["room_visit"]["response"], "exiting")
+            worker.close()
+            worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+            self.assertGreater(worker.generation, first_generation)
+
+            depart = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-exit",
+            )
+            self.assertEqual(depart.status_code, 202, depart.json())
+            self.assertTrue(worker.run_once())
+            visit.refresh_from_db()
+            self.housekeeper.refresh_from_db()
+            self.obligation.refresh_from_db()
+            self.run.refresh_from_db()
+            self.assertEqual(self.run.simulation_time, exit_due)
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.STOPPED)
+            self.assertEqual(self.housekeeper.location.code, "lobby")
+            self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+            self.assertTrue(self.run.events.filter(
+                person=self.guest, kind="v3.housekeeping.cleaner_stop_requested",
+                causal_event_sequence__isnull=False,
+            ).exists())
+            housekeeper_events = list(
+                self.run.events.filter(person=self.housekeeper).order_by("sequence")
+            )
+            self.assertEqual(housekeeper_events[-1].kind,
+                             "v3.housekeeping.cleaner_exited_after_stop")
+            self.assertEqual(
+                housekeeper_events[-1].causal_event_sequence,
+                housekeeper_events[-2].sequence,
+            )
+            self.assertTrue(worker.runtime is not None and not worker.runtime.invalidated)
+        finally:
+            worker.close()
+
     def test_replacement_owner_restores_housekeeping_arrival_timer_from_sql(self):
         first_worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
         try:

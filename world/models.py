@@ -323,6 +323,7 @@ class V3HousekeepingVisit(models.Model):
         TRAVELLING = "travelling", "Travelling to room"
         ACCESS_PENDING = "access_pending", "Waiting for occupant consent"
         CLEANING = "cleaning", "Cleaning"
+        EXITING = "exiting", "Leaving after a guest stop request"
         COMPLETED = "completed", "Completed"
         REFUSED = "refused", "Refused"
         EXPIRED = "expired", "Consent expired"
@@ -340,6 +341,7 @@ class V3HousekeepingVisit(models.Model):
     access_deadline_at = models.PositiveBigIntegerField(null=True, blank=True)
     cleaning_started_at = models.PositiveBigIntegerField(null=True, blank=True)
     cleaning_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    exit_due_at = models.PositiveBigIntegerField(null=True, blank=True)
     completed_at = models.PositiveBigIntegerField(null=True, blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.TRAVELLING)
 
@@ -347,6 +349,11 @@ class V3HousekeepingVisit(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(arrived_at__gte=F("started_at")),
                                    name="v3_housekeeping_visit_arrival_after_start"),
+            models.CheckConstraint(
+                condition=(Q(status="exiting", exit_due_at__isnull=False)
+                           | (~Q(status="exiting") & Q(exit_due_at__isnull=True))),
+                name="v3_housekeeping_exit_deadline_matches_status",
+            ),
         ]
 
 

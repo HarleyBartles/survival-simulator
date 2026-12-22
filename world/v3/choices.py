@@ -155,6 +155,7 @@ def next_choice_available(run: Run) -> bool:
         V3HousekeepingVisit.Status.TRAVELLING,
         V3HousekeepingVisit.Status.ACCESS_PENDING,
         V3HousekeepingVisit.Status.CLEANING,
+        V3HousekeepingVisit.Status.EXITING,
     )).values_list("housekeeper_id", flat=True))
     if not run.v3_housekeeping_obligations.filter(
             status=V3HousekeepingObligation.Status.AVAILABLE,
@@ -271,7 +272,8 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
             run=run, housekeeper=housekeeper,
             status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                         V3HousekeepingVisit.Status.ACCESS_PENDING,
-                        V3HousekeepingVisit.Status.CLEANING),
+                        V3HousekeepingVisit.Status.CLEANING,
+                        V3HousekeepingVisit.Status.EXITING),
     ).exists():
         raise DecisionError("housekeeper_busy", "Housekeeper already has an active room visit")
     obligations = eligible_room_obligations(run.pk, housekeeper.pk, run.simulation_time)
