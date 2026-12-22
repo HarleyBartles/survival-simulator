@@ -386,6 +386,24 @@ class V3RestaurantTests(TestCase):
 
 
 class V3HousekeepingTests(TestCase):
+    def test_occupied_room_remains_a_visit_candidate_without_granting_entry(self):
+        start_at = 8 * 3600
+        run = create_run(
+            HotelStart("occupied-housekeeping-test", start_at, 1, 4, 1),
+            HotelSettings(seed=211),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        assignment = guest.v3_room_assignment
+
+        selected = select_room_obligation(run.pk, housekeeper.pk, start_at)
+
+        self.assertEqual(selected.room_id, assignment.room_id)
+        self.assertEqual(guest.location_id, assignment.room_id)
+        self.assertIsNone(selected.owner_id)
+
     def test_room_selection_uses_overdue_then_nearest_then_stable_room_code(self):
         start_at = 8 * 3600
         run = create_run(

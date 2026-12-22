@@ -33,11 +33,10 @@ def select_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3House
     ).first()
     if housekeeper is None or not housekeeper_is_available(housekeeper.staff_schedule_code, at):
         raise HousekeepingRuleError("an on-duty housekeeper is required")
-    occupied_room_ids = Person.objects.filter(run=run).values_list("location_id", flat=True)
     candidates = list(V3HousekeepingObligation.objects.filter(
         run=run, status=V3HousekeepingObligation.Status.AVAILABLE,
         due_at__lte=at,
-    ).exclude(room_id__in=occupied_room_ids).select_related("room").order_by("due_at", "room__code"))
+    ).select_related("room").order_by("due_at", "room__code"))
     if not candidates:
         raise HousekeepingRuleError("there is no due unoccupied guest room")
     distances = _reachable_distances(run, housekeeper.location_id)
