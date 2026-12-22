@@ -163,7 +163,7 @@ class NarratorOutput(ContractModel):
             knowledge_lines.append(
                 f'You understood a notice to mean: {belief.best_understanding.rstrip()}{punctuation} '
                 f'Your recorded uncertainty is {belief.uncertainty} on a 0-1 scale.')
-        history_lines = [f"Earlier, you chose: {item['selected_option_label']}."
+        history_lines = [f"Earlier, you chose: {item.selected_option_label}."
                          for item in source.recent_history]
         return '\n'.join([self.scene, *knowledge_lines, *history_lines,
                           *[f'- {by_id[key]}' for key in expected], self.question])

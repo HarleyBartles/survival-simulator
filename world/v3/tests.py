@@ -328,9 +328,13 @@ class V3RunCreationTests(TestCase):
 
         try:
             with patch("world.v3.presentation.request_scene", side_effect=narrate):
-                presentation_for(next_first.pk, owner.owner_id, owner.generation)
+                scene = presentation_for(next_first.pk, owner.owner_id, owner.generation)
         finally:
             owner.close()
+        self.assertIsNotNone(scene)
+        self.assertIn("Earlier, you chose: Go to the restaurant for the standard meal.", scene)
+        saved_scene = V3ChoiceRequest.objects.get(pk=next_first.pk).presentation
+        self.assertEqual(saved_scene["source"], "qwen")
         self.assertEqual(qwen_inputs[0]["recent_history"][0]["id"],
                          f"choice:{first_choice.pk}")
         self.assertEqual(qwen_inputs[0]["recent_history"][0]["selected_option_label"],
