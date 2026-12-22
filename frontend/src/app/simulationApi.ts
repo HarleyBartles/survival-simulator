@@ -136,6 +136,8 @@ function isPerson(value: unknown): value is Person {
     && isOptional(item.room_visit, (visit) => hasFields(visit, (record) => isString(record.id)
       && isString(record.room) && isString(record.status) && isString(record.role) && isString(record.response)
       && isNumber(record.requested_at) && (record.deadline_at === undefined || isNumber(record.deadline_at))
+      && (record.visit_id === undefined || isNumber(record.visit_id))
+      && (record.person_id === undefined || isNumber(record.person_id))
       && isStringOrUndefined(record.requester_name)
       && isOptional(record.latest_outcome, (outcome) => hasFields(outcome, (item) => isString(item.outcome))))))
 }
@@ -387,13 +389,14 @@ function clearPendingRunCommandKey(storageKey: string, key: string): void {
   if (localStorage.getItem(storageKey) === key) localStorage.removeItem(storageKey)
 }
 
-async function runCommand(runId: number, action: string): Promise<Record<string, unknown>> {
-  const storageKey = runCommandStorageKey(runId, action)
+async function runCommand(runId: number, action: string, payload: Record<string, unknown> = {},
+                          keySuffix = action): Promise<Record<string, unknown>> {
+  const storageKey = runCommandStorageKey(runId, keySuffix)
   const idempotencyKey = pendingRunCommandKey(storageKey)
   let submission: RunCommandSubmission
   try {
     submission = await requestJson(`/api/runs/${runId}/${action}/`, isRunCommandSubmission, {
-      method: 'POST', body: '{}', headers: { 'Idempotency-Key': idempotencyKey },
+      method: 'POST', body: JSON.stringify(payload), headers: { 'Idempotency-Key': idempotencyKey },
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'advance_in_progress') {
@@ -423,6 +426,13 @@ export async function advanceRun(runId: number): Promise<{ no_future_work?: bool
 
 export function resolveRun(runId: number): Promise<Record<string, unknown>> {
   return runCommand(runId, 'resolve')
+}
+
+export function respondToHousekeeping(runId: number, visitId: number, personId: number,
+                                      response: 'allow' | 'refuse' | 'ignore'): Promise<Record<string, unknown>> {
+  return runCommand(runId, 'resolve', {
+    action: 'housekeeping_consent', visit_id: visitId, person_id: personId, response,
+  }, `housekeeping-${visitId}-${personId}-${response}`)
 }
 
 export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {

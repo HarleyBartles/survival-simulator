@@ -9,7 +9,7 @@ import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
 import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
   getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns,
-  resolveRun as resolveRunRequest } from './app/simulationApi'
+  resolveRun as resolveRunRequest, respondToHousekeeping } from './app/simulationApi'
 import type { EventHistory, EventPlayback, PersonDetail, SimulationRun } from './app/simulationTypes'
 
 function errorMessage(reason: unknown): string {
@@ -169,6 +169,17 @@ export default function App() {
     finally { setBusy(false) }
   }
 
+  const respondToRoomVisit = async (visitId: number, personId: number,
+                                    response: 'allow' | 'refuse' | 'ignore') => {
+    if (!run) return
+    setBusy(true); setError('')
+    try {
+      await respondToHousekeeping(run.id, visitId, personId, response)
+      await loadRun(run.id)
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
+    finally { setBusy(false) }
+  }
+
   const pulse = useCallback(async () => {
     if (!run || playLock.current) return
     playLock.current = true
@@ -316,6 +327,7 @@ export default function App() {
     run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
     runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying}
     pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
+    respondToRoomVisit={respondToRoomVisit}
     freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}
     retryableDecisionCount={retryableDecisionCount} decisions={decisions} activities={activities} floor={floor}
     setFloor={setFloor} selectPerson={selectPerson} selectedId={selectedId} selectedPerson={selectedPerson}

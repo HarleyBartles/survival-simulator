@@ -75,12 +75,15 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
   />
 }
 
-function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
+function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHousekeepingResponse, busy }: {
   person?: SimulationRun['people'][number]
   detail: PersonDetail | null
   onClose: () => void
   runId: number
   onDetailUpdate: (updater: React.SetStateAction<PersonDetail | null>) => void
+  onHousekeepingResponse: (visitId: number, personId: number,
+    response: 'allow' | 'refuse' | 'ignore') => Promise<void>
+  busy: boolean
 }) {
   const queryClient = useQueryClient()
   const [historyLoading, setHistoryLoading] = useState<Record<string, boolean>>({})
@@ -159,6 +162,8 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
   const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
   const activity = person.activity
   const roomVisit = person.room_visit
+  const roomVisitId = roomVisit?.visit_id
+  const roomVisitPersonId = roomVisit?.person_id
   const mealSeatWait = detail?.meal_seat_wait
   const staffSchedule = person.staff_schedule
   const waitLabel = {
@@ -237,6 +242,16 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
         <span>{roomVisit.role === 'requester'
           ? `${roomVisit.status.replaceAll('_', ' ')} · deadline ${formatClock(roomVisit.deadline_at)}`
           : `${roomVisit.response.replaceAll('_', ' ')} · from ${roomVisit.requester_name}`}</span>
+        {roomVisit.role === 'occupant' && ['pending', 'ignored'].includes(roomVisit.response)
+          && roomVisitId !== undefined && roomVisitPersonId !== undefined && <div className="room-visit-actions">
+            <span>The housekeeper is asking to enter. Choose whether to allow access.</span>
+            <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'allow')}
+              disabled={busy}>Allow entry</button>
+            <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'refuse')}
+              disabled={busy}>Refuse entry</button>
+            <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'ignore')}
+              disabled={busy}>Ignore for now</button>
+          </div>}
         {roomVisit.latest_outcome && <span>Latest outcome: {roomVisit.latest_outcome.outcome.replaceAll('_', ' ')}</span>}
       </div>}
     </div>
@@ -263,6 +278,8 @@ interface SimulationPageProps {
   pendingCount: number
   resolve: () => Promise<void>
   advance: () => Promise<void>
+  respondToRoomVisit: (visitId: number, personId: number,
+    response: 'allow' | 'refuse' | 'ignore') => Promise<void>
   error: string
   setError: Dispatch<SetStateAction<string>>
   freshClaimedDecisions: Decision[]
@@ -294,7 +311,7 @@ interface SimulationPageProps {
 }
 export default function SimulationPage(props: SimulationPageProps) {
   const { run, createRun, busy, provider, providerBlocked, runProviderDefinition,
-    playing, setPlaying, pendingCount, resolve, advance, error, setError, freshClaimedDecisions,
+    playing, setPlaying, pendingCount, resolve, advance, respondToRoomVisit, error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
     timelineEvents, selectedPlaybackEvent, playbackCursorIndex, playbackAtStart, playbackAtEnd,
@@ -529,7 +546,7 @@ export default function SimulationPage(props: SimulationPageProps) {
         <aside className="side-column">
           <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} person={selectedPerson}
             detail={selectedPersonDetail} onDetailUpdate={updatePersonDetail}
-            onClose={closePerson} />
+            onHousekeepingResponse={respondToRoomVisit} busy={busy} onClose={closePerson} />
         </aside>
       </div>
       <footer className="app-footer"><span>SIMPY CLOCK · {run.simulation_time}s</span>

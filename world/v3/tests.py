@@ -951,6 +951,11 @@ class V3HousekeepingTests(TestCase):
             visit.refresh_from_db()
             self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
             self.assertEqual(visit.run.simulation_time, visit.arrived_at)
+            detail = self.client.get(reverse("runs:detail", args=[self.run.pk])).json()
+            guest_view = next(person for person in detail["people"] if person["id"] == self.guest.code)
+            self.assertEqual(guest_view["room_visit"]["role"], "occupant")
+            self.assertEqual(guest_view["room_visit"]["response"], "pending")
+            self.assertEqual(guest_view["room_visit"]["visit_id"], visit.pk)
 
             consent = self.client.post(
                 reverse("runs:resolve", args=[self.run.pk]),

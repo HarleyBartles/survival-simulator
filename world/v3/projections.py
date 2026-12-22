@@ -3,13 +3,33 @@
 from world.codex import NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
 from world.history.event_history import _event_payload
 from world.map_layout import marker_grid_for
-from world.models import V3RestaurantOrder
+from world.models import (
+    V3HousekeepingConsent,
+    V3HousekeepingVisit,
+    V3RestaurantOrder,
+)
 from world.time_format import clock_label
 from world.v3.choices import next_choice_available
 
 
 def serialize_run(run):
     people = list(run.people.select_related("location").order_by("id"))
+    access_requests = {
+        consent.occupant_id: consent
+        for consent in V3HousekeepingConsent.objects.filter(
+            visit__run=run, visit__status=V3HousekeepingVisit.Status.ACCESS_PENDING,
+            status__in=(V3HousekeepingConsent.Status.PENDING,
+                        V3HousekeepingConsent.Status.IGNORED),
+        ).select_related("visit__obligation__room", "visit__housekeeper", "occupant")
+    }
+    active_visits = {
+        visit.housekeeper_id: visit
+        for visit in V3HousekeepingVisit.objects.filter(
+            run=run, status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                                 V3HousekeepingVisit.Status.ACCESS_PENDING,
+                                 V3HousekeepingVisit.Status.CLEANING),
+        ).select_related("obligation__room", "housekeeper")
+    }
     locations = list(run.locations.order_by("floor", "y", "x", "code"))
     occupants = {}
     for person in people:
@@ -79,6 +99,33 @@ def serialize_run(run):
         assignment = getattr(person, "v3_room_assignment", None)
         if assignment is not None:
             item["personal_room_code"] = assignment.room.code
+        consent = access_requests.get(person.pk)
+        visit = active_visits.get(person.pk)
+        if consent is not None:
+            request = consent.visit
+            item["room_visit"] = {
+                "id": str(request.pk), "visit_id": request.pk,
+                "person_id": person.pk, "role": "occupant",
+                "room_id": request.obligation.room.code,
+                "room": request.obligation.room.name,
+                "status": request.status,
+                "response": consent.status,
+                "requested_at": request.arrived_at,
+                "deadline_at": request.access_deadline_at,
+                "requester_name": request.housekeeper.name,
+            }
+        elif visit is not None:
+            deadline = (visit.access_deadline_at if visit.access_deadline_at is not None
+                        else visit.cleaning_due_at if visit.cleaning_due_at is not None
+                        else visit.arrived_at)
+            item["room_visit"] = {
+                "id": str(visit.pk), "visit_id": visit.pk,
+                "person_id": person.pk, "role": "requester",
+                "room_id": visit.obligation.room.code,
+                "room": visit.obligation.room.name,
+                "status": visit.status, "response": "",
+                "requested_at": visit.started_at, "deadline_at": deadline,
+            }
         projected_people.append(item)
 
     orders = list(run.v3_restaurant_orders.select_related("person", "table", "cook"))

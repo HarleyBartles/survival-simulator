@@ -80,6 +80,7 @@ const pageProps = {
   pendingCount: 0,
   resolve: vi.fn(async () => {}),
   advance: vi.fn(async () => {}),
+  respondToRoomVisit: vi.fn(async () => {}),
   error: '',
   setError: vi.fn(),
   freshClaimedDecisions: [],
@@ -138,6 +139,29 @@ test('historical run snapshots keep the simulation controls read only', () => {
 
   expect(screen.getByRole('button', { name: /Auto-advance simulation/ })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Next boundary →' })).toBeDisabled()
+})
+
+test('an occupant can answer the visible v3 housekeeping request from the person panel', async () => {
+  const user = userEvent.setup()
+  const respondToRoomVisit = vi.fn(async () => {})
+  const v3Person = {
+    ...person,
+    room_visit: {
+      id: '19', visit_id: 19, person_id: 71, room: 'Guest room 1',
+      status: 'access_pending', role: 'occupant', response: 'pending',
+      requested_at: 110, deadline_at: 410, requester_name: 'Housekeeper 1',
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} selectedPerson={v3Person}
+      respondToRoomVisit={respondToRoomVisit} />
+  </QueryClientProvider>)
+
+  await user.click(screen.getByRole('button', { name: 'Allow entry' }))
+
+  expect(respondToRoomVisit).toHaveBeenCalledWith(19, 71, 'allow')
+  queryClient.clear()
 })
 
 test('person history renders understanding and appends older decisions through the existing page-owned request', async () => {

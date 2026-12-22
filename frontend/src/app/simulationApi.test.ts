@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration,
-  advanceRun, createRun, listDecisionProviders, listRuns, requestJson } from './simulationApi'
+  advanceRun, createRun, listDecisionProviders, listRuns, requestJson,
+  respondToHousekeeping } from './simulationApi'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -23,6 +24,23 @@ test('advance waits for its durable Run command receipt before resolving', async
     method: 'POST', headers: expect.objectContaining({ 'Idempotency-Key': 'idempotency-1' }),
   }))
   expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/runs/17/commands/c-1/', expect.any(Object))
+})
+
+test('housekeeping response is sent as an idempotent fenced resolve command', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'h-1', status: 'queued', created: true }))
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'h-1', status: 'complete',
+      result: { visit_status: 'cleaning' }, error_code: null }))
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('crypto', { randomUUID: () => 'housekeeping-idempotency' })
+
+  await expect(respondToHousekeeping(51, 19, 71, 'allow')).resolves.toEqual({ visit_status: 'cleaning' })
+
+  expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs/51/resolve/', expect.objectContaining({
+    method: 'POST',
+    body: JSON.stringify({ action: 'housekeeping_consent', visit_id: 19, person_id: 71, response: 'allow' }),
+    headers: expect.objectContaining({ 'Idempotency-Key': 'housekeeping-idempotency' }),
+  }))
 })
 
 test('advance surfaces a failed durable Run command instead of reporting success', async () => {
