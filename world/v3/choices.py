@@ -15,7 +15,6 @@ from world.codex import (
     CONTRACT_ID,
     CONTRACT_VERSION,
     INTENTION_DEFINITIONS,
-    MEAL_SERVICE_WINDOWS,
     PRESSURE_DEFINITIONS,
     PRESSURE_DEFERRAL_POLICY,
     SETTING_DEFINITIONS,
@@ -54,6 +53,28 @@ from world.run_runtime_commands import assert_run_lease_locked, complete_run_com
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
 from world.v3.restaurant import start_preparation
+
+
+_V3_UNAVAILABLE_TERMS = {
+    "meal_service_schedule", "meal_service_window", "party_meal_plan",
+    "party_meal_invitation", "party_roster", "party_meal_response",
+    "party_meal_plan_opening", "party_meal_plan_cancellation",
+}
+TERMS = {key: meaning for key, meaning in CODEX.items()
+         if key not in _V3_UNAVAILABLE_TERMS}
+
+
+def _pressure_definitions_for_guest(guest):
+    definitions = dict(PRESSURE_DEFINITIONS)
+    if (guest.hunger_tolerance is not None
+            and guest.hunger_growth_per_hour is not None):
+        definitions[PressureName.HUNGER] = definitions[PressureName.HUNGER].model_copy(
+            update={
+                "offers_at": float(guest.hunger_tolerance),
+                "growth_per_hour": float(guest.hunger_growth_per_hour),
+            },
+        )
+    return definitions
 
 
 async def _choose(provider, packet):
@@ -235,12 +256,12 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
             candidate_ids=[option["id"] for option in options],
             candidate_intentions={option["id"]: IntentionName.DO_WORK.value for option in options},
         ),
-        simulation_time=run.simulation_time, terms=CODEX, person=state,
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
-        meal_service_windows=MEAL_SERVICE_WINDOWS,
         trait_definitions=TRAIT_DEFINITIONS,
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions=INTENTION_DEFINITIONS,
@@ -327,7 +348,8 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
             candidate_ids=[option.id for option in options],
             candidate_intentions={option.id: IntentionName.DO_WORK.value for option in options},
         ),
-        simulation_time=run.simulation_time, terms=CODEX, person=state,
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
@@ -410,10 +432,11 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             candidate_ids=[option.id for option in options],
             candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value for option in options},
         ),
-        simulation_time=run.simulation_time, terms=CODEX, person=state,
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_definitions=_pressure_definitions_for_guest(guest),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={IntentionName.OBTAIN_FOOD:
                                INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
@@ -471,10 +494,11 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             candidate_ids=[option.id],
             candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value},
         ),
-        simulation_time=run.simulation_time, terms=CODEX, person=state,
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_definitions=_pressure_definitions_for_guest(guest),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={IntentionName.OBTAIN_FOOD:
                                INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},

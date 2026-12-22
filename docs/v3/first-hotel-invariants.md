@@ -12,8 +12,8 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 ## Guests and meals
 
 - Each guest receives a persisted stable seeded hunger growth rate in `[0.04000, 0.07000]` per simulated hour and tolerance in `[0.250, 0.550]`.
-- Hunger grows only with committed simulation time, using a persisted exact remainder. A tolerance crossing makes a D1 opportunity available; it does not force the guest to eat.
-- A hungry guest can choose the all-day standard restaurant meal or defer and reconsider after a scheduled interval. Tolerance and current hunger are part of the guest's decision context.
+- Hunger grows only with committed simulation time, using a persisted exact remainder. A tolerance crossing makes a D1 opportunity available; it does not force the guest to eat. The guest's packet uses their persisted tolerance and growth rate in both personal context and the hunger pressure definition, with no conflicting shared threshold.
+- A hungry guest can choose the all-day standard restaurant meal or defer and reconsider after a scheduled interval. Tolerance and current hunger are part of the guest's decision context. V3 D1 packets omit v2 meal-service schedules, meal windows, and party-meal terms; the standard restaurant has no service-window eligibility rule.
 - Eating a ready meal reduces hunger. Starting or completing preparation does not.
 - Restaurant and housekeeping transitions append person-scoped `WorldEvent` records in the same transaction as state changes. Events include choice, actor, location, deadline and outcome facts, with a causal link to that person's prior event where available.
 - Room assignment is durable and is the guest's home location for the meal journey. A guest travels to restaurant seating, chooses the meal, and waits for a qualified cook's choice and preparation.

@@ -198,6 +198,11 @@ class V3RestaurantTests(TestCase):
             {option["id"] for option in choice.packet["options"]},
             {"meal:standard", "defer:hunger"},
         )
+        self.assertEqual(choice.packet["meal_service_windows"], {})
+        self.assertNotIn("meal_service_window", choice.packet["terms"])
+        self.assertNotIn("meal_service_schedule", choice.packet["terms"])
+        self.assertFalse(any(key.startswith("party_meal") or key == "party_roster"
+                             for key in choice.packet["terms"]))
         self.assertIsNone(choice.packet["options"][0]["service_window"])
 
     def test_guest_profile_is_seeded_bounded_and_drives_its_own_choice_packet(self):
@@ -224,6 +229,14 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(
             choice.packet["person"]["needs"]["hunger"],
             float(effective_hunger(guest.hunger, guest.hunger_growth_remainder)),
+        )
+        self.assertEqual(
+            choice.packet["pressure_definitions"]["hunger"]["offers_at"],
+            float(guest.hunger_tolerance),
+        )
+        self.assertEqual(
+            choice.packet["pressure_definitions"]["hunger"]["growth_per_hour"],
+            float(guest.hunger_growth_per_hour),
         )
         self.assertEqual(
             {option["id"] for option in choice.packet["options"]},
@@ -414,6 +427,8 @@ class V3RestaurantTests(TestCase):
             cook_instructions = cook_body["questions"][cook_packet.request_id]["instructions"]
             self.assertIn("active goal", cook_instructions)
             self.assertNotIn("Use each option's stated service window", cook_instructions)
+            self.assertEqual(cook_packet.meal_service_windows, {})
+            self.assertNotIn("meal_service_window", cook_packet.terms)
             advance = self.client.post(
                 reverse("runs:advance", args=[run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-meal-completion",

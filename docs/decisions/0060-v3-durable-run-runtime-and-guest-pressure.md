@@ -16,7 +16,9 @@ For v3 Runs, normal committed decisions update the current Run-owned environment
 
 MySQL recovery snapshots run under explicitly verified `READ COMMITTED` isolation while holding the Run row lock. Every v3 writer that changes the snapshot projection locks Run first. The snapshot captures the persisted simulation time, active domain timers, Run revision, decision-state version, and current owner fencing generation. Environment construction happens after the snapshot transaction commits. Before publishing the reconstructed runtime, the worker rechecks lease ownership and both versions. Boundary commits validate those same tokens and atomically persist SQL effects, clock, and command receipt.
 
-Guest hunger growth is applied only as part of a committed simulation-time boundary. Each guest has persisted, deterministically seeded growth rate and tolerance. Exact integer remainder arithmetic makes partitioned time advances additive. Crossing a guest's tolerance schedules an optional D1 decision; it does not force a meal. Deferral persists a later review time and does not change the guest's activity. Consumption reduces hunger. Reconstructing from SQL does not reapply elapsed time already committed.
+Guest hunger growth is applied only as part of a committed simulation-time boundary. Each guest has persisted, deterministically seeded growth rate and tolerance. Exact integer remainder arithmetic makes partitioned time advances additive. Crossing a guest's tolerance schedules an optional D1 decision; it does not force a meal. Their D1 packet uses their persisted rate and tolerance in the pressure definition instead of exposing the shared v2 threshold and rate. Deferral persists a later review time and does not change the guest's activity. Consumption reduces hunger. Reconstructing from SQL does not reapply elapsed time already committed.
+
+V3 D1 packets omit v2 meal-service schedules, meal windows, and party-meal terms. The standard restaurant is available throughout the simulated day and has no service-window eligibility rule.
 
 ## Consequences
 
