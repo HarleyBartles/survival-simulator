@@ -43,6 +43,7 @@ export interface DecisionSignal {
 }
 export interface SimulationRun {
   id: number
+  execution_version?: string
   status: string
   scenario: string
   seed: number | string

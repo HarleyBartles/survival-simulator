@@ -5,9 +5,9 @@ from pydantic import ValidationError
 
 from world.api.http import _body, _error
 from world.decision import DecisionError
-from world.models import Boundary, Run, RunCommand
+from world.models import Run, RunCommand
 from world.run_runtime_commands import RunCommandConflict, submit_run_command
-from world.services import _require_current_ruleset, serialize_run
+from world.services import serialize_run
 
 
 @csrf_exempt
@@ -198,16 +198,8 @@ def _require_pending_decision_boundary(run):
         ).exists():
             raise DecisionError("resolve_in_progress", "A decision resolve command is already queued or running")
         return
-    _require_v2_execution_available(run)
-    _require_current_ruleset(run)
-    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
-    if boundary is None or boundary.status == Boundary.Status.APPLIED:
-        raise DecisionError("no_pending_boundary", "There is no unapplied decision boundary")
-    if RunCommand.objects.filter(
-            run=run, kind=RunCommand.Kind.RESOLVE,
-            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
-    ).exists():
-        raise DecisionError("resolve_in_progress", "A decision resolve command is already queued or running")
+    raise DecisionError("historical_run_read_only",
+                        "V2 Runs retain historical reads and cannot be advanced or resolved.")
 
 def _require_advanceable(run):
     if run.execution_version == Run.ExecutionVersion.V3:
@@ -217,53 +209,18 @@ def _require_advanceable(run):
         ).exists():
             raise DecisionError("advance_in_progress", "A Run advance command is already queued or running")
         return
-    _require_v2_execution_available(run)
-    _require_current_ruleset(run)
-    if RunCommand.objects.filter(
-            run=run, kind=RunCommand.Kind.ADVANCE,
-            status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
-    ).exists():
-        raise DecisionError("advance_in_progress", "A Run advance command is already queued or running")
-    if run.status == Run.Status.PAUSED:
-        raise DecisionError("run_paused", "Resume the run before advancing it")
-    boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()
-    if boundary and boundary.status not in (Boundary.Status.APPLIED, Boundary.Status.STALE):
-        raise DecisionError("decision_pending", "Resolve the frozen decision boundary before advancing")
+    raise DecisionError("historical_run_read_only",
+                        "V2 Runs retain historical reads and cannot be advanced or resolved.")
 
 def _require_pauseable(run):
-    _require_v2_execution_available(run)
-    _require_current_ruleset(run)
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise DecisionError("historical_run_read_only", "V2 Runs are available for historical reads only.")
+    raise DecisionError("v3_command_unavailable", "Pause is not implemented for v3 Runs yet.")
 
 def _require_resumeable(run, payload):
-    _require_v2_execution_available(run)
-    _require_current_ruleset(run)
-    if run.status != Run.Status.PAUSED:
-        raise DecisionError("run_not_paused", "Pause the run before continuing it")
-    ended = (run.observation_end_seconds is not None
-             and run.simulation_time >= run.observation_end_seconds)
-    if ended and "observation_end_seconds" not in payload:
-        raise DecisionError("observation_window_ended",
-                            "Choose a later observation end or explicitly continue without an end")
-    requested_end = payload.get("observation_end_seconds")
-    if ended and requested_end is not None and (
-            type(requested_end) is not int or requested_end <= run.simulation_time):
-        raise ValueError("observation_end_seconds must be null or a later integer simulation time")
-    if not ended and "observation_end_seconds" in payload:
-        if (run.observation_end_seconds is not None
-                and requested_end != run.observation_end_seconds):
-            raise DecisionError("observation_window_active",
-                                "An observation end can change only after its boundary is reached")
-        if run.observation_end_seconds is None and requested_end is not None and (
-                type(requested_end) is not int or requested_end <= run.simulation_time):
-            raise ValueError("observation_end_seconds must be null or a later integer simulation time")
-
-
-def _require_v2_execution_available(run):
-    if run.execution_version != Run.ExecutionVersion.V2:
-        raise DecisionError(
-            "execution_version_unavailable",
-            "V3 execution is not available for this Run yet; historical reads remain available",
-        )
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise DecisionError("historical_run_read_only", "V2 Runs are available for historical reads only.")
+    raise DecisionError("v3_command_unavailable", "Resume is not implemented for v3 Runs yet.")
 
 @require_http_methods(["GET"])
 def run_command_status(request, run_id, command_id):

@@ -18,7 +18,6 @@ from world.run_runtime_commands import (
     release_run_lease,
     renew_run_lease,
 )
-from world.services import advance_run, continue_run, create_run_runtime, resolve_decisions
 
 
 class RunRuntimeWorker:
@@ -145,57 +144,10 @@ class RunRuntimeWorker:
                 "execution_version_unavailable",
                 "This v3 command is not implemented yet",
             )
-        if command.kind == RunCommand.Kind.ADVANCE:
-            if self.runtime is None:
-                self.runtime = create_run_runtime(
-                    run, owner_id=self.owner_id, fencing_generation=self.generation,
-                )
-            result = advance_run(
-                run, runtime=self.runtime, owner_id=self.owner_id,
-                fencing_generation=self.generation, command_id=command.pk,
-            )
-            return result
-        if command.kind == RunCommand.Kind.RESOLVE:
-            result = resolve_decisions(
-                run, runtime_owner_id=self.owner_id, fencing_generation=self.generation,
-                command_id=command.pk,
-            )
-            if self.runtime is not None:
-                self.runtime.invalidate()
-                self.runtime = None
-            return result
-        if command.kind == RunCommand.Kind.PAUSE:
-            from django.db import transaction
-            from world.run_runtime_commands import assert_run_lease_locked
-
-            with transaction.atomic():
-                current_run = Run.objects.select_for_update().get(pk=self.run_id)
-                assert_run_lease_locked(self.run_id, self.owner_id, self.generation)
-                current_run.status = Run.Status.PAUSED
-                current_run.save(update_fields=["status"])
-                result = {"id": current_run.pk, "status": current_run.status}
-                from world.run_runtime_commands import complete_run_command_locked
-                complete_run_command_locked(
-                    current_run, command.pk, self.owner_id, self.generation, result,
-                )
-            if self.runtime is not None:
-                self.runtime.invalidate()
-                self.runtime = None
-            return result
-        if command.kind == RunCommand.Kind.RESUME:
-            result = continue_run(
-                run, runtime_owner_id=self.owner_id,
-                fencing_generation=self.generation,
-                command_id=command.pk,
-                **command.payload,
-            )
-            if self.runtime is not None:
-                self.runtime.invalidate()
-                self.runtime = None
-            return {"id": result.pk, "status": result.status,
-                    "simulation_time": result.simulation_time,
-                    "observation_end_seconds": result.observation_end_seconds}
-        raise ValueError("Unknown Run command")
+        raise DecisionError(
+            "historical_run_read_only",
+            "V2 Runs retain historical reads and no longer enter an execution worker.",
+        )
 
     def close(self):
         self._stop_heartbeat.set()

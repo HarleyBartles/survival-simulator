@@ -254,17 +254,12 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
 interface SimulationPageProps {
   run: SimulationRun | null
   createRun: () => Promise<void>
-  cleaningDurationOptions: number[]
-  updateCleaningSetting: (seconds: number) => Promise<void>
-  receptionServiceCapacityOptions: number[]
-  updateReceptionServiceCapacity: (capacity: number) => Promise<void>
   busy: boolean
   provider: string
   providerBlocked: boolean | undefined
   runProviderDefinition: ProviderDefinition | undefined
   playing: boolean
   setPlaying: Dispatch<SetStateAction<boolean>>
-  togglePause: () => Promise<void>
   pendingCount: number
   resolve: () => Promise<void>
   advance: () => Promise<void>
@@ -298,9 +293,8 @@ interface SimulationPageProps {
   loadOlderEvents: () => Promise<void>
 }
 export default function SimulationPage(props: SimulationPageProps) {
-  const { run, createRun, cleaningDurationOptions, updateCleaningSetting,
-    receptionServiceCapacityOptions, updateReceptionServiceCapacity, busy, provider, providerBlocked, runProviderDefinition,
-    playing, setPlaying, togglePause, pendingCount, resolve, advance, error, setError, freshClaimedDecisions,
+  const { run, createRun, busy, provider, providerBlocked, runProviderDefinition,
+    playing, setPlaying, pendingCount, resolve, advance, error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
     timelineEvents, selectedPlaybackEvent, playbackCursorIndex, playbackAtStart, playbackAtEnd,
@@ -309,20 +303,19 @@ export default function SimulationPage(props: SimulationPageProps) {
   return <SimulationPageFrame aria-label="Simulation">{!run ? <section className="welcome panel">
       <div className="eyebrow">DISCRETE EVENT HOTEL MODEL</div>
       <h1>A small world,<br />under pressure.</h1>
-      <p>Build a procedurally generated hotel, seed the start-of-evening history, and inspect what each person knows and chooses.</p>
-      <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>Create a 12-person run <span>→</span></button>
+      <p>Start a seeded first hotel, then follow guest meals and housekeeping as people make choices and move through the day.</p>
+      <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>Create a first-hotel run <span>→</span></button>
       <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>LOCAL SYSTEM ONE · HOSTED JEV FALLBACK</span></div>
     </section> : <>
       <section className="run-strip">
         <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider} · {run.meal_slot_capacity} SLOTS · {run.meal_preparation_seconds / 60} MIN/ORDER</div>
-          <h1>Storm shelter</h1></div>
+          <h1>First hotel</h1></div>
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
         <div className="run-controls">
           <button className="control-button play-button" onClick={() => setPlaying(!playing)} disabled={busy || run.status === 'complete'}>
             {playing ? 'Ⅱ Pause auto-advance' : '▶ Auto-advance simulation'}
           </button>
-          <button className="control-button" onClick={togglePause} disabled={busy}>{run.status === 'paused' ? 'Resume' : 'Pause'}</button>
           <button className="control-button" onClick={pendingCount ? resolve : advance}
             disabled={busy || playing || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
             {busy ? 'Working…' : retryableDecisionCount ? `Resolve ${retryableDecisionCount} decisions`
@@ -331,25 +324,6 @@ export default function SimulationPage(props: SimulationPageProps) {
           </button>
         </div>
       </section>
-
-      {run.status === 'ready' && <section className="panel sandbox-settings">
-        <label className="count-wrap">Sandbox setting: guest room cleaning duration
-          <select value={run.guest_room_cleaning_seconds} disabled={busy}
-            onChange={(event) => updateCleaningSetting(Number(event.target.value))}>
-            {cleaningDurationOptions.map((value) =>
-              <option key={value} value={value}>{value / 60} minutes per room</option>)}
-          </select>
-        </label>
-        <label className="count-wrap">Sandbox setting: concurrent reception services
-          <select value={run.reception_service?.capacity ?? 1} disabled={busy}
-            onChange={(event) => updateReceptionServiceCapacity(Number(event.target.value))}>
-            {receptionServiceCapacityOptions.map((value) =>
-              <option key={value} value={value}>{value} service slot{value === 1 ? '' : 's'}</option>)}
-          </select>
-        </label>
-        <small>Frozen when the Run starts. The 10 minute default is not calibrated.</small>
-        <small>Reception capacity is a maximum; available staff and actual requests still determine service.</small>
-      </section>}
 
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
       {(run?.decision_input_signals || []).length > 0 && <section className="repeat-input-panel"

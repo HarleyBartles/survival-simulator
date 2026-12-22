@@ -33,6 +33,27 @@ from world.run_runtime_worker import RunRuntimeWorker
 
 
 class V3RunCreationTests(TestCase):
+    def test_historical_v2_run_remains_readable_but_cannot_reenter_execution(self):
+        run = Run.objects.create(seed=81, scenario="historical-storm")
+
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="historical-v2-advance",
+        )
+        resolve = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="historical-v2-resolve",
+        )
+
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(detail.json()["id"], run.pk)
+        self.assertEqual(advance.status_code, 409, advance.json())
+        self.assertEqual(advance.json()["error"], "historical_run_read_only")
+        self.assertEqual(resolve.status_code, 409, resolve.json())
+        self.assertEqual(resolve.json()["error"], "historical_run_read_only")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
     def test_declared_rota_proves_qualified_coverage_across_both_shifts_and_breaks(self):
         validate_cook_coverage(COOK_ROTA)
         for second in range(0, 86_400, 60):

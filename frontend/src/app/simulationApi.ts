@@ -44,7 +44,6 @@ export interface ScenarioConfiguration {
 }
 
 export type PersonHistoryStream = 'decisions' | 'activities' | 'events'
-export type SimulationAction = 'pause' | 'resume'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -170,6 +169,7 @@ function isPlaybackEvent(value: unknown): value is PlaybackEvent {
 
 function isSimulationRun(value: unknown): value is SimulationRun {
   return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
+    && isOptional(item.execution_version, isString)
     && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
     && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds)
     && isNumber(item.guest_room_cleaning_seconds) && isString(item.clock)
@@ -331,17 +331,29 @@ export function getRun(runId: number): Promise<SimulationRun> {
 }
 
 export function createRun(request: Record<string, string | number | boolean>): Promise<SimulationRun> {
-  return requestJson('/api/runs/', isSimulationRun, { method: 'POST', body: JSON.stringify(request) })
-}
-
-export function updateRunCleaningSetting(runId: number, seconds: number): Promise<SimulationRun> {
-  return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
-    { method: 'POST', body: JSON.stringify({ guest_room_cleaning_seconds: seconds }) })
-}
-
-export function updateRunReceptionCapacity(runId: number, capacity: number): Promise<SimulationRun> {
-  return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
-    { method: 'POST', body: JSON.stringify({ reception_service_capacity: capacity }) })
+  const guestCount = typeof request.person_count === 'number' ? Math.max(1, request.person_count) : 12
+  const seed = typeof request.seed === 'number' ? request.seed : Date.now() % 2_147_483_647
+  return requestJson('/api/runs/v3/', isSimulationRun, {
+    method: 'POST',
+    body: JSON.stringify({
+      provider: typeof request.provider === 'string' ? request.provider : 'scripted',
+      start: {
+        code: `first-hotel-${seed}`,
+        start_time: 18 * 60 * 60,
+        guest_count: guestCount,
+        cook_count: 4,
+        housekeeper_count: 2,
+      },
+      settings: {
+        meal_preparation_seconds: typeof request.meal_preparation_seconds === 'number'
+          ? request.meal_preparation_seconds : 900,
+        room_cleaning_seconds: typeof request.guest_room_cleaning_seconds === 'number'
+          ? request.guest_room_cleaning_seconds : 600,
+        restaurant_tables: Math.max(1, Math.min(8, Math.ceil(guestCount / 2))),
+        seed,
+      },
+    }),
+  })
 }
 
 interface RunCommandSubmission { command_id: string; status: string; created: boolean }
@@ -410,10 +422,6 @@ export async function advanceRun(runId: number): Promise<{ no_future_work?: bool
 
 export function resolveRun(runId: number): Promise<Record<string, unknown>> {
   return runCommand(runId, 'resolve')
-}
-
-export function setRunPaused(runId: number, action: SimulationAction): Promise<Record<string, unknown>> {
-  return runCommand(runId, action)
 }
 
 export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {

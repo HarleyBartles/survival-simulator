@@ -8,6 +8,7 @@ import type { SimulationRun } from './app/simulationTypes'
 
 const run: SimulationRun = {
   id: 42,
+  execution_version: 'v3',
   status: 'running',
   scenario: 'storm_hotel',
   seed: 1,
@@ -62,10 +63,10 @@ test('simulation shell and its single playback loop survive dashboard navigation
     const url = String(input)
     const method = init?.method || 'GET'
     calls.push({ url, method })
-    if (url === '/api/runs/' && method === 'POST') {
+    if (url === '/api/runs/v3/' && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       createBodies.push(body)
-      currentRun = { ...run, id: 43, status: 'ready', guest_room_cleaning_seconds: Number(body.guest_room_cleaning_seconds) }
+      currentRun = { ...run, id: 43, status: 'ready' }
       return jsonResponse(currentRun)
     }
     if (url === '/api/runs/43/sandbox-settings/' && method === 'POST') {
@@ -130,21 +131,16 @@ test('simulation shell and its single playback loop survive dashboard navigation
       expect(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).toBeEnabled()
       expect(within(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).getByRole('option', { name: 'Scripted' })).toBeInTheDocument()
       expect(within(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).getByRole('option', { name: /Local System One/ })).toBeInTheDocument()
-      expect(screen.getByRole('combobox', { name: /SCENARIO/ })).toBeEnabled()
-      expect(within(screen.getByRole('combobox', { name: /SCENARIO/ })).getByRole('option', { name: 'Ratio-scaled roster' })).toBeInTheDocument()
-      expect(screen.getByRole('combobox', { name: /COOK SLOTS/ })).toBeEnabled()
-      expect(within(screen.getByRole('combobox', { name: /COOK SLOTS/ })).getByRole('option', { name: '2 per cook' })).toHaveValue('2')
+      expect(screen.getByLabelText('Run start')).toHaveValue('First hotel · 18:00')
+      expect(screen.getByRole('combobox', { name: /GUESTS/ })).toBeEnabled()
       expect(within(screen.getByRole('combobox', { name: /PREP TIME/ })).getByRole('option', { name: '10 min/order' })).toHaveValue('600')
       expect(within(screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ })).getAllByRole('option')).toHaveLength(3)
-      expect(within(screen.getByRole('combobox', { name: /RECEPTION SERVICE SLOTS/ })).getAllByRole('option')).toHaveLength(2)
     })
-    await user.selectOptions(screen.getByRole('combobox', { name: 'SCENARIO' }), 'management_coverage_control')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'STAFF BEDROOMS' }), '6')
-    expect(screen.getByRole('checkbox', { name: /TIME-SHARE STAFF ROOMS/ })).toBeInTheDocument()
-    await user.click(screen.getByRole('checkbox', { name: /TIME-SHARE STAFF ROOMS/ }))
+    await user.selectOptions(screen.getByRole('combobox', { name: /GUESTS/ }), '4')
     await user.type(screen.getByRole('spinbutton', { name: /SEED/ }), '7315')
+    await user.selectOptions(screen.getByRole('combobox', { name: /PREP TIME/ }), '600')
     await user.selectOptions(screen.getByLabelText('RUN'), '42')
-    expect(await screen.findByRole('heading', { name: 'Storm shelter' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'First hotel' })).toBeVisible()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     fireEvent.click(screen.getByRole('button', { name: /Auto-advance simulation/ }))
     await user.click(screen.getByRole('link', { name: 'Dashboard' }))
@@ -154,10 +150,11 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(advanceCalls).toBe(1)
     await user.click(screen.getByRole('link', { name: 'Simulation' }))
     await act(async () => { await vi.advanceTimersByTimeAsync(650) })
-    expect(await screen.findByRole('heading', { name: 'Storm shelter' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'First hotel' })).toBeVisible()
     expect(screen.getByRole('combobox', { name: 'RUN' })).toHaveValue('42')
     expect(calls.filter((call) => call.url.endsWith('/advance/'))).toHaveLength(2)
     expect(calls.filter((call) => call.url.startsWith('/api/manager-dashboard/') && call.method !== 'GET')).toHaveLength(0)
+    expect(screen.queryByRole('combobox', { name: /Sandbox setting: guest room cleaning duration/ })).toBeNull()
     const cleaningDurationSelect = screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ })
     await waitFor(() => {
       expect(cleaningDurationSelect).toBeEnabled()
@@ -167,18 +164,14 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(cleaningDurationSelect).toHaveValue('900')
     await user.click(screen.getByRole('button', { name: /New simulation/ }))
     expect(await screen.findByRole('option', { name: /Run 43/ })).toBeInTheDocument()
-    expect(createBodies[0]).toMatchObject({
-      scenario: 'management_coverage_control',
-      person_count: 112,
-      staff_room_count: 6,
-      staff_room_time_sharing_enabled: true,
-      seed: 7315,
-      guest_room_cleaning_seconds: 900,
+    expect(createBodies[0]).toEqual({
+      provider: 'jev',
+      start: { code: 'first-hotel-7315', start_time: 64800, guest_count: 4,
+        cook_count: 4, housekeeper_count: 2 },
+      settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900,
+        restaurant_tables: 2, seed: 7315 },
     })
-    await user.selectOptions(screen.getByRole('combobox', {
-      name: /Sandbox setting: guest room cleaning duration/,
-    }), '300')
-    expect(settingBodies).toEqual([{ guest_room_cleaning_seconds: 300 }])
+    expect(settingBodies).toEqual([])
     view.unmount()
     const directClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const directView = render(<QueryClientProvider client={directClient}><MemoryRouter initialEntries={['/dashboard']}>
