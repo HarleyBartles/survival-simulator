@@ -104,6 +104,24 @@ def _enqueue_run_command(request, run, kind, payload, *, validate=None):
             "created": created}
 
 def _require_pending_decision_boundary(run):
+    if run.execution_version == Run.ExecutionVersion.V3:
+        from world.models import V3ChoiceRequest, V3RestaurantOrder
+
+        has_choice = V3ChoiceRequest.objects.filter(
+            run=run, status__in=(V3ChoiceRequest.Status.FROZEN,
+                                 V3ChoiceRequest.Status.ANSWERED),
+        ).exists()
+        has_seated_diner = V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.SEATED,
+        ).exists()
+        if not has_choice and not has_seated_diner:
+            raise DecisionError("no_pending_boundary", "There is no v3 owner choice to resolve")
+        if RunCommand.objects.filter(
+                run=run, kind=RunCommand.Kind.RESOLVE,
+                status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+        ).exists():
+            raise DecisionError("resolve_in_progress", "A decision resolve command is already queued or running")
+        return
     _require_v2_execution_available(run)
     _require_current_ruleset(run)
     boundary = Boundary.objects.filter(run=run).order_by("-sequence").first()

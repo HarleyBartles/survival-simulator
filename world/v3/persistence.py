@@ -79,6 +79,12 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
         age=40, gender="unspecified", location=locations["lobby"],
     )
+    head_chef = Person.objects.create(
+        run=run, code="staff-head-chef", name="Head chef", role=Person.Role.STAFF,
+        job_code=StaffJobName.HEAD_CHEF.value,
+        staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
+        supervisor=manager, age=40, gender="unspecified", location=locations["kitchen"],
+    )
     for index in range(1, start.guest_count + 1):
         room = locations[f"room-{index:03d}"]
         guest = Person.objects.create(
@@ -107,7 +113,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
-            supervisor=manager, age=30, gender="unspecified", location=locations["kitchen"],
+            supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
         )
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)

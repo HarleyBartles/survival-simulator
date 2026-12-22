@@ -103,6 +103,14 @@ class RunRuntimeWorker:
                     fencing_generation=self.generation, command_id=command.pk,
                 )
                 return result
+            if command.kind == RunCommand.Kind.RESOLVE:
+                from world.v3.worker import resolve_cook_one
+
+                self.runtime, result = resolve_cook_one(
+                    run, runtime=self.runtime, owner_id=self.owner_id,
+                    fencing_generation=self.generation, command_id=command.pk,
+                )
+                return result
             raise DecisionError(
                 "execution_version_unavailable",
                 "This v3 command is not implemented yet",

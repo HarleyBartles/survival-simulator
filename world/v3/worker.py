@@ -2,9 +2,12 @@
 
 from world.decision import DecisionError
 from world.models import Run, V3RestaurantOrder
+from world.models import Person, V3ChoiceRequest
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.restaurant_runtime import restore_preparations
 from world.v3.runtime import RunIdentity, RunRuntime
+from world.v3.choices import apply_cook_choice, freeze_cook_choice, resolve_frozen_choice
+from world.v3.hotel import cook_is_available
 
 
 def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_generation,
@@ -34,4 +37,49 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         fencing_generation=fencing_generation, command_id=command_id,
         attended_order_ids=attended,
     )
+    return runtime, result
+
+
+def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                     fencing_generation, command_id: int):
+    """Resolve one cook's frozen D1 work choice and deliver its committed timer."""
+    choice = V3ChoiceRequest.objects.filter(
+        run=run, person__job_code="cook",
+        status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
+        source_revision=run.revision,
+    ).order_by("created_at", "person__code").first()
+    if choice is None:
+        cooks = Person.objects.filter(
+            run=run, role=Person.Role.STAFF, job_code="cook", location__code="kitchen",
+        ).select_related("location").order_by("code")
+        cook = next((person for person in cooks
+                     if cook_is_available(person.staff_schedule_code, run.simulation_time)), None)
+        if cook is None:
+            raise DecisionError("no_eligible_cook", "There is no on-duty cook in the kitchen")
+        choice = freeze_cook_choice(run.pk, cook.pk)
+    resolved = (resolve_frozen_choice(choice.pk)
+                if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
+    applied, order, result = apply_cook_choice(
+        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = RunRuntime(
+            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
+            run.simulation_time,
+        )
+        restore_preparations(runtime, Run.objects.get(pk=run.pk))
+    else:
+        try:
+            runtime.schedule_order(order.pk, order.preparation_due_at)
+            runtime.identity = RunIdentity(
+                run.pk, result["revision"], str(owner_id), fencing_generation,
+            )
+        except Exception:
+            runtime.invalidate()
+            runtime = RunRuntime(
+                RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
+                run.simulation_time,
+            )
+            restore_preparations(runtime, Run.objects.get(pk=run.pk))
     return runtime, result

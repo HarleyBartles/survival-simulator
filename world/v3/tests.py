@@ -2,6 +2,7 @@ from django.test import TestCase
 from django.urls import reverse
 from uuid import uuid4
 import json
+from unittest.mock import patch
 
 from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3RestaurantOrder
 from world.decision import DecisionError
@@ -11,7 +12,12 @@ from world.v3.persistence import commit_preparation_boundary, create_run
 from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
 from world.v3.restaurant_runtime import restore_preparations
 from world.v3.runtime import RunIdentity, RunRuntime
-from world.v3.choices import freeze_choice, resolve_frozen_choice
+from world.v3.choices import (
+    apply_cook_choice,
+    freeze_choice,
+    freeze_cook_choice,
+    resolve_frozen_choice,
+)
 from world.test_decision import packet as valid_d1_packet
 from world.run_runtime_worker import RunRuntimeWorker
 
@@ -107,7 +113,8 @@ class V3RunCreationTests(TestCase):
         run = Run.objects.get(pk=response.json()["id"])
         self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
         self.assertEqual(run.simulation_time, 70000)
-        self.assertEqual(run.people.count(), 8)
+        self.assertEqual(run.people.count(), 9)
+        self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
         self.assertEqual(run.v3_guest_room_assignments.count(), 2)
         detail = self.client.get(reverse("runs:detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())
@@ -177,6 +184,100 @@ class V3RestaurantTests(TestCase):
     def test_cook_cannot_start_preparation_during_their_scheduled_break(self):
         with self.assertRaises(RestaurantRuleError):
             start_preparation(self.first.pk, self.cook.pk, 72000, 15)
+
+    def test_cook_d1_choice_is_frozen_resolved_and_applied_to_real_order(self):
+        run = create_run(
+            HotelStart("cook-choice-test", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=119),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 30)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="v3-cook-choice-resolve",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime is not None and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        prepared = V3RestaurantOrder.objects.get(pk=order.pk)
+        prepared.refresh_from_db()
+        choice = V3ChoiceRequest.objects.get(run=run, person=cook)
+        command = RunCommand.objects.get(command_id=response.json()["command_id"])
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(prepared.pk, order.pk)
+        self.assertEqual(prepared.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(prepared.cook_id, cook.pk)
+        self.assertEqual(prepared.preparation_due_at,
+                         run.simulation_time + run.meal_preparation_seconds)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result["prepared_order_id"], order.pk)
+        self.assertTrue(retained)
+
+    def test_worker_applies_saved_cook_answer_without_resubmitting_provider(self):
+        run = create_run(
+            HotelStart("cook-answer-recovery", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=120),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 30)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        answered = resolve_frozen_choice(freeze_cook_choice(run.pk, cook.pk).pk)
+        self.assertEqual(answered.status, V3ChoiceRequest.Status.ANSWERED)
+
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="v3-cook-choice-recover-answer",
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch("world.v3.worker.resolve_frozen_choice",
+                       side_effect=AssertionError("provider must not be called twice")):
+                self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        order.refresh_from_db()
+        self.assertEqual(response.status_code, 202, response.json())
+        self.assertEqual(order.status, V3RestaurantOrder.Status.PREPARING)
+
+    def test_cook_choice_is_staled_when_cook_leaves_before_application(self):
+        run = create_run(
+            HotelStart("stale-cook-choice", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=121),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 30)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        choice = resolve_frozen_choice(freeze_cook_choice(run.pk, cook.pk).pk)
+        cook.location = run.locations.get(code="lobby")
+        cook.save(update_fields=["location"])
+
+        with self.assertRaisesMessage(DecisionError, "cook, or diner changed"):
+            apply_cook_choice(choice.pk)
+
+        choice.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.STALE)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
 
     def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
         started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
