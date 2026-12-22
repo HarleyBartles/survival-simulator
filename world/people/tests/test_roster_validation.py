@@ -189,7 +189,7 @@ class StaffRosterCoverageTests(SimpleTestCase):
             content_type="application/json",
         )
 
-        with patch("world.runs.setup.views.create_run") as create_run:
+        with patch("world.v3.persistence.create_run") as create_run:
             response = validate_staff_roster(request)
             create_run.assert_not_called()
         payload = json.loads(response.content)
