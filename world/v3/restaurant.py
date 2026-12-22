@@ -49,7 +49,7 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
     assignment = guest.v3_room_assignment
     if at != run.simulation_time or guest.location_id != assignment.room_id:
         raise RestaurantRuleError("restaurant travel must begin from the guest's assigned room at the Run clock")
-    if patience_seconds <= 0 or meal_choice not in {"stew", "vegetable_plate", "roast_chicken"}:
+    if patience_seconds <= 0 or meal_choice != "standard":
         raise RestaurantRuleError("restaurant patience and meal choice must be valid")
     route, travel_seconds = _shortest_route(run, guest.location_id,
                                             run.locations.get(code="restaurant").pk)
@@ -68,8 +68,12 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
 
 @transaction.atomic
 def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
-    order = V3RestaurantOrder.objects.select_for_update().select_related("run", "person").get(pk=order_id)
-    _require_v3(order.run)
+    initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    order = V3RestaurantOrder.objects.select_for_update().select_related("person").get(
+        pk=order_id, run=run,
+    )
+    _require_v3(run)
     if (order.status != V3RestaurantOrder.Status.TRAVELLING
             or order.arrival_due_at != at):
         raise RestaurantRuleError("guest travel completes only at its original arrival time")
@@ -117,8 +121,10 @@ def _shortest_route(run: Run, origin_id: int, target_id: int):
 
 @transaction.atomic
 def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3RestaurantOrder:
-    order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
-    _require_v3(order.run)
+    initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
+    _require_v3(run)
     if order.status != V3RestaurantOrder.Status.SEATED:
         raise RestaurantRuleError("only a seated diner can start preparation")
     cook = Person.objects.select_for_update().filter(
@@ -139,8 +145,10 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3
 
 @transaction.atomic
 def leave(order_id: int, at: int) -> list[int]:
-    order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
-    _require_v3(order.run)
+    initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
+    _require_v3(run)
     if order.status == V3RestaurantOrder.Status.PREPARING:
         order.table = None
         order.save(update_fields=["table"])
@@ -150,7 +158,7 @@ def leave(order_id: int, at: int) -> list[int]:
         order.save(update_fields=["status", "table"])
     else:
         raise RestaurantRuleError("order cannot leave from its current state")
-    return allocate_waiters(order.run, at)
+    return allocate_waiters(run, at)
 
 
 @transaction.atomic
@@ -178,8 +186,12 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
 
 @transaction.atomic
 def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3RestaurantOrder:
-    order = V3RestaurantOrder.objects.select_for_update().select_related("run").get(pk=order_id)
-    _require_v3(order.run)
+    initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    order = V3RestaurantOrder.objects.select_for_update().select_related("person__location").get(
+        pk=order_id, run=run,
+    )
+    _require_v3(run)
     if order.status != V3RestaurantOrder.Status.PREPARING or order.preparation_due_at != at:
         raise RestaurantRuleError("preparation may settle only at its original due time")
     diner_present = order.person.location.code == "restaurant"

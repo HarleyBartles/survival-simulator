@@ -159,48 +159,9 @@ def _enqueue_run_command(request, run, kind, payload, *, validate=None):
 
 def _require_pending_decision_boundary(run):
     if run.execution_version == Run.ExecutionVersion.V3:
-        from world.codex import PRESSURE_DEFINITIONS, PressureName
-        from world.models import Person, V3ChoiceRequest, V3RestaurantOrder
+        from world.v3.choices import next_choice_available
 
-        has_choice = V3ChoiceRequest.objects.filter(
-            run=run, status__in=(V3ChoiceRequest.Status.FROZEN,
-                                 V3ChoiceRequest.Status.ANSWERED),
-        ).exists()
-        has_seated_diner = V3RestaurantOrder.objects.filter(
-            run=run, status=V3RestaurantOrder.Status.SEATED,
-        ).exists()
-        available_housekeepers = run.people.filter(
-            role=Person.Role.STAFF, job_code="housekeeper",
-        ).select_related("location")
-        from world.v3.housekeeping import housekeeper_is_available
-
-        active_housekeepers = set(run.v3_housekeeping_visits.filter(
-            status__in=("travelling", "access_pending", "cleaning"),
-        ).values_list("housekeeper_id", flat=True))
-        can_accept_housekeeping = any(
-            housekeeper.pk not in active_housekeepers
-            and housekeeper_is_available(housekeeper.staff_schedule_code, run.simulation_time)
-            for housekeeper in available_housekeepers
-        )
-        has_housekeeping_demand = can_accept_housekeeping and run.v3_housekeeping_obligations.filter(
-            status="available", due_at__lte=run.simulation_time,
-        ).exists()
-        has_guest_demand = any(
-            guest.location_id == guest.v3_room_assignment.room_id
-            and guest.hunger >= PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
-            and not V3RestaurantOrder.objects.filter(
-                run=run, person=guest,
-                status__in=(V3RestaurantOrder.Status.TRAVELLING,
-                            V3RestaurantOrder.Status.WAITING,
-                            V3RestaurantOrder.Status.SEATED,
-                            V3RestaurantOrder.Status.PREPARING,
-                            V3RestaurantOrder.Status.READY),
-            ).exists()
-            for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).select_related(
-                "location", "v3_room_assignment",
-            )
-        )
-        if not has_choice and not has_seated_diner and not has_guest_demand and not has_housekeeping_demand:
+        if not next_choice_available(run):
             raise DecisionError("no_pending_boundary", "There is no v3 owner choice to resolve")
         if RunCommand.objects.filter(
                 run=run, kind=RunCommand.Kind.RESOLVE,

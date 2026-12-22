@@ -36,6 +36,8 @@ class PressureName(StrEnum):
 
 class ActivityName(StrEnum):
     EAT = "eat"
+    ORDER_STANDARD_MEAL = "order_standard_meal"
+    CONSUME_STANDARD_MEAL = "consume_standard_meal"
     PRE_SERVICE_MEAL_WAIT = "pre_service_meal_wait"
     DRINK_WATER = "drink_water"
     TRAVEL_TO_WATER_SOURCE = "travel_to_water_source"
@@ -1031,6 +1033,19 @@ PRESSURE_DEFINITIONS = {
 }
 
 ACTIVITY_DEFINITIONS = {
+    ActivityName.ORDER_STANDARD_MEAL: ActivityDefinition(
+        pressure=PressureName.HUNGER, duration_seconds=1, effect={},
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        verb="Get a standard meal", local_label="Get a meal at the restaurant",
+        remote_label="Get a meal at {location}",
+    ),
+    ActivityName.CONSUME_STANDARD_MEAL: ActivityDefinition(
+        pressure=PressureName.HUNGER, duration_seconds=1,
+        effect={PressureName.HUNGER: -0.75},
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        verb="Eat the prepared meal", local_label="Eat the prepared meal",
+        remote_label="Eat the prepared meal at {location}",
+    ),
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
                                          effect={PressureName.HUNGER: -0.75}, verb="Eat",
                                          shared_resource=ActivityResourceName.SEAT,
@@ -1587,6 +1602,8 @@ class PersonState(TypedModel):
     is_asleep: StrictBool = Field(default=False, exclude=True)
     known_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
+    pressure_tolerances: dict[PressureName, NormalizedScalar] = Field(default_factory=dict)
+    pressure_growth_per_hour: dict[PressureName, float] = Field(default_factory=dict)
     traits: dict[str, NormalizedScalar]
     intention: IntentionName | None = None
     activity_id: str | None = None
@@ -1597,6 +1614,21 @@ class PersonState(TypedModel):
     def declared_needs_only(cls, values):
         if not set(values).issubset({item.value for item in PressureName}):
             raise ValueError("person needs must use declared pressure names")
+        return values
+
+    @field_validator("pressure_tolerances")
+    @classmethod
+    def declared_pressure_tolerances_only(cls, values):
+        if not set(values).issubset(set(PressureName)):
+            raise ValueError("person pressure tolerances must use declared pressure names")
+        return values
+
+    @field_validator("pressure_growth_per_hour")
+    @classmethod
+    def declared_pressure_growth_only(cls, values):
+        if (not set(values).issubset(set(PressureName))
+                or any(not 0 <= rate <= 1 for rate in values.values())):
+            raise ValueError("person pressure growth must use declared pressure names and bounded rates")
         return values
 
     @field_validator("traits")
@@ -2438,7 +2470,9 @@ class DecisionPacket(TypedModel):
                                     if isinstance(candidate, PressureDeferralOption)]
                 if (len(self.options) != 2 or len(deferral_options) != 1 or len(activity_options) != 1
                         or self.person.needs.get(option.pressure.value, 0)
-                        < self.pressure_definitions[option.pressure].offers_at
+                        < self.person.pressure_tolerances.get(
+                            option.pressure, self.pressure_definitions[option.pressure].offers_at,
+                        )
                         or self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).review_at
                         not in (None, self.simulation_time)):
                     raise ValueError("pressure deferral requires exactly two choices and one eligible activity "

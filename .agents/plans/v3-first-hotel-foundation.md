@@ -1,20 +1,20 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Base: `a3c9f2a92a08e48e6703865bd5562245234d4de0`
+- Base: `44c8485b` (current implementation head at plan refresh)
 
 ## Outcome
 
-Deliver the first coherent v3 path inside Django/React: a declared seeded hotel, a fenced Run owner with one retained SimPy environment, durable decision boundaries and recovery, then guest restaurant/kitchen and housekeeping journeys. Preserve historical Run, event, study, and person-history reads. Old v2 execution is unavailable for new advancement with an explicit response until replaced.
+Deliver the first coherent v3 path inside Django/React: a declared seeded hotel, a fenced Run owner with one retained SimPy environment, durable decision boundaries and recovery, and person-driven guest restaurant/kitchen and housekeeping journeys. Preserve historical Run, event, study, and person-history reads. V2 execution remains unavailable for new advancement while its consumers are mapped and obsolete runtime code is removed in replacement-sized slices.
 
 ## Sequence and acceptance
 
-1. Establish v3 package and persisted contract alongside existing historical schema. Acceptance: existing historical readers remain unchanged; a v3 Run has explicit version/settings/seed identity.
-2. Implement Run-owned actor lifecycle and serialized durable commands. Commit a boundary and receipt atomically; decisions resolve outside SQL locks; committed effects reach the same paused environment. Acceptance: ordinary decisions retain runtime; stale fence, rollback, restart, or uncertain delivery discards it and reconstructs from committed projection.
-3. Implement declared people, rooms/restaurant graph, movement, and simple qualified rota. Acceptance: deterministic seeded start and feasible person-centred decisions.
-4. Complete restaurant seating/wait, ordering, cook choice, preparation deadline, attendance/burn and recovery. Acceptance: real API/worker journey, exact-deadline tie, departure, interruption and restart preserve causal history.
-5. Complete housekeeping demand, category choice, room priority, private consent, DND, cleaning, guest return/stop and recovery. Acceptance: real API/worker journey with cutoff and consent timing behavior.
-6. Adapt existing React surfaces and truthful unavailable states. Update ADR-0053 successor, v3 invariants and feature map; enumerate deferred v2 features and named continuation.
+1. Establish v3 package and persisted contract alongside historical schema. Acceptance: historical readers remain intact; a v3 Run has explicit version/settings/seed identity, durable room assignments, and a full qualified 24-hour cook rota including breaks.
+2. Implement fenced Run owner and SQL snapshot protocol. Snapshot under verified MySQL isolation with Run-first writers; capture revision, decision-state version, lease generation and every recovery timer; construct after commit and recheck before publish. Acceptance: independent-connection Django/MySQL tests reject stale provider/decision snapshots and fence changes; ordinary decisions retain the live environment.
+3. Implement guest pressure as durable per-person state. Acceptance: stable seeded rate/tolerance, exact remainder growth at committed boundaries, individually scheduled crossings even without other work, D1 context and meal/deferral options, later reconsideration, and no duplicate growth after recovery.
+4. Complete restaurant and kitchen journey. Acceptance: guest chooses and travels from assigned room to seating, orders the single all-day standard meal, qualified cook makes a D1 choice, preparation settles at original due time, cook absence burns while diner departure alone does not, and ready meal can be consumed. Exercise API and fenced worker paths with interruption/restart.
+5. Complete housekeeping in the same first-hotel capability. Acceptance: housekeeper chooses a work category, engine picks the highest-priority reachable room deterministically, private access and consent/DND are enforced, cleaning and return/stop outcomes are person-driven and recoverable.
+6. Adapt React surfaces and truthful unavailable states. Keep ADRs and canonical v3 contracts current; enumerate deferred scope and the next capability. Remove obsolete v2 execution code and coupled tests when replacement boundaries and historical consumers are proven.
 
 ## Ownership and stop conditions
 
@@ -22,4 +22,4 @@ Run coordination owns clock, fencing, commits, snapshots and shared phase order.
 
 ## Recovery and validation
 
-Project SQL state is authoritative. Snapshot collection must state and prove its MySQL isolation/locking assumptions, with writer coverage for the change token. Validate behavior with failure-first application tests and real independent-connection Django/MySQL worker paths. Final cut requires all supported CI contexts and a representative owner-isolated live Run with restart point; no main cut before these pass.
+Project SQL state is authoritative. Snapshot collection assumes MySQL `READ COMMITTED`, locks Run before projection rows, and uses Run revision plus decision-state version for coverage. Validate behavior with falsifiable failure-first tests and real independent-connection Django/MySQL worker paths. Final cut requires all supported CI contexts and an owner-isolated representative live Run with interruption/restart evidence; no main cut before these pass.

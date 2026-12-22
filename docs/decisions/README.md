@@ -67,6 +67,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md) | Persist provider submissions and stop on ambiguous delivery | Accepted; amends 0003, 0026 and 0038 |
 | [0058](0058-domain-owned-operations-in-run-simpy-runtime.md) | Keep domain operations in one Run-owned SimPy runtime | Accepted; amends 0053 |
 | [0059](0059-housekeeping-active-cleaning-rollover-and-recovery.md) | Preserve and recover active housekeeping work at daily rollover | Accepted; amends 0010 and 0040 |
+| [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs |
 
 ## Writing and changing decisions
 

@@ -1,5 +1,6 @@
 """Durable v3 boundary commit operations."""
 
+from dataclasses import dataclass
 from uuid import UUID
 from itertools import combinations
 
@@ -7,7 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from world.codex import StaffJobName, StaffScheduleName
+from world.codex import PressureName, StaffJobName, StaffScheduleName
 from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
 from world.models import (
     RunCommand,
@@ -22,6 +23,120 @@ from world.run_runtime_commands import (
 )
 from world.v3.boundary import BoundaryOutcome
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
+from world.v3.runtime import RunIdentity, RunRuntime
+from world.v3.hunger import (
+    effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
+)
+
+
+@dataclass(frozen=True)
+class RuntimeSnapshot:
+    """One committed projection used to reconstruct a Run environment."""
+
+    run_id: int
+    revision: int
+    decision_state_version: int
+    simulation_time: int
+    restaurant_timers: tuple[tuple[int, int], ...]
+    housekeeping_timers: tuple[tuple[int, str, int], ...]
+    hunger_timers: tuple[tuple[int, int], ...]
+
+
+@transaction.atomic
+def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
+                             fencing_generation: int) -> RuntimeSnapshot:
+    """Collect timer state while holding the Run lock used by every v3 writer.
+
+    The configured MySQL isolation is READ COMMITTED. The Run row lock makes
+    these multi-query reads coherent because active v3 writers lock that row
+    before changing Run-owned domain or decision state.
+    """
+    run = Run.objects.select_for_update().get(pk=run_id)
+    assert_run_lease_locked(run_id, owner_id, fencing_generation)
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise ValueError("runtime snapshots require a v3 Run")
+    restaurant_timers = []
+    for order_id, status, arrival_due_at, preparation_due_at in run.v3_restaurant_orders.filter(
+            status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                        V3RestaurantOrder.Status.PREPARING),
+    ).values_list("pk", "status", "arrival_due_at", "preparation_due_at"):
+        due_at = arrival_due_at if status == V3RestaurantOrder.Status.TRAVELLING else preparation_due_at
+        if due_at is None:
+            raise ValueError("active restaurant work is missing its durable deadline")
+        restaurant_timers.append((order_id, due_at))
+    active_diner_ids = set(run.v3_restaurant_orders.filter(
+        status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                    V3RestaurantOrder.Status.WAITING,
+                    V3RestaurantOrder.Status.SEATED,
+                    V3RestaurantOrder.Status.PREPARING,
+                    V3RestaurantOrder.Status.READY),
+    ).values_list("person_id", flat=True))
+    hunger_timers = []
+    for guest in run.people.filter(role=Person.Role.GUEST).order_by("code"):
+        if guest.pk in active_diner_ids:
+            continue
+        due_at = next_guest_hunger_boundary(guest, run.simulation_time)
+        if due_at is not None and due_at > run.simulation_time:
+            hunger_timers.append((guest.pk, due_at))
+    housekeeping_timers = []
+    for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at in (
+            run.v3_housekeeping_visits.filter(
+                status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                            V3HousekeepingVisit.Status.ACCESS_PENDING,
+                            V3HousekeepingVisit.Status.CLEANING),
+            ).values_list("pk", "status", "arrived_at", "access_deadline_at", "cleaning_due_at")):
+        if status == V3HousekeepingVisit.Status.TRAVELLING:
+            phase, due_at = "arrive", arrived_at
+        elif status == V3HousekeepingVisit.Status.ACCESS_PENDING:
+            phase, due_at = "expire_access", access_deadline_at
+        else:
+            phase, due_at = "complete_cleaning", cleaning_due_at
+        if due_at is None:
+            raise ValueError("active housekeeping work is missing its durable deadline")
+        housekeeping_timers.append((visit_id, phase, due_at))
+    return RuntimeSnapshot(
+        run_id=run.pk, revision=run.revision,
+        decision_state_version=run.decision_state_version,
+        simulation_time=run.simulation_time,
+        restaurant_timers=tuple(sorted(restaurant_timers)),
+        housekeeping_timers=tuple(sorted(housekeeping_timers)),
+        hunger_timers=tuple(sorted(hunger_timers)),
+    )
+
+
+@transaction.atomic
+def runtime_snapshot_is_current(snapshot: RuntimeSnapshot, *, owner_id: UUID,
+                                fencing_generation: int) -> bool:
+    """Recheck owner and both change tokens before a snapshot is published."""
+    run = Run.objects.select_for_update().get(pk=snapshot.run_id)
+    assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    return (run.execution_version == Run.ExecutionVersion.V3
+            and run.revision == snapshot.revision
+            and run.decision_state_version == snapshot.decision_state_version)
+
+
+def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
+                              fencing_generation: int) -> RunRuntime:
+    """Build outside SQL locks, then reject any snapshot changed during build."""
+    snapshot = collect_runtime_snapshot(
+        run_id, owner_id=owner_id, fencing_generation=fencing_generation,
+    )
+    runtime = RunRuntime(
+        RunIdentity(snapshot.run_id, snapshot.revision, str(owner_id),
+                    fencing_generation, snapshot.decision_state_version),
+        snapshot.simulation_time,
+    )
+    for order_id, due_at in snapshot.restaurant_timers:
+        runtime.schedule_order(order_id, due_at)
+    for visit_id, phase, due_at in snapshot.housekeeping_timers:
+        runtime.schedule_housekeeping(visit_id, phase, due_at)
+    for person_id, due_at in snapshot.hunger_timers:
+        runtime.schedule_person_hunger(person_id, due_at)
+    if not runtime_snapshot_is_current(
+            snapshot, owner_id=owner_id, fencing_generation=fencing_generation):
+        runtime.invalidate()
+        raise RunRuntimeOwnershipError("Run changed while its runtime snapshot was being built")
+    return runtime
 
 
 @transaction.atomic
@@ -93,9 +208,13 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
     )
     for index in range(1, start.guest_count + 1):
         room = locations[f"room-{index:03d}"]
+        guest_code = f"guest-{index:03d}"
+        hunger_profile = profile_for(settings.seed, guest_code)
         guest = Person.objects.create(
-            run=run, code=f"guest-{index:03d}", name=f"Guest {index}",
+            run=run, code=guest_code, name=f"Guest {index}",
             role=Person.Role.GUEST, age=30, gender="unspecified", location=room,
+            hunger=0, hunger_growth_per_hour=hunger_profile.growth_per_hour,
+            hunger_tolerance=hunger_profile.tolerance, hunger_growth_remainder=0,
         )
         V3GuestRoomAssignment.objects.create(
             run=run, person=guest, room=room, assigned_at=start.start_time,
@@ -145,6 +264,8 @@ def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
             raise RunRuntimeOwnershipError("Run changed since the v3 boundary was prepared")
         if outcome.simulation_time < run.simulation_time:
             raise ValueError("v3 boundary cannot move simulation time backwards")
+        _grow_guest_hunger(run, outcome.simulation_time - run.simulation_time,
+                           outcome.simulation_time)
         run.simulation_time = outcome.simulation_time
         run.revision += 1
         run.save(update_fields=["simulation_time", "revision"])
@@ -167,6 +288,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     """Commit all due kitchen and housekeeping phases under the Run fence."""
     due_ids = runtime.take_due_orders(at)
     due_housekeeping = runtime.take_due_housekeeping(at)
+    due_hunger = runtime.take_due_person_hunger(at)
     attended = set(attended_order_ids)
     try:
         with transaction.atomic():
@@ -176,8 +298,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 raise ValueError("v3 boundary cannot mutate a v2 Run")
             if run.revision != runtime.identity.revision:
                 raise RunRuntimeOwnershipError("Run changed since runtime reconstruction")
+            if run.decision_state_version != runtime.identity.decision_state_version:
+                raise RunRuntimeOwnershipError("Run decision state changed since runtime reconstruction")
             if at < run.simulation_time:
                 raise ValueError("v3 boundary cannot move simulation time backwards")
+            _grow_guest_hunger(run, at - run.simulation_time, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -244,10 +369,12 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             result = {
                 "id": run.pk,
                 "revision": run.revision,
+                "decision_state_version": run.decision_state_version,
                 "simulation_time": at,
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
+                "hunger_boundaries": sorted(due_hunger),
             }
             complete_run_command_locked(
                 run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
@@ -256,11 +383,40 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             run_id=run_id, revision=runtime.identity.revision + 1,
             owner_id=runtime.identity.owner_id,
             fencing_generation=runtime.identity.fencing_generation,
+            decision_state_version=runtime.identity.decision_state_version,
         )
         from world.v3.housekeeping import sync_housekeeping_timers
+        from world.v3.hunger import sync_person_hunger_timers
 
         sync_housekeeping_timers(runtime, run)
+        sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         return result
     except Exception:
         runtime.invalidate()
         raise
+
+
+def _grow_guest_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
+    """Apply simple hunger growth once, inside the durable clock transaction."""
+    if elapsed_seconds <= 0:
+        return
+    guests = Person.objects.select_for_update().filter(run=run, role=Person.Role.GUEST)
+    for guest in guests.iterator():
+        if guest.hunger_growth_per_hour is None:
+            raise ValueError("v3 guest is missing its persisted hunger growth rate")
+        guest.hunger, guest.hunger_growth_remainder = grow_hunger(
+            guest.hunger, guest.hunger_growth_remainder,
+            guest.hunger_growth_per_hour, elapsed_seconds,
+        )
+        fields = ["hunger", "hunger_growth_remainder"]
+        state = dict(guest.pressure_deferrals or {})
+        deferral = state.get(PressureName.HUNGER.value)
+        if (deferral is not None and deferral.get("review_at") is not None
+                and deferral["review_at"] <= boundary_at):
+            state[PressureName.HUNGER.value] = {
+                "review_at": None,
+                "repeat_count": int(deferral.get("repeat_count", 0)),
+            }
+            guest.pressure_deferrals = state
+            fields.append("pressure_deferrals")
+        guest.save(update_fields=fields)

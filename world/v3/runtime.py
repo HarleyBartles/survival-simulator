@@ -17,6 +17,7 @@ class RunIdentity:
     revision: int
     owner_id: str
     fencing_generation: int
+    decision_state_version: int = 0
 
 
 class RunRuntime:
@@ -29,6 +30,8 @@ class RunRuntime:
         self._due_orders: dict[int, list[int]] = defaultdict(list)
         self._due_housekeeping: dict[int, list[tuple[int, str, int]]] = defaultdict(list)
         self._scheduled_housekeeping: set[tuple[int, str, int]] = set()
+        self._due_person_hunger: dict[int, list[int]] = defaultdict(list)
+        self._scheduled_person_hunger: dict[int, int] = {}
 
     def advance_to(self, simulation_time: int) -> None:
         if self.invalidated:
@@ -88,3 +91,46 @@ class RunRuntime:
             (visit_id, phase, due_at) for visit_id, phase, due_at in events
         )
         return events
+
+    def schedule_person_hunger(self, person_id: int, due_at: int) -> None:
+        """Schedule an individual tolerance crossing or deferred review."""
+        if self.invalidated:
+            raise RuntimeError("v3 Run runtime is invalidated")
+        if due_at < self.env.now:
+            raise ValueError("person pressure boundary cannot precede the runtime clock")
+        person_id, due_at = int(person_id), int(due_at)
+        if self._scheduled_person_hunger.get(person_id) == due_at:
+            return
+        self._scheduled_person_hunger[person_id] = due_at
+        self.env.process(self._person_hunger_timer(person_id, due_at))
+        self.env.step()
+
+    def replace_person_hunger_timers(self, timers: dict[int, int]) -> None:
+        """Replace derived pressure deadlines after a durable state commit."""
+        timers = {int(person_id): int(due_at) for person_id, due_at in timers.items()}
+        old = self._scheduled_person_hunger.copy()
+        self._scheduled_person_hunger = {}
+        for person_id, due_at in sorted(timers.items()):
+            if old.get(person_id) == due_at:
+                self._scheduled_person_hunger[person_id] = due_at
+            else:
+                self.schedule_person_hunger(person_id, due_at)
+
+    def _person_hunger_timer(self, person_id: int, due_at: int):
+        yield self.env.timeout(due_at - self.env.now)
+        self._due_person_hunger[int(self.env.now)].append(person_id)
+
+    @property
+    def next_person_hunger_due_at(self) -> int | None:
+        return min(self._scheduled_person_hunger.values(), default=None)
+
+    def take_due_person_hunger(self, at: int) -> tuple[int, ...]:
+        due_times = [due_at for due_at in self._due_person_hunger if due_at <= at]
+        events = tuple((person_id, due_at) for due_at in due_times
+                       for person_id in self._due_person_hunger.pop(due_at, ()))
+        ready = []
+        for person_id, due_at in events:
+            if self._scheduled_person_hunger.get(person_id) == due_at:
+                self._scheduled_person_hunger.pop(person_id, None)
+                ready.append(person_id)
+        return tuple(ready)

@@ -1,0 +1,25 @@
+# ADR-0060: Make the v3 Run runtime durable and pressure boundaries explicit
+
+- Status: Accepted
+- Date: 2026-12-22
+- Supersedes: the v2 execution details of ADR-0053 for v3 Runs
+
+## Context
+
+The v3 hotel replaces the v2 execution path. Its SimPy environment is owned by one fenced Run worker and remains alive across ordinary committed decisions. SQL remains authoritative across worker loss. Guests also need individual hunger pressure whose time growth and decision opportunities survive pauses and reconstruction without duplicate application.
+
+ADR-0053 describes rebuilding after ordinary decisions and relies on a narrower v2 state surface. Those rules conflict with the accepted v3 retained-runtime direction and cannot define v3 recovery.
+
+## Decision
+
+For v3 Runs, normal committed decisions update the current Run-owned environment and retain it. Reconstruct only after rollback, uncertain delivery, ownership loss, stale state, or process recovery.
+
+MySQL recovery snapshots run under explicitly verified `READ COMMITTED` isolation while holding the Run row lock. Every v3 writer that changes the snapshot projection locks Run first. The snapshot captures the persisted simulation time, active domain timers, Run revision, decision-state version, and current owner fencing generation. Environment construction happens after the snapshot transaction commits. Before publishing the reconstructed runtime, the worker rechecks lease ownership and both versions. Boundary commits validate those same tokens and atomically persist SQL effects, clock, and command receipt.
+
+Guest hunger growth is applied only as part of a committed simulation-time boundary. Each guest has persisted, deterministically seeded growth rate and tolerance. Exact integer remainder arithmetic makes partitioned time advances additive. Crossing a guest's tolerance schedules an optional D1 decision; it does not force a meal. Deferral persists a later review time and does not change the guest's activity. Consumption reduces hunger. Reconstructing from SQL does not reapply elapsed time already committed.
+
+## Consequences
+
+The environment is a disposable projection, never a second source of truth. Snapshot correctness depends on the documented Run-first writer protocol and separate decision-state version updates for provider and decision rows. Recovery tests must use independent MySQL connections and exercise those writers. Future snapshot fields must be added to the same coherent versioned projection.
+
+The accepted v2 ADR remains historical for v2 Runs. The v3 runtime has no obligation to preserve the v2 runtime architecture or its execution compatibility.

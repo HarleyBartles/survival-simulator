@@ -3,14 +3,15 @@
 from world.decision import DecisionError
 from world.models import Person, Run, V3ChoiceRequest, V3HousekeepingVisit, V3RestaurantOrder
 from world.v3.persistence import commit_preparation_boundary
-from world.v3.restaurant_runtime import restore_restaurant_timers
+from world.v3.persistence import runtime_from_sql_snapshot
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import (
-    apply_cook_choice, apply_guest_choice, freeze_cook_choice, freeze_guest_choice,
+    apply_cook_choice, apply_guest_choice, apply_ready_meal_choice,
+    freeze_cook_choice, freeze_guest_choice, freeze_ready_meal_choice,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
 )
 from world.v3.hotel import cook_is_available
-from world.v3.housekeeping import sync_housekeeping_timers
+from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from django.db import transaction
 
@@ -18,13 +19,12 @@ from django.db import transaction
 def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_generation,
                 command_id: int):
     """Advance one v3 Run to its next durable preparation boundary."""
-    if runtime is None or runtime.invalidated or runtime.identity.revision != run.revision:
-        runtime = RunRuntime(
-            RunIdentity(run.pk, run.revision, str(owner_id), fencing_generation),
-            run.simulation_time,
+    if (runtime is None or runtime.invalidated
+            or runtime.identity.revision != run.revision
+            or runtime.identity.decision_state_version != run.decision_state_version):
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         )
-        restore_restaurant_timers(runtime, run)
-    sync_housekeeping_timers(runtime, run)
     next_due = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.PREPARING,
         preparation_due_at__gte=run.simulation_time,
@@ -51,6 +51,9 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     housekeeping_due = [due for due in housekeeping_due if due is not None]
     if housekeeping_due:
         next_due = min([due for due in (next_due, *housekeeping_due) if due is not None])
+    if runtime.next_person_hunger_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_person_hunger_due_at)
+                        if due is not None])
     if next_due is None:
         raise DecisionError("no_v3_timed_work", "The v3 Run has no scheduled preparation boundary")
     runtime.advance_to(next_due)
@@ -90,24 +93,21 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         command_id=command_id,
     )
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
-        runtime = RunRuntime(
-            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
-            run.simulation_time,
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         )
-        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         try:
             runtime.schedule_order(order.pk, order.preparation_due_at)
             runtime.identity = RunIdentity(
                 run.pk, result["revision"], str(owner_id), fencing_generation,
+                result["decision_state_version"],
             )
         except Exception:
             runtime.invalidate()
-            runtime = RunRuntime(
-                RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
-                run.simulation_time,
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
             )
-            restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
 
 
@@ -120,15 +120,20 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         source_revision=run.revision,
     ).order_by("created_at", "person__code").first()
     if choice is None:
+        ready_order = V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.READY,
+            person__location__code="restaurant",
+        ).order_by("arrival_order", "person__code").first()
+        if ready_order is not None:
+            choice = freeze_ready_meal_choice(run.pk, ready_order.person_id)
+    if choice is None:
         guests = Person.objects.filter(
             run=run, role=Person.Role.GUEST, location__code__startswith="room-",
         ).select_related("v3_room_assignment", "location").order_by("code")
-        from world.codex import PRESSURE_DEFINITIONS, PressureName
-        from world.models import V3RestaurantOrder
 
         guest = next((person for person in guests
                       if person.location_id == person.v3_room_assignment.room_id
-                      and person.hunger >= PRESSURE_DEFINITIONS[PressureName.HUNGER].offers_at
+                      and guest_hunger_choice_due(person, run.simulation_time)
                       and not V3RestaurantOrder.objects.filter(
                           run=run, person=person,
                           status__in=(V3RestaurantOrder.Status.TRAVELLING,
@@ -142,22 +147,32 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         choice = freeze_guest_choice(run.pk, guest.pk)
     resolved = (resolve_frozen_choice(choice.pk)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
-    applied, order, result = apply_guest_choice(
-        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
-        command_id=command_id,
+    is_consumption = any(
+        option.get("id", "").startswith("consume:")
+        for option in resolved.packet.get("options", ())
     )
-    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
-        runtime = RunRuntime(
-            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
-            run.simulation_time,
+    if is_consumption:
+        applied, order, result = apply_ready_meal_choice(
+            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+            command_id=command_id,
         )
-        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
+    else:
+        applied, order, result = apply_guest_choice(
+            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+            command_id=command_id,
+        )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+        )
     else:
         runtime.identity = RunIdentity(
             run.pk, result["revision"], str(owner_id), fencing_generation,
+            result["decision_state_version"],
         )
-    if order is not None:
+    if order is not None and not is_consumption:
         runtime.schedule_order(order.pk, order.arrival_due_at)
+    sync_person_hunger_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
 
 
@@ -193,13 +208,15 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         command_id=command_id,
     )
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
-        runtime = RunRuntime(
-            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
-            run.simulation_time,
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         )
-        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
-        runtime.identity = RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation)
+        runtime.identity = RunIdentity(
+            run.pk, result["revision"], str(owner_id), fencing_generation,
+            result["decision_state_version"],
+        )
+    from world.v3.housekeeping import sync_housekeeping_timers
     sync_housekeeping_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
 
@@ -223,19 +240,19 @@ def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         current.revision += 1
         current.save(update_fields=["revision"])
         result = {"id": current.pk, "revision": current.revision,
+                  "decision_state_version": current.decision_state_version,
                   "simulation_time": current.simulation_time, **detail}
         complete_run_command_locked(
             current, command_id, owner_id, fencing_generation, result,
         )
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
-        runtime = RunRuntime(
-            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
-            run.simulation_time,
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         )
-        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         runtime.identity = RunIdentity(
             run.pk, result["revision"], str(owner_id), fencing_generation,
+            result["decision_state_version"],
         )
     sync_housekeeping_timers(runtime, Run.objects.get(pk=run.pk))
     return runtime, result
@@ -264,6 +281,7 @@ def depart_restaurant_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         current.revision += 1
         current.save(update_fields=["revision"])
         result = {"id": current.pk, "revision": current.revision,
+                  "decision_state_version": current.decision_state_version,
                   "simulation_time": current.simulation_time,
                   "departed_person_id": guest.pk, "order_id": order.pk,
                   "preparation_due_at": order.preparation_due_at,
@@ -272,13 +290,12 @@ def depart_restaurant_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             current, command_id, owner_id, fencing_generation, result,
         )
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
-        runtime = RunRuntime(
-            RunIdentity(run.pk, result["revision"], str(owner_id), fencing_generation),
-            run.simulation_time,
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         )
-        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
     else:
         runtime.identity = RunIdentity(
             run.pk, result["revision"], str(owner_id), fencing_generation,
+            result["decision_state_version"],
         )
     return runtime, result

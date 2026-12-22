@@ -53,6 +53,7 @@ class Run(models.Model):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
     simulation_time = models.PositiveBigIntegerField(default=64_800)
     revision = models.PositiveIntegerField(default=0)
+    decision_state_version = models.PositiveIntegerField(default=0)
     seed = models.PositiveIntegerField(default=1)
     bootstrap_ruleset = models.CharField(max_length=80, default=current_bootstrap_ruleset_id)
     schedule = models.JSONField(default=default_run_schedule_data)
@@ -783,6 +784,13 @@ class Person(models.Model):
     location = models.ForeignKey(Location, on_delete=models.PROTECT, related_name="occupants")
     hunger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                  decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    hunger_growth_per_hour = models.DecimalField(
+        max_digits=6, decimal_places=5, null=True, blank=True,
+    )
+    hunger_tolerance = models.DecimalField(
+        max_digits=5, decimal_places=3, null=True, blank=True,
+    )
+    hunger_growth_remainder = models.PositiveIntegerField(default=0)
     thirst = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                  decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     fatigue = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
@@ -823,6 +831,21 @@ class Person(models.Model):
                                        name=f"person_{field}_normalized")
                 for field in ("hunger", "thirst", "fatigue", "recreation", "perceived_danger")
             ],
+            models.CheckConstraint(
+                condition=(Q(hunger_growth_per_hour__isnull=True)
+                           | Q(hunger_growth_per_hour__gte="0.04000",
+                               hunger_growth_per_hour__lte="0.07000")),
+                name="person_hunger_growth_rate_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=(Q(hunger_tolerance__isnull=True)
+                           | Q(hunger_tolerance__gte="0.250", hunger_tolerance__lte="0.550")),
+                name="person_hunger_tolerance_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(hunger_growth_remainder__gte=0, hunger_growth_remainder__lt=360_000),
+                name="person_hunger_growth_remainder_v3_range",
+            ),
         ]
 
 

@@ -1,0 +1,27 @@
+# V3 first-hotel invariants
+
+This is the current contract for the first v3 hotel slice. It replaces v2 execution assumptions where they conflict; historical v2 Runs remain readable.
+
+## Run and recovery
+
+- A v3 Run owns one fenced SimPy runtime. Committed decisions retain that environment during normal work.
+- SQL is authoritative. A reconstructed environment comes from one coherent MySQL snapshot with the Run lock acquired first, and is published only after lease, revision, and decision-state version rechecks.
+- Simulation time, domain effects, and command receipt commit together. Failed or uncertain commands cannot publish a partially advanced environment.
+- V3 writers that change snapshot-visible state acquire the Run row lock before domain rows. Provider and choice changes advance the decision-state version.
+
+## Guests and meals
+
+- Each guest receives a persisted stable seeded hunger growth rate in `[0.04000, 0.07000]` per simulated hour and tolerance in `[0.250, 0.550]`.
+- Hunger grows only with committed simulation time, using a persisted exact remainder. A tolerance crossing makes a D1 opportunity available; it does not force the guest to eat.
+- A hungry guest can choose the all-day standard restaurant meal or defer and reconsider after a scheduled interval. Tolerance and current hunger are part of the guest's decision context.
+- Eating a ready meal reduces hunger. Starting or completing preparation does not.
+- Room assignment is durable and is the guest's home location for the meal journey. A guest travels to restaurant seating, chooses the meal, and waits for a qualified cook's choice and preparation.
+- At the original preparation due time, absence of the responsible cook burns the meal. A diner who left after preparation began does not cause a burn; the attended meal is discarded if unclaimed and no retry is made.
+
+## Staff and housekeeping
+
+- Cook coverage is continuous across 24 hours, with qualified cooks and explicit breaks.
+- A housekeeper chooses the guest-room cleaning category. The engine selects a demanded room by overdue priority, then proximity among equal-priority reachable rooms, then stable room code.
+- Room access remains private and consent-controlled. Housekeeping does not bypass DND or enter without required permission.
+
+The first-hotel scope is still in implementation. Completion requires person-driven housekeeping choice, access and cleaning outcomes, interruption recovery, representative live-run evidence, full CI, and independent final review.

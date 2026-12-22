@@ -42,8 +42,8 @@ DECISION_INSTRUCTIONS = (
     "that best fits them. Options may wait for or leave a reception queue, continue waiting for a meal seat, "
     "start an activity or work, handle a task offer or room-visit response or "
     "access choice, release a personal staff room, or defer one pressure until a scheduled review. "
-    "Meal options are eligible only during "
-    "the named guest service window or the person's own scheduled staff break, at the specified service location. "
+    "Use each option's stated service window or staff-break context when one is provided; meal availability "
+    "otherwise follows the offered choices and current hotel rules. "
     "A pressure deferral leaves the person's "
     "current activity and location unchanged; it does not satisfy the pressure, and the engine will reconsider "
     "it at the stated simulated time. Choose only an offered option ID. The engine has checked its eligibility "
@@ -188,6 +188,12 @@ def build_decision_body(packet, model):
                            f"Eligible because: {option.reason}"]
             if setting is not None:
                 description.append(f"Setting: {setting.meaning}")
+            if option.service_window is not None:
+                window = packet.meal_service_windows.get(option.service_window)
+                if window is not None:
+                    description.append(f"Meal service window: {window.label}. {window.meaning}")
+                if option.service_location_code is not None:
+                    description.append(f"Meal service location: {option.service_location_code}")
             description.append(f"Estimated duration: {option.estimated_duration_seconds} simulated seconds")
         else:
             raise DecisionError("unsupported_option_contract",

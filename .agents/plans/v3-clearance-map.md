@@ -1,6 +1,6 @@
 # V3 implementation clearance map
 
-Source base: `a3c9f2a92a08e48e6703865bd5562245234d4de0` (`origin/main`). This is a working map; dispositions are based on the consumers listed below and will be revised as v3 replaces them. V2 ADRs, invariants, roadmaps and feature map are historical inputs, not vetoes. V3 work may delete, change or supersede any ADR; durable guidance must follow demonstrated v3 behavior.
+Source base: `a3c9f2a92a08e48e6703865bd5562245234d4de0` (`origin/main`). Refreshed at `44c8485b` plus the current uncommitted slice. V2 ADRs, invariants, roadmaps and feature map are historical inputs, not vetoes. V3 work may delete, change or supersede any ADR; durable guidance must follow demonstrated v3 behavior.
 
 ## Retain: shell, history and data
 
@@ -29,4 +29,4 @@ Source base: `a3c9f2a92a08e48e6703865bd5562245234d4de0` (`origin/main`). This is
 
 ## First known seam and next clearance
 
-`world/runs/views.py` enqueues ADVANCE/RESOLVE/PAUSE/RESUME and serves command status; `RunRuntimeWorker` dispatches those commands into `services.advance_run/resolve_decisions/continue_run`. Replacing that route requires a v3 command contract and preserving status/history read endpoints. Begin v3 package/Run identity and actor boundary alongside current code, then switch command dispatch only when a durable v3 actor path exists. No v2 files are deleted yet because their active consumers and route replacement are still live; the first deletion must accompany a real v3 replacement.
+`world/runs/views.py` now dispatches V3 Run commands into the v3 owner; V2 command validation rejects execution and historical detail reads still use `serialize_run`. The v2 setup routes/tests were retired in commits `fb9432f9` and `ff89b5be`; v2 Run entry/dispatch replacement landed in `e3987b87`, and v2 worker-path tests were retired there. These are justified first removals, while the large v2 `world.services` / `world.engine` core and most domain packages remain because tests, management commands, and non-v3 orchestration still directly consume them. Do not delete those modules until the remaining consumers are replaced or their supported scope is formally retired. The current explicit remaining gap is that v3 pause/resume is unavailable and queued pre-cutover V2 commands must fail closed in the worker. This branch is a staged rebuild, not yet the complete clearance.
