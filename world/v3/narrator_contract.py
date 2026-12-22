@@ -205,6 +205,9 @@ class NarratorOutput(ContractModel):
         return value
 
     def render_for(self, source: NarratorInput) -> str:
+        def normalized_claim(value):
+            return re.sub(r'\W+', ' ', value.casefold()).strip()
+
         expected = [option.id for option in source.options]
         actual = [option.id for option in self.options]
         if len(actual) != len(set(actual)) or set(actual) != set(expected):
@@ -214,6 +217,9 @@ class NarratorOutput(ContractModel):
         if (len(actual_knowledge) != len(set(actual_knowledge))
                 or {ref.id: ref.kind for ref in self.knowledge} != expected_knowledge):
             raise ValueError('narrator must acknowledge each supplied knowledge reference exactly once')
+        current_option_facts = {normalized_claim(option.reason) for option in source.options}
+        if any(normalized_claim(belief.claim) in current_option_facts for belief in self.beliefs):
+            raise ValueError('belief cannot restate a current situational fact')
         if any(re.search(
             r'^\s*(?:the\s+)?(?:prepared\s+)?meal\s+is\s+available\s+to\s+eat[.!?]?\s*$',
             belief.claim, flags=re.IGNORECASE,
@@ -257,9 +263,6 @@ class NarratorOutput(ContractModel):
             self.scene, flags=re.IGNORECASE,
         ):
             raise ValueError('staff supervisor direction is reversed')
-        def normalized_claim(value):
-            return re.sub(r'\W+', ' ', value.casefold()).strip()
-
         scene_claim = normalized_claim(self.scene)
         active_claims = {
             normalized_claim(belief.claim) for belief in source.personal_beliefs

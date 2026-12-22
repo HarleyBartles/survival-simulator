@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Status:** Active on `codex/v3-simpy`, refreshed against `54959efb` with v9 semantic-guard and belief-provenance evidence.
+**Status:** Active on `codex/v3-simpy`, refreshed against `a334c140` with v11 grounding and belief-provenance evidence.
 
 **Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
@@ -103,7 +103,13 @@ On local MySQL Run 49 (seed 1222), Qwen `qwen3.5:4b` received guest choice 497 t
 
 At `f045763d`, exact-head CI passed Django, frontend lint/build, Vitest and tools pytest. Follow-on local validation added the applied belief correction and retraction lifecycle test; the v3, sleep and provider-attempt suites then passed 95 tests, Django checks passed and migration check reported no changes. The correction test was failure-first validated by removing the prior belief's `SUPERSEDED` transition, which produced an assertion failure; the transition was restored.
 
-On current local edits after `54959efb`, applied belief persistence now requires `state=ready`, `source=qwen`, an exact packet digest, an exact typed-input digest, and a narrator input owner matching the choice owner, in addition to an answered presentation submission tied to the same choice. Failure-first mutations removing the source, input-digest, and owner checks each caused the new negative test to fail with an incorrectly persisted belief. The guards were restored. The negative test exercises the actual applied-choice transaction, and the continuity test now proves no belief is written while the choice is merely answered.
+On current local edits after `a334c140`, applied belief persistence requires `state=ready`, `source=qwen`, an exact packet digest, an exact typed-input digest, private `owner_person_id` metadata matching the choice owner, and an answered presentation submission tied to the same choice. The typed Qwen input itself remains free of person IDs. Failure-first mutations removing the source, input-digest, and owner checks each caused the negative test to fail with an incorrectly persisted belief. The guards were restored. The raw-fallback test exercises the actual applied-choice transaction, and the continuity test proves no belief is written while the choice is merely answered.
+
+Live Run 50 exposed two 4B grounding issues and a custody detail: Qwen v10 produced a correct staff scene naming the Hotel manager as supervisor, while the sole eligible housekeeping option was answered by the engine without a D1 POST. On a later guest choice with two options, Qwen proposed the option reason as a personal belief; the scene and actual System One D1 answer were recorded, but the updated validator now rejects that belief as a current fact. The narrator input intentionally contains no person ID, so the owner fence uses private `owner_person_id` presentation metadata that is not part of the prompt. On v11 Run 51, Qwen 4B again proposed the same current option fact; the real Qwen submission was marked invalid, raw D1 fallback preserved the exact packet, System One answered `meal:standard`, and no belief row was created. This verifies the required failure path with distinct local Qwen and System One submissions.
+
+Prompt construction is now conditional: a guest with no reported evidence receives no report-related instruction, while a staff member receives the direct-supervisor direction sentence. Focused tests inspect both generated prompts, ensure the private owner metadata is absent, and reject a proposed belief that exactly restates an option reason. The v3/sleep/provider-attempt suite passes 98 tests on current local edits; Django checks and migration check pass. Full exact-head CI for these edits remains pending.
+
+Current v11 live evidence: owner-isolated MySQL Run 53, guest choice 503, Qwen `qwen3.5:9b` via local Ollama, and System One `d1:3b-v2-32768` via local System One. Qwen returned a grounded second-person scene with an empty belief list, preserving both frozen choices. D1 submitted and selected `meal:standard`; the applied choice persisted owner metadata with no belief rows. This is one successful live scene and is not calibration evidence. Run 51 with Qwen 4B generated a current-option belief and correctly fell back to the unchanged D1 packet. The worktree `.env` was restored to `qwen3.5:4b` after the bounded 9B run, and its worker was stopped.
 ## Stop conditions
 
 - Stop persistence if the belief source cannot be tied to the exact saved owner input and Qwen submission.

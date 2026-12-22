@@ -225,6 +225,11 @@ class V3RunCreationTests(TestCase):
         with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
             output.render_for(facts)
         output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim=facts.options[0].reason, uncertainty=0.5, source_ids=["situation"],
+        )]})
+        with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
+            output.render_for(facts)
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
             claim="The meal might be delayed.", uncertainty=0.5,
             source_ids=["situation"],
         )], "scene": "You are hungry. You suspect the meal may be delayed."})
@@ -236,7 +241,7 @@ class V3RunCreationTests(TestCase):
     def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
         from world.v3.choices import freeze_housekeeper_choice
         from world.v3.narrator_contract import narrator_input
-        from world.v3.presentation import _parse
+        from world.v3.presentation import _parse, request_scene
 
         run = create_run(HotelStart("staff-narrator-scope", 28800, 1, 4, 1),
                          HotelSettings(seed=285))
@@ -251,6 +256,12 @@ class V3RunCreationTests(TestCase):
         self.assertNotIn("break_end_seconds", profile)
         self.assertNotIn("remaining_shift_seconds", profile)
         self.assertNotIn("remaining_shift_seconds", facts.options[0].details)
+        with patch("world.v3.presentation.httpx.post") as post:
+            post.return_value.json.return_value = {"response": "{}"}
+            request_scene(facts)
+        prompt = post.call_args.kwargs["json"]["prompt"]
+        self.assertIn("Hotel manager is your direct supervisor; you report to them.", prompt)
+        self.assertNotIn("Hotel manager reports to you", prompt)
         from world.v3.narrator_contract import NarratorOutput
         report_claim = NarratorOutput(
             scene=("You are deciding whether to clean a room. A situation report indicates "
@@ -282,6 +293,27 @@ class V3RunCreationTests(TestCase):
         }, facts)
         self.assertIn("You are choosing whether to take available housekeeping work.", rendered)
         self.assertNotIn("staff private marker", rendered)
+
+    def test_guest_narrator_prompt_omits_irrelevant_reporting_concepts(self):
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import request_scene
+
+        run = create_run(HotelStart("guest-narrator-grounding", 28800, 1, 4, 1),
+                         HotelSettings(seed=2904))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        facts = narrator_input(DecisionPacket.model_validate(
+            freeze_guest_choice(run.pk, guest.pk).packet,
+        ))
+        with patch("world.v3.presentation.httpx.post") as post:
+            post.return_value.json.return_value = {"response": "{}"}
+            request_scene(facts)
+
+        prompt = post.call_args.kwargs["json"]["prompt"].casefold()
+        self.assertNotIn("report", prompt)
+        self.assertNotIn("owner_person_id", prompt)
+        self.assertIn("do not add explanatory backstory", prompt)
 
     def test_frozen_packets_select_only_recent_active_beliefs_for_the_choice_owner(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
@@ -383,10 +415,11 @@ class V3RunCreationTests(TestCase):
             provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
             model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
         )
-        source_input = {"person": {"id": guest.code},
+        source_input = {"person": {"name": guest.name, "role": "guest"},
                         "source_references": [{"id": "situation"}]}
         choice.presentation = {
             "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
+            "owner_person_id": guest.pk,
             "submission_id": str(submission.pk),
             "packet_digest": _packet_digest(choice.packet),
             "input_digest": _packet_digest(source_input), "input": source_input,
@@ -423,10 +456,11 @@ class V3RunCreationTests(TestCase):
             provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
             model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
         )
-        next_source_input = {"person": {"id": guest.code},
+        next_source_input = {"person": {"name": guest.name, "role": "guest"},
                              "source_references": [{"id": f"belief:{stored.pk}"}]}
         next_choice.presentation = {
             "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
+            "owner_person_id": guest.pk,
             "submission_id": str(next_submission.pk),
             "packet_digest": _packet_digest(next_choice.packet),
             "input_digest": _packet_digest(next_source_input), "input": next_source_input,
@@ -469,10 +503,11 @@ class V3RunCreationTests(TestCase):
                 provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
                 model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
             )
-            source_input = {"person": {"id": guest.code},
+            source_input = {"person": {"name": guest.name, "role": "guest"},
                             "source_references": [{"id": item} for item in source_ids]}
             choice.presentation = {
                 "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+                "owner_person_id": guest.pk,
                 "submission_id": str(submission.pk),
                 "packet_digest": _packet_digest(choice.packet),
                 "input_digest": _packet_digest(source_input), "input": source_input,
@@ -543,12 +578,13 @@ class V3RunCreationTests(TestCase):
             provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
             model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
         )
-        source_input = {"person": {"id": guest.code},
+        source_input = {"person": {"name": guest.name, "role": "guest"},
                         "source_references": [{"id": "situation"}]}
         choice.status = V3ChoiceRequest.Status.ANSWERED
         choice.answer = {"answer": {"option_id": "defer:hunger"}}
         choice.presentation = {
             "state": "ready", "source": "fallback_invalid", "version": "typed-person-scene-test",
+            "owner_person_id": guest.pk,
             "submission_id": str(submission.pk),
             "packet_digest": _packet_digest(choice.packet),
             "input_digest": _packet_digest(source_input), "input": source_input,
@@ -570,7 +606,7 @@ class V3RunCreationTests(TestCase):
         run = create_run(HotelStart("belief-input-fence", 28800, 2, 4, 1),
                          HotelSettings(seed=2903))
 
-        def apply_saved_belief(guest, input_owner, input_digest):
+        def apply_saved_belief(guest, saved_owner_id, input_digest):
             guest.hunger = guest.hunger_tolerance
             guest.pressure_deferrals = {}
             guest.save(update_fields=["hunger", "pressure_deferrals"])
@@ -586,12 +622,13 @@ class V3RunCreationTests(TestCase):
                 provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
                 model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
             )
-            source_input = {"person": {"id": input_owner},
+            source_input = {"person": {"name": guest.name, "role": "guest"},
                             "source_references": [{"id": "situation"}]}
             choice.status = V3ChoiceRequest.Status.ANSWERED
             choice.answer = {"answer": {"option_id": "defer:hunger"}}
             choice.presentation = {
                 "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+                "owner_person_id": saved_owner_id,
                 "submission_id": str(submission.pk),
                 "packet_digest": _packet_digest(choice.packet),
                 "input_digest": input_digest(source_input), "input": source_input,
@@ -604,9 +641,9 @@ class V3RunCreationTests(TestCase):
             apply_guest_choice(choice.pk)
 
         first_guest = run.people.get(code="guest-001")
-        apply_saved_belief(first_guest, first_guest.code, lambda source: "0" * 64)
+        apply_saved_belief(first_guest, first_guest.pk, lambda source: "0" * 64)
         second_guest = run.people.get(code="guest-002")
-        apply_saved_belief(second_guest, first_guest.code, _packet_digest)
+        apply_saved_belief(second_guest, first_guest.pk, _packet_digest)
 
         self.assertFalse(V3PersonBelief.objects.filter(run=run).exists())
 
@@ -673,6 +710,8 @@ class V3RunCreationTests(TestCase):
             with patch("world.v3.presentation.request_scene", return_value=narration) as writer:
                 saved_scene = presentation_for(choice.pk, first.owner_id, first.generation)
             self.assertEqual(writer.call_count, 1)
+            choice.refresh_from_db()
+            self.assertEqual(choice.presentation["owner_person_id"], guest.pk)
         finally:
             first.close()
 
