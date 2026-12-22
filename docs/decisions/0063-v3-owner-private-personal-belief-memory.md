@@ -1,7 +1,8 @@
 # ADR-0063: Persist bounded owner-private v3 personal belief memory
 
-- Status: Accepted
+- Status: Superseded
 - Date: 2026-12-22
+- Superseded by: [ADR-0064](0064-defer-generated-v3-belief-persistence.md)
 - Supersedes: None
 - Amends: [ADR-0061](0061-narrated-v3-decisions.md)
 

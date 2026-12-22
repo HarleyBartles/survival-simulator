@@ -373,7 +373,8 @@ class V3RunCreationTests(TestCase):
             return answer, {"requested_provider": "scripted", "attempts": []}
 
         try:
-            with patch("world.v3.choices._choose", side_effect=recorded_choice):
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "0"}), \
+                    patch("world.v3.choices._choose", side_effect=recorded_choice):
                 resolved = resolve_frozen_choice(
                     frozen.pk, owner_id=owner.owner_id,
                     fencing_generation=owner.generation,
@@ -382,11 +383,12 @@ class V3RunCreationTests(TestCase):
             owner.close()
 
         invocation = ProviderInvocation.objects.get(v3_choice_request=frozen)
-        submission = invocation.submissions.get()
+        submissions = list(invocation.submissions.order_by("ordinal"))
         self.assertEqual(invocation.status, ProviderInvocation.Status.COMPLETED)
         self.assertTrue(invocation.answer_persisted)
-        self.assertEqual(submission.task, ProviderSubmission.Task.PERSON_DECISION)
-        self.assertEqual(submission.status, ProviderSubmission.Status.ANSWERED)
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(submissions[0].task, ProviderSubmission.Task.PERSON_DECISION)
+        self.assertEqual(submissions[0].status, ProviderSubmission.Status.ANSWERED)
         self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
 
     def test_historical_v2_run_remains_readable_but_cannot_reenter_execution(self):
@@ -450,7 +452,8 @@ class V3RunCreationTests(TestCase):
 
         owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
-            with self.assertRaisesMessage(DecisionError, "Choice source changed"):
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "0"}), \
+                    self.assertRaisesMessage(DecisionError, "Choice source changed"):
                 resolve_frozen_choice(
                     frozen.pk, owner_id=owner.owner_id, fencing_generation=owner.generation,
                 )
@@ -1690,7 +1693,10 @@ class V3IndependentWorkerConnectionTests(TransactionTestCase):
         self.assertEqual(type(errors[0]).__name__, "RunRuntimeOwnershipError")
         invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
         self.assertEqual(invocation.status, ProviderInvocation.Status.STARTED)
-        self.assertEqual(invocation.submissions.get().status, ProviderSubmission.Status.STARTED)
+        decision_submission = invocation.submissions.get(
+            task=ProviderSubmission.Task.PERSON_DECISION,
+        )
+        self.assertEqual(decision_submission.status, ProviderSubmission.Status.STARTED)
         choice.refresh_from_db()
         self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
         self.assertIsNone(choice.answer)

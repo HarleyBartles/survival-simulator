@@ -4,7 +4,7 @@
 - Date: 2026-12-22
 - Supersedes: None
 - Amends: [ADR-0048](0048-bounded-person-state-history-projection.md) and [ADR-0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md)
-- Amended by: [ADR-0063](0063-v3-owner-private-personal-belief-memory.md)
+- Amended by: [ADR-0063](0063-v3-owner-private-personal-belief-memory.md), [ADR-0064](0064-defer-generated-v3-belief-persistence.md)
 
 ## Context
 

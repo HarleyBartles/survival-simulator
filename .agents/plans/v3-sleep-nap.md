@@ -1,7 +1,7 @@
 # V3 person-chosen sleep and naps
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Base: `9f9e1d58b62bd3244ce5cf5120a687b2882b9a0f`
+- Base: `5b38e092` (current `codex/v3-simpy` checkpoint)
 - Owner: sole v3 implementation owner
 - Execution strategy: Native executing-plans, because fatigue, choice, timer, Run revision and MySQL recovery changes share one fenced state machine. Parallel implementation would split transaction and contract context and is excluded by the user's sole-owner direction.
 
@@ -20,6 +20,10 @@ The initial seeded fatigue profile is a model candidate, not calibration: growth
 - Only newly created v3 guests receive the seeded fatigue profile. Existing v2 history and earlier v3 rows with null profile fields stay unchanged and are explicitly ineligible for new sleep choices. No data backfill or reset is part of this capability.
 - Generated beliefs remain deferred. Qwen receives current person-scoped state and available same-person recorded history only.
 - No synthetic `sleep_interrupt` operator command is accepted as a real-world wake event. Worker/process interruption is a recovery case. The user decided that a sleeping guest puts DND on the door; a housekeeper does not knock, marks the visit not done, releases the obligation and moves on. Sleep is uninterrupted by housekeeping.
+
+## Current checkpoint and remaining work
+
+The seeded fatigue profile, person-chosen natural sleep/nap episode, wake forecast, durable timers and DND housekeeping behavior are implemented on `codex/v3-simpy`; see the sleep and nap implementation commit and ADR-0062. Live Run 22 went through the API and fenced worker with a real Qwen 3.5 4B scene and System One D1 choice in the same provider invocation; the guest selected natural sleep, the worker restarted, and the reconstructed episode reached its predicted wake exactly with fatigue reduced to 0.014 and DND cleared. The focused v3, provider, decision and history suite passes on the worktree MySQL database. Still open: observe a daytime nap through an API/worker run, verify stale-owner rejection and retry-safe receipts on a restart boundary, and complete independent review and applicable CI. Runs 23 and 24 are exploratory records that did not reach a nap boundary; preserve them. Generated belief persistence is deferred under ADR-0064 and is not part of these gates.
 
 ## Task sequence and acceptance
 

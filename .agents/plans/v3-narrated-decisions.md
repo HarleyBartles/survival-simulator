@@ -1,6 +1,8 @@
 # V3 narrated decisions and personal belief memory
 
-> **For agentic workers:** Use the native `executing-plans` lane to implement and verify this capability inline.
+**Status:** Deferred by [ADR-0064](../../docs/decisions/0064-defer-generated-v3-belief-persistence.md). This is not an active implementation plan or acceptance gate; a future belief-state exploration requires a separate user-approved scope and refreshed plan.
+
+> **For agentic workers:** This plan is inactive until the scope is reopened.
 
 **Goal:** Make Qwen narration reliable after prior choices, retain bounded owner-private personal beliefs with explicit uncertainty and source provenance, and deliver those beliefs with the unchanged engine-owned options to later same-person D1 decisions.
 
