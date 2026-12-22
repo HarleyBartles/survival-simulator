@@ -8,6 +8,14 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 - SQL is authoritative. A reconstructed environment comes from one coherent MySQL snapshot with the Run lock acquired first, and is published only after lease, revision, and decision-state version rechecks.
 - Simulation time, domain effects, and command receipt commit together. Failed or uncertain commands cannot publish a partially advanced environment.
 - V3 writers that change snapshot-visible state acquire the Run row lock before domain rows. Provider and choice changes advance the decision-state version.
+- New v3 Runs use provider-attempt contract version 2. A provider invocation has exactly one v3 choice source; narration and D1 POSTs have distinct write-ahead submission rows with owner-generation provenance. Started or ambiguous D1 delivery cannot be automatically resubmitted after owner loss.
+
+## Narrated decisions and personal beliefs
+
+- Qwen scene input is a typed, person-scoped projection of the frozen D1 packet and a bounded history of that person's earlier applied choices. D1 receives the scene alongside the unchanged frozen packet; engine options and mechanics remain authoritative.
+- Saved scenes are reused across recovery. A possibly delivered scene POST is never repeated; unavailable, invalid or unsupported scene generation uses raw structured D1 fallback.
+- Proposed beliefs are uncertain personal interpretations, never world facts or shared evidence. Persist claim, uncertainty, allowed source IDs and origin choice/attempt/model/prompt provenance with the frozen choice. A later revision explicitly supersedes an earlier belief ID while retaining its history.
+- Only the same person may receive their prior belief history. Other people and non-applied choices are excluded. Qwen becomes the normal presentation path only after representative semantic grounding and MySQL recovery gates pass.
 
 ## Guests and meals
 

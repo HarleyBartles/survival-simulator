@@ -510,16 +510,21 @@ class DecisionProviderAttemptPersistenceTests(TransactionTestCase):
         self.assertEqual(second_invocation.status, ProviderInvocation.Status.STARTED)
         self.assertEqual(decision.attempt_count, 2)
 
-    def test_api_create_pins_new_run_and_detail_keeps_attempt_rows_private(self):
+    def test_v3_api_create_pins_new_run_and_detail_keeps_attempt_rows_private(self):
         client = Client()
         created = client.post(
-            reverse("runs:list"),
-            data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 2026121807}),
+            reverse("runs:create-v3"),
+            data=json.dumps({
+                "provider": "scripted",
+                "start": {"code": "provider-ledger-v3", "start_time": 28800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 2026121807},
+            }),
             content_type="application/json",
         )
         self.assertEqual(created.status_code, 201, created.json())
         run = Run.objects.get(pk=created.json()["id"])
-        self.assertEqual(run.provider_attempt_contract_version, 1)
+        self.assertEqual(run.provider_attempt_contract_version, 2)
 
         detail = client.get(reverse("runs:detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())

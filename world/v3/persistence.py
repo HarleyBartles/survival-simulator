@@ -148,6 +148,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     run = Run.objects.create(
         execution_version=Run.ExecutionVersion.V3,
+        provider_attempt_contract_version=2,
         scenario=start.code,
         v3_configuration={
             "contract": "v3.declared_hotel.v1",

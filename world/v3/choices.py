@@ -3,6 +3,7 @@
 from asgiref.sync import async_to_sync
 from django.db import transaction
 import inspect
+import os
 from decimal import Decimal
 
 from uuid import uuid4
@@ -50,6 +51,11 @@ from world.models import (
     V3HousekeepingObligation, V3HousekeepingVisit,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
+from world.provider_attempt_history import (
+    ProviderAttemptHistoryError, ProviderAttemptRecorder, bind_provider_attempt_recorder,
+    claim_choice_invocation_locked, create_choice_invocation_locked,
+)
+from world.models import ProviderInvocation, ProviderSubmission
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
 from world.v3.restaurant import start_preparation
@@ -109,16 +115,92 @@ def _advance_decision_state(run: Run) -> None:
     run.save(update_fields=["decision_state_version"])
 
 
-def resolve_frozen_choice(choice_id: int) -> V3ChoiceRequest:
+def resolve_frozen_choice(choice_id: int, *, owner_id=None, fencing_generation=None) -> V3ChoiceRequest:
     """Call the configured D1 provider outside SQL, then fence the answer save."""
     choice = V3ChoiceRequest.objects.select_related("run").get(pk=choice_id)
     if choice.status != V3ChoiceRequest.Status.FROZEN:
         raise DecisionError("choice_not_frozen", "Choice request is not awaiting a provider")
     packet = DecisionPacket.model_validate(choice.packet)
-    answer, evidence = async_to_sync(_choose)(provider_for(choice.run.provider), packet)
+    if os.environ.get("V3_SCENE_ENABLED") == "1":
+        if owner_id is None or fencing_generation is None:
+            raise DecisionError("choice_owner_required", "Narration requires the fenced Run owner")
+        from world.v3.presentation import presentation_for
+        scene = presentation_for(choice_id, owner_id, fencing_generation)
+        packet = packet.model_copy(update={"presentation": scene})
+    recorder = None
+    stale_before_submission = False
+    if choice.run.provider_attempt_contract_version == 2:
+        if owner_id is None or fencing_generation is None:
+            raise DecisionError("choice_owner_required", "Versioned choice needs the fenced Run owner")
+        with transaction.atomic():
+            run = Run.objects.select_for_update().get(pk=choice.run_id)
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+            current = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+            if current.status != V3ChoiceRequest.Status.FROZEN:
+                raise DecisionError("choice_not_frozen", "Choice request is not awaiting a provider")
+            if (current.source_revision != run.revision
+                    or run.execution_version != Run.ExecutionVersion.V3):
+                current.status = V3ChoiceRequest.Status.STALE
+                current.save(update_fields=["status"])
+                _advance_decision_state(run)
+                stale_before_submission = True
+            else:
+                invocation = current.provider_invocations.order_by("-ordinal").first()
+                if invocation is None:
+                    invocation = create_choice_invocation_locked(
+                        run, current, owner_generation=fencing_generation,
+                    )
+                    _advance_decision_state(run)
+                elif (invocation.status == ProviderInvocation.Status.STARTED
+                      and invocation.owner_generation == fencing_generation):
+                    pass
+                elif invocation.status in (ProviderInvocation.Status.STARTED,
+                                           ProviderInvocation.Status.AMBIGUOUS):
+                    try:
+                        invocation = claim_choice_invocation_locked(
+                            run, current, invocation, owner_generation=fencing_generation,
+                        )
+                    except ProviderAttemptHistoryError as error:
+                        raise DecisionError("ambiguous_choice_provider", str(error)) from error
+                elif invocation.status != ProviderInvocation.Status.COMPLETED:
+                    raise DecisionError("failed_choice_provider", "Prior provider attempt failed")
+                else:
+                    raise DecisionError("choice_already_submitted", "Choice already has a provider attempt")
+                recorder = ProviderAttemptRecorder(invocation, owner_id, fencing_generation)
+                if invocation.submissions.filter(
+                        task=ProviderSubmission.Task.PERSON_DECISION,
+                        status__in=(ProviderSubmission.Status.STARTED,
+                                    ProviderSubmission.Status.AMBIGUOUS),
+                ).exists():
+                    raise DecisionError("ambiguous_choice_provider", "Prior D1 delivery is unresolved")
+        if stale_before_submission:
+            raise DecisionError("stale_choice", "Choice source changed before provider submission")
+        try:
+            with bind_provider_attempt_recorder(recorder, task=ProviderSubmission.Task.PERSON_DECISION):
+                answer, evidence = async_to_sync(_choose)(provider_for(choice.run.provider), packet)
+        except Exception as error:
+            recorder.mark_started_submissions_ambiguous()
+            with transaction.atomic():
+                run = Run.objects.select_for_update().get(pk=choice.run_id)
+                assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+                current = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+                if current.status == V3ChoiceRequest.Status.FROZEN:
+                    recorder.finish_invocation_locked(
+                        status=(ProviderInvocation.Status.AMBIGUOUS
+                                if recorder.has_ambiguous_submission()
+                                else ProviderInvocation.Status.FAILED),
+                        resolution_code="provider_failure",
+                        error_code=getattr(error, "code", "provider_error"),
+                    )
+                    _advance_decision_state(run)
+            raise
+    else:
+        answer, evidence = async_to_sync(_choose)(provider_for(choice.run.provider), packet)
     stale = False
     with transaction.atomic():
         run = Run.objects.select_for_update().get(pk=choice.run_id)
+        if recorder is not None:
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
         current = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
         if (run.execution_version != Run.ExecutionVersion.V3
                 or run.revision != current.source_revision
@@ -133,6 +215,11 @@ def resolve_frozen_choice(choice_id: int) -> V3ChoiceRequest:
                 "provider_evidence": evidence,
             }
             current.save(update_fields=["status", "answer"])
+            if recorder is not None:
+                recorder.finish_invocation_locked(
+                    status=ProviderInvocation.Status.COMPLETED,
+                    resolution_code="provider_answered", answer_persisted=True,
+                )
         _advance_decision_state(run)
     if stale:
         raise DecisionError("stale_choice_answer", "Run changed while D1 was resolving the choice")

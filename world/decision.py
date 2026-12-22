@@ -214,13 +214,15 @@ def build_decision_body(packet, model):
                             "Choose only an offered action option ID. The engine has checked its eligibility and mechanics.")
     body = {
         "model": model,
-        "state": packet.model_dump(mode="json", exclude={"options"}),
+        "state": packet.model_dump(mode="json", exclude={"options", "presentation"}),
         "questions": {packet.request_id: {
             "type": "choice",
             "instructions": instructions,
             "criteria": criteria,
         }},
     }
+    if packet.presentation is not None:
+        body["state"]["presentation"] = packet.presentation
     return body, criteria
 
 

@@ -68,6 +68,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0058](0058-domain-owned-operations-in-run-simpy-runtime.md) | Keep domain operations in one Run-owned SimPy runtime | Accepted; amends 0053 |
 | [0059](0059-housekeeping-active-cleaning-rollover-and-recovery.md) | Preserve and recover active housekeeping work at daily rollover | Accepted; amends 0010 and 0040 |
 | [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs |
+| [0061](0061-narrated-v3-decisions.md) | Narrate v3 choices with owner-scoped scenes | Accepted; amends 0048 and 0057 |
 
 ## Writing and changing decisions
 

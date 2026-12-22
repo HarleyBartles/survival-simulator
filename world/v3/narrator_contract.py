@@ -1,0 +1,254 @@
+"""Experimental typed boundary for a person-centered decision narrator."""
+from typing import Any, Literal
+import re
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
+
+from world.codex import ActivityInterruptionContext, DecisionPacket, NormalizedScalar, StaffSupervisor
+from world.knowledge.contracts import KnownEvidence, KnownUnderstanding, NoticeInterpretationBelief
+
+
+class ContractModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+
+class NarratorStaffProfile(ContractModel):
+    title: StrictStr
+    job_code: StrictStr
+    department: StrictStr
+    duty_state: StrictStr
+    reports_to: StaffSupervisor | None = None
+
+
+class NarratorPerson(ContractModel):
+    name: StrictStr
+    role: Literal['guest', 'staff']
+    age: int = Field(ge=0, le=120)
+    gender: Literal['female', 'male', 'nonbinary'] | None = None
+    staff_profile: NarratorStaffProfile | None = None
+    location: StrictStr
+    needs: dict[str, NormalizedScalar]
+    tolerances: dict[str, NormalizedScalar]
+    growth_per_hour: dict[str, float]
+    traits: dict[str, NormalizedScalar]
+    conditions: dict[str, bool]
+
+
+class NarratorOption(ContractModel):
+    id: StrictStr
+    kind: StrictStr
+    label: StrictStr
+    reason: StrictStr
+    details: dict[str, Any]
+
+
+class NarratorClock(ContractModel):
+    day: int = Field(ge=1)
+    time_of_day: StrictStr = Field(pattern=r'^\d{2}:\d{2}:\d{2}$')
+
+
+class KnowledgeReference(ContractModel):
+    id: StrictStr
+    kind: StrictStr
+
+
+class NarratorInput(ContractModel):
+    contract_version: Literal['person-decision-scene.v1'] = 'person-decision-scene.v1'
+    clock: NarratorClock
+    knowledge_scope: Literal['partial'] = 'partial'
+    person: NarratorPerson
+    active_intention: StrictStr | None = None
+    active_activity: ActivityInterruptionContext | None = None
+    evidence: list[KnownEvidence] = Field(max_length=30)
+    understanding: list[KnownUnderstanding] = Field(max_length=30)
+    notice_beliefs: list[NoticeInterpretationBelief] = Field(max_length=30)
+    options: list[NarratorOption] = Field(min_length=1, max_length=255)
+    knowledge_references: list[KnowledgeReference] = Field(default_factory=list, max_length=90)
+    recent_history: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode='after')
+    def derive_knowledge_references(self):
+        self.knowledge_references = [
+            *[KnowledgeReference(id=f'evidence:{i}', kind=e.predicate)
+              for i, e in enumerate(self.evidence)],
+            *[KnowledgeReference(id=f'belief:{i}', kind='notice_interpretation')
+              for i, _ in enumerate(self.notice_beliefs)],
+        ]
+        return self
+
+
+class NarratedOption(ContractModel):
+    id: StrictStr = Field(min_length=1, max_length=160)
+    description: StrictStr = Field(min_length=1, max_length=400)
+
+
+class NarratorOutput(ContractModel):
+    scene: StrictStr = Field(min_length=10, max_length=1400)
+    knowledge: list[KnowledgeReference] = Field(max_length=90)
+    options: list[NarratedOption] = Field(min_length=1, max_length=255)
+    question: StrictStr = Field(min_length=5, max_length=250)
+
+    @field_validator('scene')
+    @classmethod
+    def second_person(cls, value):
+        value = value.strip()
+        if not value.lower().startswith('you are'):
+            raise ValueError('scene must begin with You are')
+        return value
+
+    @field_validator('question')
+    @classmethod
+    def question_ends_with_mark(cls, value):
+        value = value.strip()
+        if not value.endswith('?'):
+            raise ValueError('question must end with a question mark')
+        return value
+
+    def render_for(self, source: NarratorInput) -> str:
+        expected = [option.id for option in source.options]
+        actual = [option.id for option in self.options]
+        if len(actual) != len(set(actual)) or set(actual) != set(expected):
+            raise ValueError('narrated option IDs must exactly match the frozen options')
+        expected_knowledge = {ref.id: ref.kind for ref in source.knowledge_references}
+        actual_knowledge = [ref.id for ref in self.knowledge]
+        if (len(actual_knowledge) != len(set(actual_knowledge))
+                or {ref.id: ref.kind for ref in self.knowledge} != expected_knowledge):
+            raise ValueError('narrator must acknowledge each supplied knowledge reference exactly once')
+        text = ' '.join([self.scene, self.question, *[option.description for option in self.options]])
+        if re.search(r'\b(?:knowledge references?|decision envelopes?|frozen packets?)\b|'
+                     r'\b(?:the\s+)?(?:simulation(?:\s+engine)?|engine|model|system|record)\s+'
+                     r'(?:records?|says?|shows?|decides?|indicates?|allows?|provides?|requires?)\b',
+                     text, flags=re.IGNORECASE):
+            raise ValueError('internal contract terms must not appear in the narrated scene')
+        if source.knowledge_scope == 'partial' and re.search(
+            r'\bno\s+(?:specific|verified)\s+(?:knowledge|records?)\b|'
+            r'\bno\s+records?\s+of\s+past\s+(?:meals|activities|events)\b|'
+            r'\b(?:earlier|prior|past|previous)\s+(?:choices?|decisions?|history|experiences?)\s+'
+            r'(?:are|were|have been)\s+(?:not recorded|unavailable|missing|unknown)\b|'
+            r'\bno\s+(?:earlier|prior|past|previous)\s+(?:choices?|decisions?|history|experiences?)\b|'
+            r'\bno\s+(?:(?:other|additional|known|active|specific)\s+){1,3}'
+            r'(?:locations?|places|evidence|memories|experiences|beliefs|conditions?)\b'
+            r'(?!\s+(?:of|about|that|on|for)\b)',
+            text, flags=re.IGNORECASE,
+        ):
+            raise ValueError('partial knowledge cannot establish exhaustive absence')
+        # Preserve the engine's option order and never substitute option identities.
+        by_id = {option.id: option.description for option in self.options}
+        knowledge_lines = []
+        for item in source.evidence:
+            value = item.value
+            if item.predicate == 'notice_interpretation':
+                understood = value.get('best_understanding')
+                uncertainty = value.get('uncertainty')
+                if not isinstance(understood, str) or not understood.strip():
+                    raise ValueError('notice interpretation requires an owner understanding')
+                suffix = (f' Your recorded uncertainty is {uncertainty} on a 0-1 scale.'
+                          if uncertainty is not None else '')
+                punctuation = '' if understood.rstrip().endswith(('.', '!', '?')) else '.'
+                knowledge_lines.append(f'You understood a notice to mean: {understood.rstrip()}{punctuation}{suffix}')
+            elif item.predicate == 'activity_outcome':
+                activity = str(value.get('activity_code', 'activity')).replace('_', ' ')
+                outcome = str(value.get('outcome', 'unknown')).replace('_', ' ')
+                reason = value.get('reason_code')
+                suffix = f' Reason recorded: {str(reason).replace("_", " ")}.' if reason else ''
+                knowledge_lines.append(f'You experienced an {activity} attempt: {outcome}.{suffix}')
+        for belief in source.notice_beliefs:
+            punctuation = '' if belief.best_understanding.rstrip().endswith(('.', '!', '?')) else '.'
+            knowledge_lines.append(
+                f'You understood a notice to mean: {belief.best_understanding.rstrip()}{punctuation} '
+                f'Your recorded uncertainty is {belief.uncertainty} on a 0-1 scale.')
+        history_lines = [f"Earlier, you chose: {item['selected_option_label']}."
+                         for item in source.recent_history]
+        return '\n'.join([self.scene, *knowledge_lines, *history_lines,
+                          *[f'- {by_id[key]}' for key in expected], self.question])
+
+
+_EVIDENCE_FIELDS = {
+    'notice_interpretation': {'text', 'best_understanding', 'uncertainty'},
+    'activity_outcome': {'outcome', 'reason_code', 'activity_code', 'target_location_code'},
+}
+_PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'provider'}
+_OPTION_FIELDS = {
+    'restaurant_meal_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
+    'restaurant_consume_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
+    'pressure_deferral': {'pressure', 'review_interval_seconds'},
+    'task': {'action', 'task_code', 'task_status', 'commitment'},
+}
+
+
+def narrator_input(packet: DecisionPacket) -> NarratorInput:
+    person = packet.person
+    if packet.known_understanding:
+        raise ValueError('unsupported narrator understanding')
+    evidence = []
+    for item in packet.known_evidence:
+        raw = item.model_dump(mode='json')
+        allowed = _EVIDENCE_FIELDS.get(item.predicate)
+        if allowed is None or not isinstance(raw['value'], dict):
+            raise ValueError('unsupported narrator evidence')
+        unknown = set(raw['value']) - allowed - _PROVIDER_METADATA
+        if unknown:
+            raise ValueError('unsupported narrator evidence fields')
+        raw['value'] = {key: value for key, value in raw['value'].items() if key in allowed}
+        evidence.append(KnownEvidence.model_validate(raw))
+    options = []
+    for option in packet.options:
+        allowed = _OPTION_FIELDS.get(option.kind)
+        if allowed is None:
+            raise ValueError('unsupported narrator option')
+        raw = option.model_dump(mode='json', exclude_none=True)
+        details = {key: value for key, value in raw.items() if key in allowed}
+        options.append(NarratorOption(id=option.id, kind=option.kind, label=option.label,
+                                      reason=option.reason, details=details))
+    seconds_in_day = packet.simulation_time % 86400
+    hours, remainder = divmod(seconds_in_day, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return NarratorInput(
+        clock=NarratorClock(day=packet.simulation_time // 86400 + 1,
+                            time_of_day=f'{hours:02}:{minutes:02}:{seconds:02}'),
+        person=NarratorPerson(name=person.name, role=person.role, age=person.age,
+                              gender=None if person.gender == 'unspecified' else person.gender,
+                              staff_profile=(NarratorStaffProfile(
+                                  title=person.staff_profile.title,
+                                  job_code=person.staff_profile.job_code,
+                                  department=person.staff_profile.department,
+                                  duty_state=person.staff_profile.duty_state,
+                                  reports_to=person.staff_profile.reports_to,
+                              ) if person.staff_profile else None),
+                              location=person.location_id,
+                              needs=person.needs, tolerances=person.pressure_tolerances,
+                              growth_per_hour=person.pressure_growth_per_hour,
+                              traits=person.traits, conditions=person.conditions),
+        active_intention=packet.decision_envelope.active_intention if packet.decision_envelope else None,
+        active_activity=packet.active_activity, evidence=evidence,
+        understanding=packet.known_understanding,
+        notice_beliefs=packet.notice_interpretations.beliefs, options=options,
+    )
+
+
+def narrator_payload(source: NarratorInput) -> dict:
+    """Avoid inviting absence claims from empty, partial knowledge lists."""
+    result = source.model_dump(mode='json', exclude_none=True)
+    result.pop('knowledge_scope')
+    if not result['person']['conditions']:
+        result['person'].pop('conditions')
+    for key in ('evidence', 'understanding', 'notice_beliefs', 'knowledge_references', 'recent_history'):
+        if not result[key]:
+            result.pop(key)
+    return result
+
+
+def output_schema_for(source: NarratorInput) -> dict:
+    """Constrain the writer schema to this decision's actual identities."""
+    schema = NarratorOutput.model_json_schema()
+    options = [option.id for option in source.options]
+    references = source.knowledge_references
+    schema['properties']['options']['minItems'] = len(options)
+    schema['properties']['options']['maxItems'] = len(options)
+    schema['$defs']['NarratedOption']['properties']['id']['enum'] = options
+    schema['properties']['knowledge']['minItems'] = len(references)
+    schema['properties']['knowledge']['maxItems'] = len(references)
+    if references:
+        schema['$defs']['KnowledgeReference']['properties']['id']['enum'] = [ref.id for ref in references]
+        schema['$defs']['KnowledgeReference']['properties']['kind']['enum'] = sorted({ref.kind for ref in references})
+    return schema

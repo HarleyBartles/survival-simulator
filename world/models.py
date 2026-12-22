@@ -101,7 +101,7 @@ class Run(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=Q(provider_attempt_contract_version__isnull=True)
-                | Q(provider_attempt_contract_version=1),
+                | Q(provider_attempt_contract_version__in=(1, 2)),
                 name="run_provider_attempt_version_valid",
             ),
             models.CheckConstraint(
@@ -282,6 +282,7 @@ class V3ChoiceRequest(models.Model):
     request_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     source_revision = models.PositiveIntegerField()
     packet = models.JSONField()
+    presentation = models.JSONField(null=True, blank=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.FROZEN)
     answer = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -1462,6 +1463,10 @@ class ProviderInvocation(models.Model):
         AdvanceProviderWork, on_delete=models.RESTRICT, null=True, blank=True,
         related_name="provider_invocations",
     )
+    v3_choice_request = models.ForeignKey(
+        V3ChoiceRequest, on_delete=models.RESTRICT, null=True, blank=True,
+        related_name="provider_invocations",
+    )
     source_revision = models.PositiveIntegerField()
     ordinal = models.PositiveIntegerField()
     owner_generation = models.PositiveBigIntegerField()
@@ -1486,8 +1491,12 @@ class ProviderInvocation(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=(Q(decision_request__isnull=False, advance_provider_work__isnull=True)
-                           | Q(decision_request__isnull=True, advance_provider_work__isnull=False)),
+                condition=(Q(decision_request__isnull=False, advance_provider_work__isnull=True,
+                             v3_choice_request__isnull=True)
+                           | Q(decision_request__isnull=True, advance_provider_work__isnull=False,
+                              v3_choice_request__isnull=True)
+                           | Q(decision_request__isnull=True, advance_provider_work__isnull=True,
+                              v3_choice_request__isnull=False)),
                 name="provider_invocation_one_source",
             ),
             models.UniqueConstraint(
@@ -1497,6 +1506,10 @@ class ProviderInvocation(models.Model):
             models.UniqueConstraint(
                 fields=("advance_provider_work", "ordinal"),
                 name="provider_invocation_work_ordinal",
+            ),
+            models.UniqueConstraint(
+                fields=("v3_choice_request", "ordinal"),
+                name="provider_invocation_v3_choice_ordinal",
             ),
         ]
         indexes = [models.Index(fields=("run", "status", "started_at"),
@@ -1516,6 +1529,7 @@ class ProviderSubmission(models.Model):
 
     class Task(models.TextChoices):
         PERSON_DECISION = "person_decision", "Person decision"
+        PERSON_PRESENTATION = "person_presentation", "Person presentation"
         NOTICE_GENERATION = "notice_generation", "Notice generation"
         NOTICE_INTERPRETATION = "notice_interpretation", "Notice interpretation"
 
@@ -1532,6 +1546,7 @@ class ProviderSubmission(models.Model):
     ordinal = models.PositiveIntegerField()
     task = models.CharField(max_length=32, choices=Task.choices)
     provider = models.CharField(max_length=24, choices=Provider.choices)
+    owner_generation = models.PositiveBigIntegerField(default=0)
     model_code = models.CharField(max_length=64, blank=True, default="")
     status = models.CharField(max_length=24, choices=Status.choices, default=Status.STARTED)
     error_category = models.CharField(max_length=64, blank=True, default="")

@@ -89,7 +89,7 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         if cook is None:
             raise DecisionError("no_eligible_cook", "There is no on-duty cook in the kitchen")
         choice = freeze_cook_choice(run.pk, cook.pk)
-    resolved = (resolve_frozen_choice(choice.pk)
+    resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id, fencing_generation=fencing_generation)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
     applied, order, result = apply_cook_choice(
         resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
@@ -148,7 +148,7 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         if guest is None:
             return None
         choice = freeze_guest_choice(run.pk, guest.pk)
-    resolved = (resolve_frozen_choice(choice.pk)
+    resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id, fencing_generation=fencing_generation)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
     is_consumption = any(
         option.get("id", "").startswith("consume:")
@@ -206,7 +206,9 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         if housekeeper is None:
             raise DecisionError("no_eligible_housekeeper", "No housekeeper is on shift")
         choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
-    resolved = resolve_frozen_choice(choice.pk) if choice.status == V3ChoiceRequest.Status.FROZEN else choice
+    resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id,
+                                      fencing_generation=fencing_generation)
+                if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
     applied, visit, result = apply_housekeeper_choice(
         resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         command_id=command_id,

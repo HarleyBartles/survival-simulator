@@ -8,9 +8,12 @@ from unittest.mock import patch
 import threading
 
 from world.models import Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder
-from world.codex import DecisionPacket
+from world.codex import ChoiceAnswer, DecisionPacket
 from world.decision import DecisionError, build_decision_body
-from world.run_runtime_commands import acquire_run_lease, claim_next_run_command, submit_run_command
+from world.run_runtime_commands import (
+    RunRuntimeOwnershipError, acquire_run_lease, claim_next_run_command,
+    release_run_lease, submit_run_command,
+)
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
 from world.v3.hunger import (
     effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
@@ -47,6 +50,303 @@ from world.run_runtime_worker import RunRuntimeWorker
 
 
 class V3RunCreationTests(TestCase):
+    def test_narrator_contract_has_no_generated_belief_state(self):
+        from world.v3.narrator_contract import NarratorOutput, narrator_input, output_schema_for
+
+        run = create_run(HotelStart("narrator-schema", 28800, 1, 4, 1),
+                         HotelSettings(seed=287))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        schema = output_schema_for(narrator_input(DecisionPacket.model_validate(choice.packet)))
+
+        self.assertNotIn("beliefs", schema["properties"])
+        output = {
+            "scene": "You are considering whether to eat while hungry.",
+            "knowledge": [],
+            "options": [{"id": item.id, "description": item.label} for item in narrator_input(DecisionPacket.model_validate(choice.packet)).options],
+            "question": "What do you do?",
+        }
+        NarratorOutput.model_validate(output)
+
+    def test_narrator_rejects_unsupported_and_internal_claims(self):
+        from world.v3.narrator_contract import NarratorOutput, narrator_input
+
+        run = create_run(HotelStart("narrator-claim-validation", 28800, 1, 4, 1),
+                         HotelSettings(seed=286))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        output = NarratorOutput(
+            scene="You are deciding whether to eat. The simulation records that you believe it is urgent.",
+            knowledge=[],
+            options=[{"id": option.id, "description": option.label} for option in facts.options],
+            question="What will you do?",
+        )
+
+        with self.assertRaisesRegex(ValueError, "internal contract terms"):
+            output.render_for(facts)
+
+        output.scene = "You are deciding whether to eat while feeling hungry."
+        self.assertIn("Go to the restaurant", output.render_for(facts))
+        output.scene = ("You are deciding whether to eat. The simulation engine indicates "
+                        "that you should reconsider in 900 seconds.")
+        with self.assertRaisesRegex(ValueError, "internal contract terms"):
+            output.render_for(facts)
+        output.scene = "You are deciding whether to eat. Earlier choices are not recorded."
+        with self.assertRaisesRegex(ValueError, "partial knowledge cannot establish exhaustive absence"):
+            output.render_for(facts)
+
+    def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
+        from world.v3.choices import freeze_housekeeper_choice
+        from world.v3.narrator_contract import narrator_input
+
+        run = create_run(HotelStart("staff-narrator-scope", 28800, 1, 4, 1),
+                         HotelSettings(seed=285))
+        housekeeper = run.people.get(job_code="housekeeper")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        profile = facts.person.staff_profile.model_dump(mode="json")
+
+        self.assertEqual(profile["duty_state"], "on_shift")
+        self.assertNotIn("schedule_code", profile)
+        self.assertNotIn("break_start_seconds", profile)
+        self.assertNotIn("break_end_seconds", profile)
+        self.assertNotIn("remaining_shift_seconds", profile)
+        self.assertNotIn("remaining_shift_seconds", facts.options[0].details)
+
+    def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import start_current_submission, finish_current_submission
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(HotelStart("scene-recovery", 64800, 1, 4, 1), HotelSettings(seed=283))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True, "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and considering a meal.",
+                "knowledge": [],
+                "options": [{"id": item.id, "description": item.label} for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        first_generation = first.generation
+        try:
+            with patch("world.v3.presentation.request_scene", return_value=narration) as writer:
+                saved_scene = presentation_for(choice.pk, first.owner_id, first.generation)
+            self.assertEqual(writer.call_count, 1)
+        finally:
+            first.close()
+
+        received_d1 = []
+
+        async def d1_after_recovery(_provider, packet):
+            received_d1.append(packet.presentation)
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED,
+            )
+            return ChoiceAnswer(request_id=packet.request_id,
+                                option_id=packet.options[0].id, provider="system_one"), {}
+
+        second = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "1"}), \
+                    patch("world.v3.presentation.request_scene",
+                          side_effect=AssertionError("saved scene must be reused")), \
+                    patch("world.v3.choices._choose", side_effect=d1_after_recovery):
+                resolved = resolve_frozen_choice(
+                    choice.pk, owner_id=second.owner_id,
+                    fencing_generation=second.generation,
+                )
+        finally:
+            second.close()
+
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        submissions = {row.task: row for row in invocation.submissions.all()}
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(received_d1, [saved_scene])
+        self.assertEqual(submissions[ProviderSubmission.Task.PERSON_PRESENTATION].owner_generation,
+                         first_generation)
+        self.assertEqual(submissions[ProviderSubmission.Task.PERSON_DECISION].owner_generation,
+                         second.generation)
+        self.assertEqual(invocation.owner_generation, second.generation)
+
+    def test_saved_qwen_scene_and_frozen_d1_share_one_invocation_with_distinct_posts(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import start_current_submission, finish_current_submission
+        from world.provider_attempt_history import reconcile_run_provider_attempts
+        from world.v3.narrator_contract import narrator_input
+
+        run = create_run(HotelStart("scene-ledger", 64800, 1, 4, 1), HotelSettings(seed=282))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are in the restaurant and think it may be quieter later.",
+                "knowledge": [item.model_dump(mode="json")
+                              for item in facts.knowledge_references],
+                "options": [{"id": option.id, "description": option.label}
+                            for option in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        received_d1 = []
+
+        async def recorded_d1(_provider, packet):
+            received_d1.append(packet.presentation)
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            self.assertIsNotNone(submission_id)
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED, elapsed_ms=9,
+            )
+            return ChoiceAnswer(request_id=packet.request_id,
+                                option_id=packet.options[0].id, provider="system_one"), {}
+
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "1"}), \
+                    patch("world.v3.presentation.request_scene", return_value=narration), \
+                    patch("world.v3.choices._choose", side_effect=recorded_d1):
+                resolved = resolve_frozen_choice(
+                    choice.pk, owner_id=owner.owner_id,
+                    fencing_generation=owner.generation,
+                )
+        finally:
+            owner.close()
+
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(len(received_d1), 1)
+        self.assertIn("think it may be quieter later", received_d1[0])
+        self.assertEqual(invocation.status, ProviderInvocation.Status.COMPLETED)
+        self.assertEqual(set(invocation.submissions.values_list("task", flat=True)), {
+            ProviderSubmission.Task.PERSON_PRESENTATION,
+            ProviderSubmission.Task.PERSON_DECISION,
+        })
+        self.assertEqual(invocation.submissions.count(), 2)
+        saved_presentation = choice.__class__.objects.get(pk=choice.pk).presentation
+        self.assertEqual(saved_presentation["source"], "qwen")
+        self.assertNotIn("beliefs", saved_presentation)
+        self.assertEqual(reconcile_run_provider_attempts(run.pk)["coverage_status"], "verified")
+
+    def test_narrator_history_is_bounded_to_same_person_applied_choices(self):
+        from world.v3.presentation import _recent_history
+
+        run = create_run(HotelStart("choice-history-privacy", 64800, 2, 4, 1),
+                         HotelSettings(seed=284))
+        first_guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+        first_guest.hunger = first_guest.hunger_tolerance
+        first_guest.save(update_fields=["hunger"])
+        other_guest.hunger = other_guest.hunger_tolerance
+        other_guest.save(update_fields=["hunger"])
+        first_choice = freeze_guest_choice(run.pk, first_guest.pk)
+        other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        first_choice.status = V3ChoiceRequest.Status.APPLIED
+        first_choice.source_revision = 1
+        first_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        first_choice.presentation = {"state": "ready", "source": "qwen"}
+        first_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
+        other_choice.status = V3ChoiceRequest.Status.APPLIED
+        other_choice.source_revision = 1
+        other_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        other_choice.presentation = {"state": "ready", "source": "qwen"}
+        other_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
+
+        next_first = freeze_guest_choice(run.pk, first_guest.pk)
+        next_first.source_revision = 2
+        next_first.save(update_fields=["source_revision"])
+        next_other = freeze_guest_choice(run.pk, other_guest.pk)
+        next_other.source_revision = 2
+        next_other.save(update_fields=["source_revision"])
+
+        first_history = _recent_history(next_first)
+        other_history = _recent_history(next_other)
+        self.assertEqual(len(first_history), 1)
+        self.assertEqual(len(other_history), 1)
+        self.assertEqual(first_history[0]["id"], f"choice:{first_choice.pk}")
+        self.assertEqual(other_history[0]["id"], f"choice:{other_choice.pk}")
+        self.assertEqual(first_history[0]["selected_option_label"],
+                         "Go to the restaurant for the standard meal")
+        self.assertNotIn("beliefs", first_history[0])
+
+    def test_versioned_v3_choice_records_provider_post_and_answer_on_one_choice_invocation(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import (
+            finish_current_submission, start_current_submission,
+        )
+
+        run = create_run(HotelStart("choice-ledger", 64800, 1, 4, 1), HotelSettings(seed=281))
+        run.provider = "scripted"
+        run.provider_attempt_contract_version = 2
+        run.save(update_fields=["provider", "provider_attempt_contract_version"])
+        guest = run.people.get(code="guest-001")
+        packet = valid_d1_packet().model_dump(mode="json")
+        packet["person"]["id"] = guest.code
+        packet["simulation_time"] = run.simulation_time
+        frozen = freeze_choice(run.pk, guest.pk, packet)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+
+        async def recorded_choice(_provider, _packet):
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            self.assertIsNotNone(submission_id)
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED, elapsed_ms=7,
+            )
+            answer = ChoiceAnswer(
+                request_id=_packet.request_id, option_id="eat", provider="system_one",
+            )
+            return answer, {"requested_provider": "scripted", "attempts": []}
+
+        try:
+            with patch("world.v3.choices._choose", side_effect=recorded_choice):
+                resolved = resolve_frozen_choice(
+                    frozen.pk, owner_id=owner.owner_id,
+                    fencing_generation=owner.generation,
+                )
+        finally:
+            owner.close()
+
+        invocation = ProviderInvocation.objects.get(v3_choice_request=frozen)
+        submission = invocation.submissions.get()
+        self.assertEqual(invocation.status, ProviderInvocation.Status.COMPLETED)
+        self.assertTrue(invocation.answer_persisted)
+        self.assertEqual(submission.task, ProviderSubmission.Task.PERSON_DECISION)
+        self.assertEqual(submission.status, ProviderSubmission.Status.ANSWERED)
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+
     def test_historical_v2_run_remains_readable_but_cannot_reenter_execution(self):
         run = Run.objects.create(seed=81, scenario="historical-storm")
 
@@ -83,7 +383,13 @@ class V3RunCreationTests(TestCase):
         packet["simulation_time"] = run.simulation_time
 
         frozen = freeze_choice(run.pk, guest.pk, packet)
-        resolved = resolve_frozen_choice(frozen.pk)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            resolved = resolve_frozen_choice(
+                frozen.pk, owner_id=owner.owner_id, fencing_generation=owner.generation,
+            )
+        finally:
+            owner.close()
 
         self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
         self.assertEqual(resolved.packet, packet)
@@ -100,8 +406,14 @@ class V3RunCreationTests(TestCase):
         frozen = freeze_choice(run.pk, guest.pk, packet)
         Run.objects.filter(pk=run.pk).update(revision=run.revision + 1)
 
-        with self.assertRaisesMessage(DecisionError, "Run changed while D1 was resolving"):
-            resolve_frozen_choice(frozen.pk)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with self.assertRaisesMessage(DecisionError, "Choice source changed"):
+                resolve_frozen_choice(
+                    frozen.pk, owner_id=owner.owner_id, fencing_generation=owner.generation,
+                )
+        finally:
+            owner.close()
 
         frozen.refresh_from_db()
         self.assertEqual(frozen.status, V3ChoiceRequest.Status.STALE)
@@ -730,7 +1042,14 @@ class V3RestaurantTests(TestCase):
         guest.save(update_fields=["location"])
         order = arrive(run.pk, guest.pk, run.simulation_time, 30)
         cook = run.people.get(staff_schedule_code="overnight_cook_early")
-        answered = resolve_frozen_choice(freeze_cook_choice(run.pk, cook.pk).pk)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            answered = resolve_frozen_choice(
+                freeze_cook_choice(run.pk, cook.pk).pk,
+                owner_id=owner.owner_id, fencing_generation=owner.generation,
+            )
+        finally:
+            owner.close()
         self.assertEqual(answered.status, V3ChoiceRequest.Status.ANSWERED)
 
         response = self.client.post(
@@ -761,7 +1080,14 @@ class V3RestaurantTests(TestCase):
         guest.save(update_fields=["location"])
         order = arrive(run.pk, guest.pk, run.simulation_time, 30)
         cook = run.people.get(staff_schedule_code="overnight_cook_early")
-        choice = resolve_frozen_choice(freeze_cook_choice(run.pk, cook.pk).pk)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            choice = resolve_frozen_choice(
+                freeze_cook_choice(run.pk, cook.pk).pk,
+                owner_id=owner.owner_id, fencing_generation=owner.generation,
+            )
+        finally:
+            owner.close()
         cook.location = run.locations.get(code="lobby")
         cook.save(update_fields=["location"])
 
@@ -1246,6 +1572,87 @@ class V3HousekeepingTests(TestCase):
 
 
 class V3IndependentWorkerConnectionTests(TransactionTestCase):
+    def test_old_provider_connection_cannot_finish_after_successor_fences_choice(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import start_current_submission, finish_current_submission
+
+        run = create_run(
+            HotelStart("independent-provider-fence", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=945),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        entered, resume = threading.Event(), threading.Event()
+        outcomes, errors = [], []
+
+        async def delayed_provider(_provider, packet):
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            entered.set()
+            if not resume.wait(10):
+                raise RuntimeError("provider was not released")
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED,
+            )
+            return ChoiceAnswer(request_id=packet.request_id,
+                                option_id=packet.options[0].id, provider="system_one"), {}
+
+        def old_provider_connection():
+            close_old_connections()
+            try:
+                resolve_frozen_choice(
+                    choice.pk, owner_id=first.owner_id,
+                    fencing_generation=first.generation,
+                )
+                outcomes.append("answered")
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        second = None
+        with patch("world.v3.choices._choose", side_effect=delayed_provider):
+            thread = threading.Thread(target=old_provider_connection)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(10), "provider did not commit its write-ahead row")
+                release_run_lease(run.pk, first.owner_id, first.generation)
+                second = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+                resume.set()
+                thread.join(10)
+                with self.assertRaisesMessage(DecisionError, "Prior D1 submission prevents automatic recovery"):
+                    resolve_frozen_choice(
+                        choice.pk, owner_id=second.owner_id,
+                        fencing_generation=second.generation,
+                    )
+            finally:
+                resume.set()
+                thread.join(10)
+                try:
+                    first.close()
+                except RunRuntimeOwnershipError:
+                    pass
+                if second is not None:
+                    second.close()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(outcomes, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(type(errors[0]).__name__, "RunRuntimeOwnershipError")
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        self.assertEqual(invocation.status, ProviderInvocation.Status.STARTED)
+        self.assertEqual(invocation.submissions.get().status, ProviderSubmission.Status.STARTED)
+        choice.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
+        self.assertIsNone(choice.answer)
+
     def test_worker_processes_housekeeper_choice_from_an_independent_connection(self):
         run = create_run(
             HotelStart("independent-housekeeping-worker", 8 * 3600, 1, 4, 1),
@@ -1317,7 +1724,10 @@ class V3IndependentWorkerConnectionTests(TransactionTestCase):
             def answer_from_another_connection():
                 close_old_connections()
                 try:
-                    outcome.append(resolve_frozen_choice(choice.pk).status)
+                    outcome.append(resolve_frozen_choice(
+                        choice.pk, owner_id=owner.owner_id,
+                        fencing_generation=owner.generation,
+                    ).status)
                 except Exception as error:
                     errors.append(error)
                 finally:

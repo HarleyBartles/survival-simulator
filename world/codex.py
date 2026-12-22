@@ -2289,6 +2289,7 @@ class ReceptionInquiryOption(TypedModel):
 
 class DecisionPacket(TypedModel):
     request_id: str
+    presentation: str | None = None
     contract_id: str
     contract_version: StrictInt
     decision_envelope: DecisionEnvelope | None = None
