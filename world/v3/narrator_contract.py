@@ -28,9 +28,7 @@ class NarratorPerson(ContractModel):
     gender: Literal['female', 'male', 'nonbinary'] | None = None
     staff_profile: NarratorStaffProfile | None = None
     location: StrictStr
-    needs: dict[str, NormalizedScalar]
-    tolerances: dict[str, NormalizedScalar]
-    growth_per_hour: dict[str, float]
+    needs: dict[str, Literal['low', 'noticeable', 'high']]
     traits: dict[str, NormalizedScalar]
     conditions: dict[str, bool]
 
@@ -70,9 +68,18 @@ class NarratorBeliefMemory(ContractModel):
 class ProposedBelief(ContractModel):
     """Optional new or revised belief grounded in exact owner-input references."""
 
-    claim: StrictStr = Field(min_length=1, max_length=600)
-    uncertainty: float = Field(ge=0, le=1, allow_inf_nan=False)
-    source_ids: list[StrictStr] = Field(min_length=1, max_length=4)
+    claim: StrictStr = Field(
+        min_length=1, max_length=600,
+        description="A personal expectation, suspicion, or conclusion, never a world fact.",
+    )
+    uncertainty: float = Field(
+        ge=0, le=1, allow_inf_nan=False,
+        description="The person's uncertainty, where 0 is very sure and 1 is highly unsure.",
+    )
+    source_ids: list[StrictStr] = Field(
+        min_length=1, max_length=4,
+        description="Exact source IDs in this person's situation and recorded history.",
+    )
     revision_of: StrictStr | None = None
 
     @field_validator("claim")
@@ -165,7 +172,14 @@ class NarratedOption(ContractModel):
 class NarratorOutput(ContractModel):
     scene: StrictStr = Field(min_length=10, max_length=1400)
     knowledge: list[KnowledgeReference] = Field(max_length=90)
-    beliefs: list[ProposedBelief] = Field(default_factory=list, max_length=2)
+    beliefs: list[ProposedBelief] = Field(
+        default_factory=list, max_length=2,
+        description=(
+            "Optional beliefs supported by this person's situation or experience. When the scene states "
+            "a personal expectation or suspicion, include it here with exact source IDs. Empty is valid "
+            "when there is no plausible personal interpretation."
+        ),
+    )
     retractions: list[StrictStr] = Field(default_factory=list, max_length=2)
     options: list[NarratedOption] = Field(min_length=1, max_length=255)
     question: StrictStr = Field(min_length=5, max_length=250)
@@ -196,6 +210,11 @@ class NarratorOutput(ContractModel):
         if (len(actual_knowledge) != len(set(actual_knowledge))
                 or {ref.id: ref.kind for ref in self.knowledge} != expected_knowledge):
             raise ValueError('narrator must acknowledge each supplied knowledge reference exactly once')
+        if any(re.search(
+            r'^\s*(?:the\s+)?(?:prepared\s+)?meal\s+is\s+available\s+to\s+eat[.!?]?\s*$',
+            belief.claim, flags=re.IGNORECASE,
+        ) for belief in self.beliefs):
+            raise ValueError('belief cannot restate a current situational fact')
         allowed_sources = {reference.id for reference in source.source_references}
         active_beliefs = {belief.id for belief in source.personal_beliefs
                           if belief.status == "active"}
@@ -218,6 +237,31 @@ class NarratorOutput(ContractModel):
                      r'(?:records?|says?|shows?|decides?|indicates?|allows?|provides?|requires?)\b',
                      text, flags=re.IGNORECASE):
             raise ValueError('internal contract terms must not appear in the narrated scene')
+        if not self.beliefs and re.search(
+            r'\byou\s+(?:(?:might|may|could)\s+)?(?:believe|think|suspect|expect|assume)\b|'
+            r'\b(?:may|might|could)\s+lead\s+you\s+to\s+'
+            r'(?:believe|think|suspect|expect|assume)\b|'
+            r'\b(?:these|this|your)\s+(?:repeated\s+)?(?:experiences|history|choices?)\s+'
+            r'(?:may\s+)?(?:suggest|indicate|imply)\b',
+            self.scene, flags=re.IGNORECASE,
+        ):
+            raise ValueError('personal belief in the scene must be structured')
+        if self.beliefs and re.search(
+            r'\byou\s+(?:(?:might|may|could)\s+)?(?:believe|think|suspect|expect|assume)\b|'
+            r'\b(?:may|might|could)\s+lead\s+you\s+to\s+'
+            r'(?:believe|think|suspect|expect|assume)\b',
+            self.scene, flags=re.IGNORECASE,
+        ):
+            raise ValueError('personal beliefs must be kept out of scene prose')
+        if not source.recent_history and re.search(
+            r'\b(?:your|these|those)\s+(?:repeated\s+)?(?:earlier\s+|prior\s+|past\s+|previous\s+)?'
+            r'(?:experiences|choices|decisions|meals|attempts)\s+'
+            r'(?:of\s+[^.!?]{1,100}\s+)?(?:suggest|show|taught|mean|indicate)\b|'
+            r'\b(?:you|your)\s+(?:have\s+)?(?:often|repeatedly|before|previously)\s+'
+            r'(?:left|waited|missed|chosen|experienced|tried)\b',
+            self.scene, flags=re.IGNORECASE,
+        ):
+            raise ValueError('history-dependent scene claim has no supplied history')
         if source.knowledge_scope == 'partial' and re.search(
             r'\bno\s+(?:specific|verified)\s+(?:knowledge|records?)\b|'
             r'\bno\s+records?\s+of\s+past\s+(?:meals|activities|events)\b|'
@@ -331,8 +375,32 @@ def narrator_input(
             raise ValueError('unsupported narrator option')
         raw = option.model_dump(mode='json', exclude_none=True)
         details = {key: value for key, value in raw.items() if key in allowed}
+        if option.kind == 'pressure_deferral':
+            details.pop('review_interval_seconds', None)
+        reason = {
+            'restaurant_meal_choice': 'Food is available as a response to hunger.',
+            'restaurant_consume_choice': 'The prepared meal is available to eat.',
+            'pressure_deferral': 'You can wait and reconsider later.',
+            'sleep_choice': 'Rest is available in your assigned room.',
+            'task': 'This work is available to consider.',
+        }.get(option.kind, 'This is one of the choices available to you.')
         options.append(NarratorOption(id=option.id, kind=option.kind, label=option.label,
-                                      reason=option.reason, details=details))
+                                      reason=reason, details=details))
+
+    def pressure_level(name, value):
+        tolerance = packet.person.pressure_tolerances.get(name)
+        if tolerance is not None:
+            if value >= tolerance:
+                return 'high'
+            if value >= tolerance * 0.6:
+                return 'noticeable'
+            return 'low'
+        if value >= 0.67:
+            return 'high'
+        if value >= 0.34:
+            return 'noticeable'
+        return 'low'
+
     seconds_in_day = packet.simulation_time % 86400
     hours, remainder = divmod(seconds_in_day, 3600)
     minutes, seconds = divmod(remainder, 60)
@@ -349,15 +417,20 @@ def narrator_input(
                                   reports_to=person.staff_profile.reports_to,
                               ) if person.staff_profile else None),
                               location=person.location_id,
-                              needs=person.needs, tolerances=person.pressure_tolerances,
-                              growth_per_hour=person.pressure_growth_per_hour,
+                              needs={name: pressure_level(name, value)
+                                     for name, value in person.needs.items()},
                               traits=person.traits, conditions=person.conditions),
         active_intention=packet.decision_envelope.active_intention if packet.decision_envelope else None,
         active_activity=packet.active_activity, evidence=evidence,
         understanding=packet.known_understanding,
         notice_beliefs=packet.notice_interpretations.beliefs, options=options,
-        personal_beliefs=(packet.personal_beliefs if personal_beliefs is None
-                          else personal_beliefs),
+        personal_beliefs=(
+            [NarratorBeliefMemory(
+                id=belief.id, claim=belief.claim, uncertainty=belief.uncertainty,
+                status='active',
+            ) for belief in packet.personal_beliefs]
+            if personal_beliefs is None else personal_beliefs
+        ),
         recent_history=recent_history or [],
     )
 
@@ -378,6 +451,8 @@ def narrator_payload(source: NarratorInput) -> dict:
 def output_schema_for(source: NarratorInput) -> dict:
     """Constrain the writer schema to this decision's actual identities."""
     schema = NarratorOutput.model_json_schema()
+    if 'beliefs' not in schema['required']:
+        schema['required'].append('beliefs')
     options = [option.id for option in source.options]
     references = source.knowledge_references
     schema['properties']['options']['minItems'] = len(options)

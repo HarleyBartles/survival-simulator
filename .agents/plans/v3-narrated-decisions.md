@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Status:** Active on `codex/v3-simpy`, refreshed against `c56f423c5acb66156490d418bd4fa3c45b91845a`.
+**Status:** Active on `codex/v3-simpy`, refreshed against `1f5114a3` before the current prompt-grounding and no-history and personal-belief grounding guard changes.
 
 **Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
@@ -48,6 +48,8 @@
 - [x] Validate exact source membership, unique IDs, nonempty bounded claims, finite uncertainty in `[0, 1]`, active revision targets, and exact frozen option coverage. Unsupported input kinds keep raw D1 fallback and expose a reason.
 - [x] Let an empty belief list validate and render without adding or implying proposal state.
 - [x] Keep prior-choice, prior-belief and correction context typed through all Python operations; dump to JSON only for the provider payload and saved choice record.
+- [x] Link consumed or unclaimed meal outcomes to the originating choice and make directly experienced outcomes available in that owner's bounded history.
+- [x] Reject scene prose that states a personal belief without a structured source-bound proposal; retain empty belief output when no belief is stated. Reject a concrete history-dependent claim when the owner has no supplied history, and do not seed Qwen prompts with invented experience examples, and reject a proposal that merely restates a current situational fact.
 
 **Exit:** A realistic guest and staff packet can narrate, a typed history path is failure-first covered, and malformed or foreign source references cannot render as an accepted scene.
 
@@ -59,8 +61,8 @@
 
 - [ ] Add tests that reject a cross-Run or cross-person origin, source references absent from the saved input, invalid uncertainty, duplicate ordinal, self/cross-owner/cross-Run revision, and revision of a non-active belief.
 - [ ] Prove old packets without personal belief memory still validate and old v2 Run, study and provider projections do not return belief records.
-- [ ] Generate a forward migration from current head `0091`, preserve all old rows, and check constraints/indexes for identity, status, bounded uncertainty and per-choice ordinal. Do not copy spike migrations `0087` or `0088`.
-- [ ] Bump the decision packet contract version while retaining parser support for recorded prior versions. Freeze active beliefs only by the `Person` owning the current v3 choice, never by caller-supplied IDs.
+- [x] Generate a forward migration from `0091`, preserve the pre-existing experimental table untouched, and check constraints/indexes for bounded uncertainty and per-choice ordinal. Do not copy spike migrations `0087` or `0088`.
+- [x] Bump the decision packet contract version while retaining parser support for recorded prior versions. Freeze active beliefs only by the `Person` owning the current v3 choice, never by caller-supplied IDs.
 - [ ] Prove a second guest and staff member's marker claims are absent from both current packet and narrator history for another person.
 
 **Exit:** A same-person active belief is frozen into a later raw D1 packet with uncertainty and provenance, while historical rows remain inaccessible from other owners and public history.
@@ -74,6 +76,7 @@
 - [ ] Test no belief rows for raw fallback, invalid narration, empty belief output, stale answer, or answered-but-unapplied choice.
 - [ ] Prove Qwen proposals from guest meal, sleep and staff work contexts can be stored without changing choice eligibility or mechanics; only exact typed source IDs persist.
 - [ ] Prove an explicit correction leaves the old text/source immutable and links the new row; an explicit retraction preserves the old row; malformed or duplicate changes roll back the whole choice-application transaction.
+- [x] Prove a valid Qwen-shaped proposal persists with an applied choice and reaches the same person's later frozen packet with its source and uncertainty.
 - [ ] Extend the saved-scene test to restart the worker and prove one Qwen POST, one saved proposal and one belief row after application.
 - [ ] Add independent-connection MySQL tests where one connection starts scene work and another takes over the Run: the stale writer cannot save scene, belief, revision, status, event or choice result. Cover ambiguous scene and D1 POSTs with no silent retry.
 - [ ] Verify one invocation has exactly one `V3ChoiceRequest` source and separate Qwen and D1 submissions, with owner-generation, source-version and digest rechecks before persistence.
@@ -90,6 +93,10 @@
 - [ ] Run focused v3 and historical MySQL suites, Django checks, migration check, OpenAPI and frontend suites; obtain exact-head CI and an independent whole-diff review. Keep the PR unmerged and the broader v3 goal active until the brief's remaining review, CI and live-run gates pass.
 
 **Exit:** Real generated belief continuity, saved-scene recovery, privacy boundaries, two-connection fencing and applicable exact-head gates have direct current evidence.
+
+### Latest local evidence
+
+A fresh owner-isolated MySQL Run (44, seed 20261237) used Qwen `qwen3.5:9b` through local Ollama and System One `d1:3b-v2-32768`. Guest choice 482 and nap choice 485 each had answered scene and D1 submissions with no fallback; later guest choice 484 received one typed prior choice/outcome entry. Qwen returned empty belief lists in these scenes, which is valid. A previous exploratory Run 43 produced a factual availability statement as a belief; that is not counted as a valid belief. The prompt is now version 5 and the renderer rejects that exact current-fact form. Run 43 also survived a worker stop/restart with an active nap, reconstructing its timer and settling once at the persisted wake timestamp. This is representative local evidence, not an independent-connection MySQL test or hosted provider gate.
 
 ## Stop conditions
 

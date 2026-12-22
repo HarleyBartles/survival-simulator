@@ -25,7 +25,7 @@ MODEL_CODE = {
     'qwen3.5:4b': 'v3_narrator_qwen3_5_4b',
     'qwen3.5:9b': 'v3_narrator_qwen3_5_9b',
 }.get(MODEL, 'ollama_configured')
-PROMPT_VERSION = 'typed-person-scene-v3'
+PROMPT_VERSION = 'typed-person-scene-v5'
 
 
 def _advance(run):
@@ -52,7 +52,7 @@ def request_scene(facts):
         'second-person scene beginning "You are", then describe every supplied option '
         'exactly once using its unchanged id, and end with a question. Describe who the '
         'person is, their place, current activity, relevant pressures, profile and '
-        'person-owned knowledge, earlier applied choices, and direct outcomes of those choices where supplied. Preserve '
+        'person-owned knowledge, earlier applied choices, and direct outcomes of those choices where supplied. The renderer will separately append supplied choice and outcome history, so do not repeat those lines. Preserve '
         'the source and uncertainty of observations or reports; do not turn a report '
         'into a verified fact. Null or missing means unknown, not false. '
         'Known-location and evidence lists may be incomplete; never infer that unlisted '
@@ -69,9 +69,20 @@ def request_scene(facts):
         'Never mention knowledge references, data fields, or whether any source list '
         'is empty in the scene. '
         'Describe the choices neutrally without choosing or recommending. '
-        "A personal belief is optional. Propose one only when this person's current situation or supplied "
-        "history gives a plausible basis; otherwise return no beliefs. A belief may be mistaken and is "
-        "this person's thought, not a verified fact. Cite only exact source IDs from this person's input. "
+        'Pressure levels are qualitative feelings, not personal measurements. Never state normalized values, '
+        'growth rates, tolerance values, or engine thresholds as something the person knows. Describe hunger, '
+        'fatigue and other needs in ordinary language. '
+        "Look for a modest expectation, suspicion, or conclusion this person might form from their own "
+        "situation or concrete experience. When a specific claim has a plausible basis, you may record it "
+        "even if the person is uncertain. Do not invent a belief to fill the field; an empty list is valid "
+        "when no comparable personal basis exists. When the supplied situation or recorded experience supports a tentative belief, "
+        "you may state it and cite exact source IDs; do not invent an experience that is not supplied. "
+        "Do not label known facts, available options, or simple observations as beliefs. A belief must be this person's "
+        "expectation, suspicion, or interpretation about what something means or may cause. "
+        "A belief may be mistaken and is this "
+        "person's thought, not a verified fact. Put belief claims only in beliefs, not in scene prose; "
+        "the renderer appends structured beliefs once with their uncertainty. Keep the scene about felt "
+        "situation, observations and neutral options. Cite only exact source IDs from this person's input. "
         'A revision must name an active belief and cite that belief; a retraction must name only an active '
         'belief. Do not create the same claim repeatedly. For each belief, copy one to four exact source IDs '
         'from source_references. Do not cite a source that is not listed. The knowledge array contains only '
@@ -122,6 +133,9 @@ def _invalid_reason(error):
         'narrated option IDs must exactly match the frozen options': 'option_identity_invalid',
         'narrator must acknowledge each supplied knowledge reference exactly once': 'knowledge_reference_invalid',
         'partial knowledge cannot establish exhaustive absence': 'partial_knowledge_overclaim',
+        'personal belief in the scene must be structured': 'unstructured_personal_belief',
+        'history-dependent scene claim has no supplied history': 'unsupported_history_claim',
+        'belief cannot restate a current situational fact': 'belief_is_current_fact',
     }
     if message in semantic_reasons:
         return semantic_reasons[message]

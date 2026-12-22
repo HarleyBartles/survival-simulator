@@ -28,6 +28,7 @@ def persist_applied_scene_beliefs(choice):
     active = {str(item.pk): item for item in V3PersonBelief.objects.select_for_update().filter(
         run=choice.run, owner=choice.person, status=V3PersonBelief.Status.ACTIVE,
     )}
+    active_claims = {" ".join(item.claim.split()).casefold() for item in active.values()}
     for belief_id in narration.get("retractions", []):
         prior = active.get(belief_id)
         if prior:
@@ -44,15 +45,21 @@ def persist_applied_scene_beliefs(choice):
         prior = active.get(revision_id) if revision_id else None
         if revision_id and prior is None:
             continue
+        normalized_claim = " ".join(proposal["claim"].split()).casefold()
+        if normalized_claim in active_claims:
+            continue
         if prior:
             prior.status = V3PersonBelief.Status.SUPERSEDED
             prior.save(update_fields=["status"])
-        created.append(V3PersonBelief.objects.create(
+            active_claims.discard(" ".join(prior.claim.split()).casefold())
+        belief = V3PersonBelief.objects.create(
             run=choice.run, owner=choice.person, origin_choice=choice,
             origin_submission=submission, ordinal=ordinal,
             claim=proposal["claim"], uncertainty=Decimal(str(proposal["uncertainty"])),
             source_ids=sources, source_input_digest=digest,
             model_code=submission.model_code, prompt_version=saved.get("version", ""),
             simulation_time=choice.packet["simulation_time"], revision_of=prior,
-        ))
+        )
+        created.append(belief)
+        active_claims.add(normalized_claim)
     return created

@@ -89,6 +89,7 @@ class V3RunCreationTests(TestCase):
         schema = output_schema_for(facts)
         allowed_sources = {item.id for item in facts.source_references}
         self.assertIn("beliefs", schema["properties"])
+        self.assertIn("beliefs", schema["required"])
         self.assertIn("belief:prior-7", allowed_sources)
         self.assertEqual(
             set(schema["$defs"]["ProposedBelief"]["properties"]["source_ids"]["items"]["enum"]),
@@ -113,6 +114,20 @@ class V3RunCreationTests(TestCase):
         self.assertIn("Earlier, you chose: You chose to wait and look again later.", rendered)
         self.assertIn("You later experienced: You later ate the standard meal you ordered.", rendered)
         self.assertIn("You believe: You expect the meal to help with hunger.", rendered)
+        unstored_claim = NarratorOutput(
+            scene="You are deciding whether to eat. You suspect the restaurant may be crowded.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "personal belief in the scene must be structured"):
+            unstored_claim.render_for(facts)
+        unstored_claim.scene = (
+            "You are deciding what to do. Your repeated experiences suggest leaving early "
+            "could mean not getting the meal."
+        )
+        with self.assertRaisesRegex(ValueError, "personal belief in the scene must be structured"):
+            unstored_claim.render_for(facts)
 
         empty_beliefs = NarratorOutput(
             scene="You are considering whether to eat while hungry.",
@@ -142,7 +157,7 @@ class V3RunCreationTests(TestCase):
             )
 
     def test_narrator_rejects_unsupported_and_internal_claims(self):
-        from world.v3.narrator_contract import NarratorOutput, narrator_input
+        from world.v3.narrator_contract import NarratorOutput, ProposedBelief, narrator_input
 
         run = create_run(HotelStart("narrator-claim-validation", 28800, 1, 4, 1),
                          HotelSettings(seed=286))
@@ -151,6 +166,10 @@ class V3RunCreationTests(TestCase):
         guest.save(update_fields=["hunger"])
         choice = freeze_guest_choice(run.pk, guest.pk)
         facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        self.assertEqual(facts.person.needs["hunger"], "high")
+        self.assertFalse(hasattr(facts.person, "tolerances"))
+        self.assertNotIn("0.800000", facts.model_dump_json())
+        self.assertNotIn("growth_per_hour", facts.model_dump_json())
         output = NarratorOutput(
             scene="You are deciding whether to eat. The simulation records that you believe it is urgent.",
             knowledge=[],
@@ -169,6 +188,19 @@ class V3RunCreationTests(TestCase):
             output.render_for(facts)
         output.scene = "You are deciding whether to eat. Earlier choices are not recorded."
         with self.assertRaisesRegex(ValueError, "partial knowledge cannot establish exhaustive absence"):
+            output.render_for(facts)
+        output.scene = (
+            "You are deciding whether to sleep. Your repeated experiences of leaving before a meal "
+            "arrives suggest you should eat now."
+        )
+        with self.assertRaisesRegex(ValueError, "history-dependent scene claim has no supplied history"):
+            output.render_for(facts)
+        output.scene = "You are deciding whether to eat while hungry."
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim="The prepared meal is available to eat.", uncertainty=0.2,
+            source_ids=["situation"],
+        )]})
+        with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
             output.render_for(facts)
 
     def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
@@ -250,6 +282,9 @@ class V3RunCreationTests(TestCase):
         other_choice = freeze_guest_choice(run.pk, other_guest.pk)
         first_packet = DecisionPacket.model_validate(first_choice.packet)
         other_packet = DecisionPacket.model_validate(other_choice.packet)
+        from world.v3.narrator_contract import narrator_input
+        first_narrator_input = narrator_input(first_packet)
+        other_narrator_input = narrator_input(other_packet)
 
         self.assertEqual([belief.id for belief in first_packet.personal_beliefs],
                          [str(item.pk) for item in first_beliefs[-5:]])
@@ -258,6 +293,12 @@ class V3RunCreationTests(TestCase):
         self.assertEqual([belief.id for belief in other_packet.personal_beliefs],
                          [str(other_belief.pk)])
         self.assertEqual(other_packet.personal_beliefs[0].claim, "other-owner-private-marker")
+        self.assertEqual(first_narrator_input.personal_beliefs[-1].claim,
+                         first_beliefs[-1].claim)
+        self.assertNotIn("other-owner-private-marker",
+                         [item.claim for item in first_narrator_input.personal_beliefs])
+        self.assertEqual(other_narrator_input.personal_beliefs[0].claim,
+                         "other-owner-private-marker")
 
         legacy_packet = first_choice.packet.copy()
         legacy_packet["contract_version"] = 42
@@ -316,6 +357,36 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(len(next_packet.personal_beliefs), 1)
         self.assertEqual(next_packet.personal_beliefs[0].id, str(stored.pk))
         self.assertEqual(next_packet.personal_beliefs[0].claim, stored.claim)
+        next_choice.status = V3ChoiceRequest.Status.ANSWERED
+        next_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=next_choice, source_revision=run.revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        next_submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        next_choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
+            "submission_id": str(next_submission.pk),
+            "input": {"source_references": [{"id": f"belief:{stored.pk}"}]},
+            "narration": {
+                "beliefs": [{"claim": stored.claim, "uncertainty": 0.4,
+                             "source_ids": [f"belief:{stored.pk}"], "revision_of": None}],
+                "retractions": [],
+            },
+        }
+        next_choice.save(update_fields=["status", "answer", "presentation"])
+
+        apply_guest_choice(next_choice.pk)
+
+        stored.refresh_from_db()
+        self.assertEqual(stored.status, V3PersonBelief.Status.ACTIVE)
+        self.assertEqual(V3PersonBelief.objects.filter(run=run, owner=guest).count(), 1)
 
     def test_recorded_meal_outcome_appears_in_owner_history(self):
         from world.v3.presentation import _recent_history
