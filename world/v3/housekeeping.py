@@ -198,7 +198,7 @@ def respond_to_visit(visit_id: int, occupant_id: int, action: str,
         _release_obligation(visit.obligation_id)
     elif not visit.consents.exclude(status=V3HousekeepingConsent.Status.ALLOWED).exists():
         _begin_cleaning(visit, at)
-    append_event(
+    response_event = append_event(
         run, "v3.housekeeping.access_responded", at=at,
         person_id=occupant_id,
         actors=(consent.occupant.code, visit.housekeeper.code),
@@ -208,6 +208,17 @@ def respond_to_visit(visit_id: int, occupant_id: int, action: str,
                  "visit_status": visit.status,
                  "cleaning_due_at": visit.cleaning_due_at},
     )
+    if action == "allow" and visit.status == V3HousekeepingVisit.Status.CLEANING:
+        append_event(
+            run, "v3.housekeeping.cleaning_started", at=at,
+            person_id=visit.housekeeper_id,
+            actors=(visit.housekeeper.code, consent.occupant.code),
+            location_id=visit.obligation.room_id,
+            causal_event_sequence=response_event.sequence,
+            payload={"visit_id": visit.pk,
+                     "cleaning_due_at": visit.cleaning_due_at,
+                     "occupant_consent_required": True},
+        )
     return visit
 
 

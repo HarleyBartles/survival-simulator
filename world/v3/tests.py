@@ -1023,16 +1023,19 @@ class V3HousekeepingTests(TestCase):
             payload__visit_id=visit.pk,
         )
         self.assertEqual(access_response.causal_event_sequence, access_request.sequence)
+        cleaning_started = self.run.events.get(
+            person=self.housekeeper, kind="v3.housekeeping.cleaning_started",
+            payload__visit_id=visit.pk,
+        )
+        self.assertEqual(cleaning_started.causal_event_sequence, access_response.sequence)
         self.assertEqual(work_events[0].payload["choice_request_id"], accepted_choice.pk)
         self.assertEqual(
             [event.kind for event in work_events],
             ["v3.housekeeping.work_accepted", "v3.housekeeping.access_requested",
-             "v3.housekeeping.cleaning_completed"],
+             "v3.housekeeping.cleaning_started", "v3.housekeeping.cleaning_completed"],
         )
-        self.assertEqual(
-            [event.causal_event_sequence for event in work_events[1:]],
-            [event.sequence for event in work_events[:-1]],
-        )
+        self.assertEqual(work_events[1].causal_event_sequence, work_events[0].sequence)
+        self.assertEqual(work_events[-1].causal_event_sequence, cleaning_started.sequence)
         self.assertTrue(retained)
 
     def test_housekeeper_chooses_category_then_engine_selects_most_overdue_room(self):
