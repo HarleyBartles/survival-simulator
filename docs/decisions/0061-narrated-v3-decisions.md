@@ -4,7 +4,7 @@
 - Date: 2026-12-22
 - Supersedes: None
 - Amends: [ADR-0048](0048-bounded-person-state-history-projection.md) and [ADR-0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md)
-- Amended by: [ADR-0063](0063-v3-owner-private-personal-belief-memory.md), [ADR-0064](0064-defer-generated-v3-belief-persistence.md)
+- Amended by: [ADR-0063](0063-v3-owner-private-personal-belief-memory.md), [ADR-0064](0064-defer-generated-v3-belief-persistence.md), [ADR-0065](0065-persist-optional-v3-personal-beliefs.md)
 
 ## Context
 
@@ -20,7 +20,7 @@ V3 gives each person a frozen typed decision packet and keeps the engine authori
 
 For v3 choices, Qwen may narrate the person's observed situation and available choices from a typed projection of that person's frozen D1 packet and bounded history of that same person's earlier applied choices, whether or not those earlier choices had a saved Qwen scene. D1 receives the narrated scene alongside the raw frozen packet; the scene cannot add, remove or rename eligible options, determine a mechanical outcome, or override engine checks. The configured decision provider remains the only chooser. Raw structured D1 remains the fallback when narration is unavailable, invalid, unsupported or ambiguous.
 
-Generated personal beliefs and belief revision/history are deferred. Existing recorded evidence and same-person applied-choice history may inform narration, but Qwen-created belief state is not persisted or required by this capability.
+Generated personal beliefs follow [ADR-0065](0065-persist-optional-v3-personal-beliefs.md): Qwen output is optional, owner-scoped, source-bound and persisted only with application of its answered choice. Belief memory remains separate from recorded world evidence and mechanical state.
 
 Use provider-attempt contract version 2 for new v3 Runs. One `ProviderInvocation` has exactly one `V3ChoiceRequest` source, and each Qwen scene or D1 POST has its own write-ahead `ProviderSubmission` with task, route, model code and owner generation. Keep packets, prose, prompts, responses, person identifiers and provider destinations out of aggregate attempt projections. A committed scene is reusable across worker recovery. A started scene POST that loses its owner becomes ambiguous and is never retried. A D1 POST that started blocks automatic D1 resubmission after ownership loss. Provider calls remain outside SQL transactions and all ledger/source transitions use Run-first fencing.
 

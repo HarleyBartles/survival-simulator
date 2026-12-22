@@ -1,92 +1,99 @@
-# V3 narrated decisions and personal belief memory
+# V3 narrated decisions and persistent personal belief memory
 
-**Status:** Deferred by [ADR-0064](../../docs/decisions/0064-defer-generated-v3-belief-persistence.md). This is not an active implementation plan or acceptance gate; a future belief-state exploration requires a separate user-approved scope and refreshed plan.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-> **For agentic workers:** This plan is inactive until the scope is reopened.
+**Status:** Active on `codex/v3-simpy`, refreshed against `c56f423c5acb66156490d418bd4fa3c45b91845a`.
 
-**Goal:** Make Qwen narration reliable after prior choices, retain bounded owner-private personal beliefs with explicit uncertainty and source provenance, and deliver those beliefs with the unchanged engine-owned options to later same-person D1 decisions.
+**Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
-**Architecture:** Keep `V3ChoiceRequest` as the frozen decision and scene owner. Add typed personal-belief memory to the frozen packet, backed by append-only belief records that preserve revisions and retractions; commit belief updates atomically with the saved Qwen scene under the existing Run fence. Reuse the existing version-2 `ProviderInvocation` and per-POST `ProviderSubmission` ledger for Qwen and D1. The experimental spike remains read-only evidence and source material; migrations are regenerated from the current branch.
+**Architecture:** Keep the frozen engine packet and exact options authoritative. Project an allowlisted typed narrator input from one owner's packet and prior applied choices; validate every proposed source against that exact input. Save scene and proposals on the choice, then commit belief rows atomically with the applied choice under the existing Run fence. Later packets contain at most five active same-person beliefs. Qwen may return none. Revisions and retractions preserve history, and no belief changes mechanical facts or outcomes.
 
-**Tech Stack:** Django, MySQL, Pydantic decision contracts, Qwen through the configured Ollama route, and the existing Run-owned worker and provider-attempt ledger.
+**Tech Stack:** Django, MySQL, Pydantic, existing v3 Run worker, SimPy, local Qwen and the shared `ProviderInvocation` / `ProviderSubmission` ledger.
 
-**Execution Strategy:** `executing-plans` - packet contracts, saved-scene recovery, belief persistence, and the shared Qwen/D1 invocation form one fenced state machine; the user's sole-owner direction excludes parallel implementation sessions.
+**Spec:** [ADR-0065](../../docs/decisions/0065-persist-optional-v3-personal-beliefs.md), [ADR-0061](../../docs/decisions/0061-narrated-v3-decisions.md), [ADR-0057](../../docs/decisions/0057-durable-provider-submission-history-and-ambiguous-recovery.md), and the preserved [narrator implementation guide](Z:/_agent-scratch/survival-simulator/codex-v3-packet-language-spike/IMPLEMENTATION-GUIDE.md).
 
-**Spec:** [ADR-0061](../../docs/decisions/0061-narrated-v3-decisions.md), [ADR-0063](../../docs/decisions/0063-v3-owner-private-personal-belief-memory.md), [ADR-0057](../../docs/decisions/0057-durable-provider-submission-history-and-ambiguous-recovery.md), and the preserved experimental handoff at `Z:/_agent-scratch/survival-simulator/codex-v3-packet-language-spike/IMPLEMENTATION-GUIDE.md`.
+**Execution Strategy:** `executing-plans` - packet, narrator, belief persistence, application and recovery form one fenced state machine and the user directed sole ownership.
 
 ## Global constraints
 
-- Preserve the frozen packet's exact option identities, engine eligibility and outcomes; D1 alone chooses.
-- Personal beliefs are subjective, may be mistaken, and never become engine world facts or staff/guest shared knowledge.
-- Qwen may return no beliefs. Do not force belief creation from hunger, sleep, staff work or any other packet field.
-- Persist only beliefs whose source references resolve to the exact owner-scoped narrator input. Record uncertainty, originating choice, model/prompt version and source-input digest.
-- Preserve prior belief records on revision or retraction. A correction supersedes its stated predecessor; it does not rewrite the historical row.
-- Keep Qwen and D1 POSTs on one v3 choice invocation with one write-ahead submission each. Never invent v2 attempts or retry an ambiguous POST.
-- Preserve historical Runs, studies, evidence and the Django/React shell. Do not edit main or alter experimental worktree custody.
-- Keep recent choice and belief context bounded to the same person; use typed contracts end to end.
+- Preserve historical v2 Run, study and provider-attempt reads; do not rewrite or delete stored historical data.
+- Do not alter the spike worktree or its uncommitted files; selectively port behavior and regenerate migrations from this branch.
+- A belief is subjective person state, may be mistaken, and never becomes `Evidence`, an event, global notice understanding, or a world fact.
+- Empty belief output is valid. Do not force proposals from hunger, fatigue, sleep, work, or repeated experience.
+- Persist only exact source references supplied in the same owner-scoped narrator input; record uncertainty, input digest, person, Run, source choice, provider submission, model and prompt version.
+- Bound narrator history to five earlier applied choices and D1 belief memory to five active beliefs for that same person. Persist older rows for provenance and correction history.
+- The engine retains exact option IDs, eligibility, outcomes and packet state. D1 is the only chooser. Raw packet fallback remains available.
+- One `ProviderInvocation` has one source choice; Qwen scene and D1 POSTs use separate write-ahead submissions. No synthetic v2 attempts, implicit retry, or request sent from inside a SQL transaction.
+- Reject stale Run revision, decision-state version, packet digest, choice status, owner or fence before any durable scene/belief write.
+- No private belief text or Qwen input is added to shared Run or public history projections.
 
 ## Review focus
 
-- Applied history contains typed entries with belief lists; Qwen projection, schema construction and render must use attributes rather than dictionary indexing. The existing prior-choice worker test must fail when one indexing path is deliberately reintroduced.
-- An owner sees only their own prior choices and beliefs; a second guest and staff member carry distinct private marker text that must not enter the Qwen or D1 request.
-- A saved scene with belief updates is reused after worker recovery exactly once; stale or fenced-out writers cannot persist or revise belief state.
-- Belief correction and retraction preserve old rows and update only the named active same-person belief; malformed, foreign or stale source references are rejected.
-- A real Qwen-generated belief from a realistic packet is persisted and reaches a later D1 packet for that same person. Empty-belief output remains valid, and provider destination is reported from observed configuration.
+- Prior choice entries are typed all the way through schema construction, validation and render; dict indexing must fail a test.
+- A second guest and a staff member with distinct marker beliefs never appear in the first guest's narrator or D1 input.
+- A Qwen proposal with an invented source, malformed uncertainty, foreign owner or invalid revision target falls back without belief writes.
+- Scene recovery reuses a saved result; an ambiguous Qwen or D1 POST is not retried; a stale worker cannot persist a belief or its correction.
+- A real Qwen belief is not presumed. Use realistic person situations and continue live exploration until an organic valid proposal reaches a later same-person D1 packet.
 
 ---
 
-### Task 1: Repair and prove the typed narrator history path
+### Task 1: Make narrator history and belief proposals typed and source-bound
 
 **Files:** `world/v3/narrator_contract.py`, `world/v3/presentation.py`, `world/v3/tests.py`.
 
-**Interfaces:** `NarratorHistoryEntry` contains a typed `HistoryBelief` list. Both remain Pydantic models until `narrator_payload()` serializes the complete request. Contract validation, source-reference enumeration, schema construction and rendering use typed attributes. The saved model input remains JSON-serializable.
+**Interfaces:** `NarratorHistoryEntry` carries typed prior belief summaries; `NarratorInput` carries bounded active personal beliefs and source references; `ProposedBelief` carries `claim`, `uncertainty`, `source_ids`, and optional `revision_of`. `NarratorOutput` accepts zero to two proposals and zero to two exact active-belief retractions. `narrator_payload()` is the only JSON serialization boundary.
 
-- [ ] Extend a prior-choice test to populate a typed history entry with typed beliefs, build its constrained Qwen schema, validate a provider response, and render the scene.
-- [ ] Run the test against a temporary dictionary-indexing regression and confirm it fails with a history model type error.
-- [ ] Implement one projection path that creates/retains typed values, derives `entry.id` and nested belief sources through attributes, and serializes only at the HTTP payload/storage boundary.
-- [ ] Verify prior applied choices with no saved Qwen scene remain eligible history, option labels are resolved from the applied choice, and other owners are absent.
+- [ ] Add a failure-first test with a typed history entry containing a typed belief; exercise payload, constrained schema, response validation and rendering. Temporarily change one typed access to dictionary indexing, prove this test fails for that type error, restore it and prove the test passes.
+- [ ] Derive stable source IDs from the actual owner input: current situation, evidence, understanding, notice interpretations, prior applied choice IDs, and active belief IDs. Do not treat unlisted facts as absent.
+- [ ] Validate exact source membership, unique IDs, nonempty bounded claims, finite uncertainty in `[0, 1]`, unique revision targets, and exact frozen option coverage. Unsupported input kinds keep raw D1 fallback and expose a reason.
+- [ ] Let an empty belief list validate and render without adding or implying belief state.
+- [ ] Keep prior-choice, prior-belief and correction context typed through all Python operations; dump to JSON only for the provider payload and saved choice record.
 
-### Task 2: Define durable personal-belief state and packet semantics
+**Exit:** A realistic guest and staff packet can narrate, a typed history path is failure-first covered, and malformed or foreign source references cannot render as an accepted scene.
 
-**Files:** `world/models.py`, new migration from current 0091, `world/codex.py`, `world/v3/choices.py`, `world/v3/narrator_contract.py`, and `world/v3/tests.py`.
+### Task 2: Add durable owner-private beliefs and later packet projection
 
-**Interfaces:** Add an append-only `V3PersonBelief` record keyed to Run, owner, originating `V3ChoiceRequest`, and originating presentation submission. It stores normalized claim text, bounded uncertainty, validated source-reference IDs, source-input digest, model/prompt code, simulation time, and optional `revision_of`; status distinguishes active, superseded and retracted records. Add a bounded typed `PersonalBeliefMemory` list to `DecisionPacket`; freeze only active same-person beliefs and their uncertainty/provenance into future packets.
+**Files:** `world/models.py`, next migration after `0091_v3_guest_fatigue_sleep_episode.py`, `world/codex.py`, `world/v3/choices.py`, `world/v3/tests.py`.
 
-- [ ] Add failure-first packet and database tests proving owner mismatch, cross-Run origin, out-of-range uncertainty, source refs outside the saved input, and invalid revision targets are rejected.
-- [ ] Add tests proving legacy packets without belief memory parse unchanged and historical Run/study serializers omit private belief rows.
-- [ ] Add a clean additive migration after 0091, with ownership/status/time constraints and indexes. Do not copy 0087-0088 or spike migrations.
-- [ ] Version the v3 decision contract and packet output schema. Preserve old packet versions and v2 D1 reads.
-- [ ] Freeze at most five active owner beliefs into each later D1 packet, with an explicit subjective-belief marker. No other person's identifiers or state are queried into the packet.
+**Interfaces:** Add `V3PersonBelief` with Run, owner, originating choice and Qwen submission, ordinal, claim, bounded uncertainty, exact source IDs and input digest, model/prompt version, simulation time, status, and optional `revision_of`. Add a typed `PersonalBeliefMemory` to `DecisionPacket`. Current packets select at most five active same-person rows in deterministic time/ID order.
 
-### Task 3: Persist optional Qwen beliefs with revision and recovery semantics
+- [ ] Add tests that reject a cross-Run or cross-person origin, source references absent from the saved input, invalid uncertainty, duplicate ordinal, self/cross-owner/cross-Run revision, and revision of a non-active belief.
+- [ ] Prove old packets without personal belief memory still validate and old v2 Run, study and provider projections do not return belief records.
+- [ ] Generate a forward migration from current head `0091`, preserve all old rows, and check constraints/indexes for identity, status, bounded uncertainty and per-choice ordinal. Do not copy spike migrations `0087` or `0088`.
+- [ ] Bump the decision packet contract version while retaining parser support for recorded prior versions. Freeze active beliefs only by the `Person` owning the current v3 choice, never by caller-supplied IDs.
+- [ ] Prove a second guest and staff member's marker claims are absent from both current packet and narrator history for another person.
 
-**Files:** `world/v3/narrator_contract.py`, `world/v3/presentation.py`, `world/v3/tests.py`, `world/provider_attempt_history.py` only if current gaps are found.
+**Exit:** A same-person active belief is frozen into a later raw D1 packet with uncertainty and provenance, while historical rows remain inaccessible from other owners and public history.
 
-**Interfaces:** `NarratorOutput` accepts zero to two proposed beliefs and zero to two explicit belief retractions. Each proposal has a bounded claim, uncertainty in `[0, 1]`, one to four exact source IDs, and optional exact active belief IDs it supersedes. The scene-ready transaction saves narration and belief changes atomically. Empty beliefs make no belief writes.
+### Task 3: Commit optional beliefs with applied choices and recover under fencing
 
-- [ ] Prove output schema only allows sources present in the same typed owner input, including typed prior choices and owner belief IDs.
-- [ ] Prove a proposal can be mistaken and remains a belief, not an `Evidence`, `WorldEvent`, `Person` need, or global notice interpretation.
-- [ ] Under the Run-first lock, recheck choice status/revision/digest/fence, source-person ownership, source IDs and active revision targets; persist origin submission, input digest and prompt/model version with each accepted change.
-- [ ] Supersede only explicitly named same-person active beliefs; allow explicit retraction without a replacement; retain prior rows and a correction chain.
-- [ ] Bound the prompt/history projection to five earlier applied choices and five active beliefs. Preserve older rows for provenance, but do not send them to Qwen/D1 unless in the bounded selection.
-- [ ] Use a two-connection MySQL test to race a belief save with owner takeover and prove the stale owner writes no belief, status, revision or event.
-- [ ] Prove a committed scene and its belief updates survive a lost acknowledgement and recovery without another Qwen POST or duplicate belief rows.
+**Files:** `world/v3/presentation.py`, `world/v3/choices.py`, `world/v3/worker.py`, `world/provider_attempt_history.py` only if its current invariants prove a required gap, `world/v3/tests.py`, new belief recovery tests.
 
-### Task 4: Verify shared Qwen/D1 provider ledger and same-person continuity
+**Interfaces:** A validated scene stores its exact input, digest, typed narration, optional proposals and exact presentation submission identity. One shared helper persists proposals/retractions only inside the SQL transaction that changes an answered choice to `APPLIED`; idempotency is enforced by originating choice and ordinal. Revisions create a new row and supersede only the named same-person active predecessor. Retractions preserve the original row and provenance while changing its status.
 
-**Files:** `world/v3/choices.py`, `world/v3/presentation.py`, provider reconciliation tests, and any narrowly required serializer/UI projection.
+- [ ] Test no belief rows for raw fallback, invalid narration, empty belief output, stale answer, or answered-but-unapplied choice.
+- [ ] Prove Qwen proposals from guest meal, sleep and staff work contexts can be stored without changing choice eligibility or mechanics; only exact typed source IDs persist.
+- [ ] Prove an explicit correction leaves the old text/source immutable and links the new row; an explicit retraction preserves the old row; malformed or duplicate changes roll back the whole choice-application transaction.
+- [ ] Extend the saved-scene test to restart the worker and prove one Qwen POST, one saved proposal and one belief row after application.
+- [ ] Add independent-connection MySQL tests where one connection starts scene work and another takes over the Run: the stale writer cannot save scene, belief, revision, status, event or choice result. Cover ambiguous scene and D1 POSTs with no silent retry.
+- [ ] Verify one invocation has exactly one `V3ChoiceRequest` source and separate Qwen and D1 submissions, with owner-generation, source-version and digest rechecks before persistence.
 
-**Interfaces:** `presentation_for(choice_id, owner_id, generation)` persists one validated scene and typed belief proposal; existing choice apply writers persist those changes only when their saved choice is valid and applied. `freeze_choice()` reads the bounded active same-person belief projection into the raw packet before saving `V3ChoiceRequest`.
+**Exit:** Applied optional beliefs are durable exactly once under the current fence, and interrupted/stale providers cannot create or revise them.
 
-- [ ] Verify one `ProviderInvocation` has exactly one `V3ChoiceRequest` source, with separate Qwen scene and D1 submissions bound to it.
-- [ ] Prove scene reuse, stale D1 owner rejection, ambiguous scene fallback without Qwen resubmission, ambiguous D1 stop, and exact saved-answer/command receipt behavior on current MySQL paths.
-- [ ] Build realistic v3 guest and staff packets and assess whether each semantic claim in the scene is supported by its owner projection. Keep unsupported packet kinds visible and on raw D1 fallback.
-- [ ] Run one local Qwen-to-D1 guest choice that produces a belief only when the model supplies a valid, grounded proposal. Freeze a later choice for that same person and show the saved belief in both Qwen input and raw D1 packet. Include a second person's unique marker and prove it is absent.
-- [ ] Record actual Qwen model and provider destination from observed configuration and a real response; do not infer from the requested model string.
+### Task 4: Prove live same-person Qwen-to-D1 continuity and review
+
+**Files:** `world/v3/tests.py`, `world/v3/test_beliefs.py`, ADR/index, this plan, only necessary schema/API tests.
+
+- [ ] Use realistic actual v3 guest and staff inputs to assess scene claims against the owner's supplied evidence, uncertainty and options. Keep unsupported claims, brittle-filter limitations and raw fallback visible.
+- [ ] Run fenced worker journeys through the configured Qwen scene and D1 choice. When a natural valid belief is emitted, apply that choice, freeze a later decision for the same person, and prove the belief appears with its uncertainty in both typed Qwen input and raw D1 packet. Continue realistic live exploration if Qwen returns no belief; do not inject mandatory belief text.
+- [ ] Record observed Qwen model, destination, D1 provider/destination, request/result behavior and latency from actual runtime configuration. State any hosted fallback route and the limits of the sample.
+- [ ] Run focused v3 and historical MySQL suites, Django checks, migration check, OpenAPI and frontend suites; obtain exact-head CI and an independent whole-diff review. Keep the PR unmerged and the broader v3 goal active until the brief's remaining review, CI and live-run gates pass.
+
+**Exit:** Real generated belief continuity, saved-scene recovery, privacy boundaries, two-connection fencing and applicable exact-head gates have direct current evidence.
 
 ## Stop conditions
 
-- Stop persistence if provenance cannot be tied to the exact saved owner input and Qwen submission.
-- Stop any automatic call after an ambiguous write-ahead submission. No silent retry, v2 attempt fabrication, or scene/D1 ledger split.
-- Stop publication if Run revision, decision-state version, packet digest, choice state, owner or fence changes during generation or belief persistence.
-- Keep main untouched. The v3 branch remains active until exact-head review, applicable CI, and representative live Qwen/recovery gates pass.
+- Stop persistence if the belief source cannot be tied to the exact saved owner input and Qwen submission.
+- Stop any automatic provider call after an ambiguous write-ahead submission.
+- Stop publication if a stale worker can write belief state or if cross-person/private markers enter another owner's packet.
+- Do not claim grounding or reliability from a handful of live scenes; report actual destination, sample size and unsupported coverage.

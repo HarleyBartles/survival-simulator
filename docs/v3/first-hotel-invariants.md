@@ -14,7 +14,7 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 
 - Qwen scene input is a typed, person-scoped projection of the frozen D1 packet and a bounded history of that person's earlier applied choices. D1 receives the scene alongside the unchanged frozen packet; engine options and mechanics remain authoritative.
 - Saved scenes are reused across recovery. A possibly delivered scene POST is never repeated; unavailable, invalid or unsupported scene generation uses raw structured D1 fallback.
-- Generated personal beliefs and belief revision are deferred. Recorded evidence and prior same-person applied choices can inform narration; no generated belief is required or persisted as person state.
+- Qwen may produce no personal belief. When it proposes one, persist it as subjective owner-private state only with exact input/source provenance and uncertainty, and only with application of the originating choice. Preserve corrections and retractions. Keep beliefs distinct from evidence and world facts, and project at most five active same-person beliefs into later Qwen and raw D1 packets. See [ADR-0065](../decisions/0065-persist-optional-v3-personal-beliefs.md).
 - Only the same person may receive their own recorded evidence and applied-choice history. Other people and non-applied choices are excluded. Qwen becomes the normal presentation path only after representative semantic grounding and MySQL recovery gates pass.
 
 ## Guests and meals

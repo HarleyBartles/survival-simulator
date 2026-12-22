@@ -1,8 +1,9 @@
 # ADR-0064: Defer generated v3 belief persistence
 
-- Status: Accepted
+- Status: Superseded
 - Date: 2026-12-22
 - Supersedes: [ADR-0063](0063-v3-owner-private-personal-belief-memory.md)
+- Superseded by: [ADR-0065](0065-persist-optional-v3-personal-beliefs.md)
 - Amends: [ADR-0061](0061-narrated-v3-decisions.md)
 
 ## Context
