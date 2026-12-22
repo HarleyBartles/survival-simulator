@@ -20,23 +20,23 @@
 
 ## Task 1: Verify callers and data custody
 
-- [ ] Search production source, scripts, workflow files, docs and frontend for the command and its CLI options.
-- [ ] Inspect `world/test_profile_longitudinal_run.py` and classify tests that prove command behavior versus shared/historical contracts.
-- [ ] Confirm any output paths are external scratch and are not included in the deletion scope.
-- [ ] Trace historical study, Run, event and person reads independently from the profiler.
+- [x] Search production source, scripts, workflow files, docs and frontend for the command and its CLI options.
+- [x] Inspect `world/test_profile_longitudinal_run.py` and classify tests that prove command behavior versus shared/historical contracts.
+- [x] Confirm any output paths are external scratch and are not included in the deletion scope.
+- [x] Trace historical study, Run, event and person reads independently from the profiler.
 - **Exit:** No current production or operational caller; the removal set contains only command implementation and exclusive command tests.
 
 ## Task 2: Remove the obsolete profiling surface
 
-- [ ] Delete `world/management/commands/profile_longitudinal_run.py` and its exclusive test module.
-- [ ] Remove current documentation that presents the profiler as v3 tooling. Preserve historical plans and study evidence as provenance, clearly marked as v2 where current wording would otherwise mislead.
-- [ ] Update the v3 clearance map to mark profiler removal and retain the old v2 execution modules as a separate unresolved boundary.
-- [ ] Record a v3 first-hotel cohort/performance runner follow-on with provider destination, seed, workload, and owner-fenced execution evidence requirements.
+- [x] Delete `world/management/commands/profile_longitudinal_run.py` and its exclusive test module.
+- [x] Confirm current docs and frontend do not present the profiler as v3 tooling. Preserve historical plans and study evidence as provenance.
+- [x] Update the v3 clearance map to mark profiler removal and retain the old v2 execution modules as a separate unresolved boundary.
+- [x] Record a v3 first-hotel cohort/performance runner follow-on with provider destination, seed, workload, and owner-fenced execution evidence requirements.
 - **Exit:** No shipped command can create/advance a v2 Run for profiling, and historical evidence remains available.
 
 ## Task 3: Verify preserved behavior and exact head
 
-- [ ] Prove the profiler test module previously exercised command-only v2 paths and its removal cannot hide a current v3/historical contract.
+- [x] Prove the profiler test module exercised command-only v2 paths; the command's only non-test operational harness reference was replaced by a worker command environment-isolation check.
 - [ ] Run focused v3 worker, provider-ledger, historical projection and study read tests on MySQL.
 - [ ] Run Django checks, migration-state check, applicable frontend/API schema validation and repository CI on the exact branch head.
 - [ ] Review the diff against ADR-0060 and this plan; do not merge to `main` as part of this slice.

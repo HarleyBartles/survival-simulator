@@ -388,9 +388,9 @@ def test_worktree_runtime_worker_can_inherit_only_openrouter_fallback(
 
 @pytest.mark.parametrize("command", [
     ["manage.py", "test", "world"],
-    ["manage.py", "profile_longitudinal_run", "--help"],
+    ["manage.py", "check"],
 ])
-def test_worktree_tests_and_profilers_do_not_inherit_openrouter_fallback(
+def test_worktree_tests_and_checks_do_not_inherit_openrouter_fallback(
     worktree: tuple[Path, dict[str, object]],
     monkeypatch: pytest.MonkeyPatch,
     command: list[str],
