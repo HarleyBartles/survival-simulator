@@ -604,6 +604,14 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 order.meal_outcome = "consumed"
                 order.table = None
                 order.save(update_fields=["status", "meal_outcome", "table"])
+                from world.v3.events import append_event
+
+                append_event(
+                    run, "v3.restaurant.meal_consumed", at=run.simulation_time,
+                    person_id=guest.pk, actors=(guest.code,),
+                    location_id=guest.location_id,
+                    payload={"order_id": order.pk, "hunger_after": str(guest.hunger)},
+                )
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)
@@ -746,6 +754,16 @@ def apply_housekeeper_choice(choice_id: int, *, owner_id=None, fencing_generatio
             else:
                 task = V3HousekeepingObligation.objects.select_related("room").get(pk=task.pk)
                 visit = start_room_visit(task.pk, choice.person_id, run.simulation_time)
+                from world.v3.events import append_event
+
+                append_event(
+                    run, "v3.housekeeping.work_accepted", at=run.simulation_time,
+                    person_id=choice.person_id,
+                    actors=(choice.person.code,), location_id=choice.person.location_id,
+                    payload={"visit_id": visit.pk, "obligation_id": task.pk,
+                             "room_code": task.room.code,
+                             "arrived_at": visit.arrived_at},
+                )
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)

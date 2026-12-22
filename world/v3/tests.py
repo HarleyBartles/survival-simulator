@@ -431,6 +431,17 @@ class V3RestaurantTests(TestCase):
             self.assertLess(guest.hunger, hunger_before_eating)
             self.assertIs(worker.runtime.env, environment)
             self.assertEqual(order.person_id, guest.pk)
+            meal_events = list(run.events.filter(person=guest).order_by("sequence"))
+            self.assertEqual(
+                [event.kind for event in meal_events],
+                ["v3.restaurant.meal_chosen", "v3.restaurant.guest_arrived",
+                 "v3.restaurant.guest_seated", "v3.kitchen.preparation_started",
+                 "v3.kitchen.preparation_settled", "v3.restaurant.meal_consumed"],
+            )
+            self.assertEqual(
+                [event.causal_event_sequence for event in meal_events[1:]],
+                [event.sequence for event in meal_events[:-1]],
+            )
             retained = worker.runtime.env is environment and not worker.runtime.invalidated
         finally:
             worker.close()
@@ -967,6 +978,16 @@ class V3HousekeepingTests(TestCase):
                          f"arrived={visit.arrived_at} clean_due={visit.cleaning_due_at}")
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
         self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
+        work_events = list(self.run.events.filter(person=self.housekeeper).order_by("sequence"))
+        self.assertEqual(
+            [event.kind for event in work_events],
+            ["v3.housekeeping.work_accepted", "v3.housekeeping.access_requested",
+             "v3.housekeeping.cleaning_completed"],
+        )
+        self.assertEqual(
+            [event.causal_event_sequence for event in work_events[1:]],
+            [event.sequence for event in work_events[:-1]],
+        )
         self.assertTrue(retained)
 
     def test_housekeeper_chooses_category_then_engine_selects_most_overdue_room(self):

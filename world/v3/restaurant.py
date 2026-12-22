@@ -6,6 +6,7 @@ from django.db import transaction
 from django.db.models import Max
 
 from world.models import Person, RestaurantTable, Run, V3RestaurantOrder
+from world.v3.events import append_event
 from world.v3.hotel import cook_is_available
 
 
@@ -57,13 +58,20 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
         raise RestaurantRuleError("restaurant is not reachable from the guest's assigned room")
     arrival_at = at + travel_seconds
     sequence = (V3RestaurantOrder.objects.filter(run=run).aggregate(value=Max("arrival_order"))["value"] or 0) + 1
-    return V3RestaurantOrder.objects.create(
+    order = V3RestaurantOrder.objects.create(
         run=run, person=guest, arrival_order=sequence,
         arrived_at=arrival_at, arrival_due_at=arrival_at, travel_route=route,
         patience_deadline=arrival_at + patience_seconds,
         meal_choice=meal_choice,
         status=V3RestaurantOrder.Status.TRAVELLING,
     )
+    append_event(
+        run, "v3.restaurant.meal_chosen", at=at, person_id=guest.pk,
+        actors=(guest.code,), location_id=guest.location_id,
+        payload={"order_id": order.pk, "meal_choice": meal_choice,
+                 "travel_route": route, "arrival_due_at": arrival_at},
+    )
+    return order
 
 
 @transaction.atomic
@@ -82,7 +90,13 @@ def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
     order.status = V3RestaurantOrder.Status.WAITING
     order.arrival_due_at = None
     order.save(update_fields=["status", "arrival_due_at"])
+    append_event(
+        run, "v3.restaurant.guest_arrived", at=at, person_id=order.person_id,
+        actors=(order.person.code,), location_id=order.person.location_id,
+        payload={"order_id": order.pk, "status": order.status},
+    )
     allocate_waiters(order.run, at)
+    order.refresh_from_db()
     return order
 
 
@@ -140,6 +154,12 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int) -> V3
     order.ordered_at = at
     order.preparation_due_at = at + duration
     order.save(update_fields=["status", "cook", "ordered_at", "preparation_due_at"])
+    append_event(
+        run, "v3.kitchen.preparation_started", at=at, person_id=order.person_id,
+        actors=(order.person.code, cook.code), location_id=cook.location_id,
+        payload={"order_id": order.pk, "cook_code": cook.code,
+                 "preparation_due_at": order.preparation_due_at},
+    )
     return order
 
 
@@ -158,6 +178,13 @@ def leave(order_id: int, at: int) -> list[int]:
         order.save(update_fields=["status", "table"])
     else:
         raise RestaurantRuleError("order cannot leave from its current state")
+    append_event(
+        run, "v3.restaurant.order_left_or_table_released", at=at,
+        person_id=order.person_id,
+        actors=(order.person.code,), location_id=order.person.location_id,
+        payload={"order_id": order.pk, "order_status": order.status,
+                 "preparation_due_at": order.preparation_due_at},
+    )
     return allocate_waiters(run, at)
 
 
@@ -177,6 +204,11 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
         order.table = table
         order.status = V3RestaurantOrder.Status.SEATED
         order.save(update_fields=["table", "status"])
+        append_event(
+            run, "v3.restaurant.guest_seated", at=at, person_id=order.person_id,
+            actors=(order.person.code,), location_id=order.person.location_id,
+            payload={"order_id": order.pk, "table_code": table.code},
+        )
         seated.append(order.pk)
     V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.WAITING, patience_deadline__lte=at,
@@ -205,4 +237,13 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
         order.status = V3RestaurantOrder.Status.DISCARDED
         order.meal_outcome = "unclaimed"
     order.save(update_fields=["status", "meal_outcome"])
+    append_event(
+        run, "v3.kitchen.preparation_settled", at=at, person_id=order.person_id,
+        actors=tuple(code for code in (
+            order.person.code, order.cook.code if order.cook_id else None,
+        ) if code), location_id=order.person.location_id,
+        payload={"order_id": order.pk, "outcome": order.meal_outcome,
+                 "responsible_cook_code": order.cook.code if order.cook_id else None,
+                 "diner_present": diner_present, "cook_attended": attended},
+    )
     return order

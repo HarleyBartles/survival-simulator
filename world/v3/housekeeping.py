@@ -14,6 +14,7 @@ from world.models import (
     V3HousekeepingVisit,
 )
 from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+from world.v3.events import append_event
 
 
 class HousekeepingRuleError(ValueError):
@@ -123,6 +124,14 @@ def arrive_at_room(visit_id: int, at: int) -> V3HousekeepingVisit:
         visit.status = V3HousekeepingVisit.Status.DND_BLOCKED
         visit.save(update_fields=["status"])
         _release_obligation(visit.obligation_id)
+        append_event(
+            run, "v3.housekeeping.dnd_blocked", at=at,
+            person_id=visit.housekeeper_id,
+            actors=tuple([visit.housekeeper.code, *(person.code for person in occupants)]),
+            location_id=visit.obligation.room_id,
+            payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
+                     "sign_checked_before_access": True},
+        )
         return visit
     if occupants:
         visit.access_deadline_at = at + ROOM_VISIT_RESPONSE_WINDOW_SECONDS
@@ -132,8 +141,22 @@ def arrive_at_room(visit_id: int, at: int) -> V3HousekeepingVisit:
             V3HousekeepingConsent(visit=visit, occupant=occupant)
             for occupant in occupants
         ])
+        append_event(
+            run, "v3.housekeeping.access_requested", at=at,
+            person_id=visit.housekeeper_id,
+            actors=tuple([visit.housekeeper.code, *(person.code for person in occupants)]),
+            location_id=visit.obligation.room_id,
+            payload={"visit_id": visit.pk, "access_deadline_at": visit.access_deadline_at},
+        )
     else:
         _begin_cleaning(visit, at)
+        append_event(
+            run, "v3.housekeeping.cleaning_started", at=at,
+            person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+            location_id=visit.obligation.room_id,
+            payload={"visit_id": visit.pk, "cleaning_due_at": visit.cleaning_due_at,
+                     "occupant_consent_required": False},
+        )
     return visit
 
 
@@ -168,6 +191,15 @@ def respond_to_visit(visit_id: int, occupant_id: int, action: str,
         _release_obligation(visit.obligation_id)
     elif not visit.consents.exclude(status=V3HousekeepingConsent.Status.ALLOWED).exists():
         _begin_cleaning(visit, at)
+    append_event(
+        run, "v3.housekeeping.access_responded", at=at,
+        person_id=occupant_id,
+        actors=(consent.occupant.code, visit.housekeeper.code),
+        location_id=visit.obligation.room_id,
+        payload={"visit_id": visit.pk, "response": action,
+                 "visit_status": visit.status,
+                 "cleaning_due_at": visit.cleaning_due_at},
+    )
     return visit
 
 
@@ -186,6 +218,12 @@ def expire_visit_access(visit_id: int, at: int) -> V3HousekeepingVisit:
     visit.status = V3HousekeepingVisit.Status.EXPIRED
     visit.save(update_fields=["status"])
     _release_obligation(visit.obligation_id)
+    append_event(
+        run, "v3.housekeeping.access_expired", at=at,
+        person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+        location_id=visit.obligation.room_id,
+        payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id},
+    )
     return visit
 
 
@@ -205,6 +243,13 @@ def complete_cleaning(visit_id: int, at: int) -> V3HousekeepingVisit:
     task.completed_at = at
     task.owner = visit.housekeeper
     task.save(update_fields=["status", "completed_at", "owner"])
+    append_event(
+        run, "v3.housekeeping.cleaning_completed", at=at,
+        person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+        location_id=visit.obligation.room_id,
+        payload={"visit_id": visit.pk, "obligation_id": task.pk,
+                 "room_code": task.room.code},
+    )
     return visit
 
 

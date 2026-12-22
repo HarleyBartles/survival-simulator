@@ -22,4 +22,6 @@ Guest hunger growth is applied only as part of a committed simulation-time bound
 
 The environment is a disposable projection, never a second source of truth. Snapshot correctness depends on the documented Run-first writer protocol and separate decision-state version updates for provider and decision rows. Recovery tests must use independent MySQL connections and exercise those writers. Future snapshot fields must be added to the same coherent versioned projection.
 
+Restaurant and housekeeping transitions append person-scoped `WorldEvent` history in the same SQL transaction. These records preserve actor, location, choice or outcome facts and causal sequence links. Existing historical event storage and readers remain authoritative for old and v3 Runs.
+
 The accepted v2 ADR remains historical for v2 Runs. The v3 runtime has no obligation to preserve the v2 runtime architecture or its execution compatibility.

@@ -15,6 +15,7 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 - Hunger grows only with committed simulation time, using a persisted exact remainder. A tolerance crossing makes a D1 opportunity available; it does not force the guest to eat.
 - A hungry guest can choose the all-day standard restaurant meal or defer and reconsider after a scheduled interval. Tolerance and current hunger are part of the guest's decision context.
 - Eating a ready meal reduces hunger. Starting or completing preparation does not.
+- Restaurant and housekeeping transitions append person-scoped `WorldEvent` records in the same transaction as state changes. Events include choice, actor, location, deadline and outcome facts, with a causal link to that person's prior event where available.
 - Room assignment is durable and is the guest's home location for the meal journey. A guest travels to restaurant seating, chooses the meal, and waits for a qualified cook's choice and preparation.
 - At the original preparation due time, absence of the responsible cook burns the meal. A diner who left after preparation began does not cause a burn; the attended meal is discarded if unclaimed and no retry is made.
 

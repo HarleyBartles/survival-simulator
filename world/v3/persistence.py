@@ -332,6 +332,20 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     order.status = V3RestaurantOrder.Status.DISCARDED
                     order.meal_outcome = "unclaimed"
                 order.save(update_fields=["status", "meal_outcome"])
+                from world.v3.events import append_event
+
+                append_event(
+                    run, "v3.kitchen.preparation_settled", at=at,
+                    person_id=order.person_id,
+                    actors=tuple(code for code in (
+                        order.person.code, order.cook.code if order.cook_id else None,
+                    ) if code), location_id=order.person.location_id,
+                    payload={"order_id": order.pk, "outcome": order.meal_outcome,
+                             "responsible_cook_code": (
+                                 order.cook.code if order.cook_id else None
+                             ), "diner_present": diner_present,
+                             "cook_attended": cook_attending},
+                )
                 settled_orders.append(order.pk)
             from world.v3.housekeeping import (
                 arrive_at_room,
