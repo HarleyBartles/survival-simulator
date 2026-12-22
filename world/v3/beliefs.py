@@ -10,7 +10,16 @@ def persist_applied_scene_beliefs(choice):
     saved = choice.presentation or {}
     narration, source = saved.get("narration"), saved.get("input")
     submission_id = saved.get("submission_id")
-    if not isinstance(narration, dict) or not isinstance(source, dict) or not submission_id:
+    if (saved.get("state") != "ready" or saved.get("source") != "qwen"
+            or not isinstance(narration, dict) or not isinstance(source, dict)
+            or not submission_id):
+        return []
+    from world.v3.presentation import _packet_digest
+
+    if (not isinstance(source.get("person"), dict)
+            or saved.get("packet_digest") != _packet_digest(choice.packet)
+            or saved.get("input_digest") != _packet_digest(source)
+            or source.get("person", {}).get("id") != choice.person.code):
         return []
     valid_sources = {item["id"] for item in source.get("source_references", [])
                      if isinstance(item, dict) and isinstance(item.get("id"), str)}

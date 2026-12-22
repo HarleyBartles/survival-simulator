@@ -362,6 +362,7 @@ class V3RunCreationTests(TestCase):
 
     def test_applied_qwen_belief_reaches_the_same_persons_next_decision(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
 
         run = create_run(HotelStart("belief-continuity", 28800, 1, 4, 1),
                          HotelSettings(seed=289))
@@ -382,10 +383,13 @@ class V3RunCreationTests(TestCase):
             provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
             model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
         )
+        source_input = {"person": {"id": guest.code},
+                        "source_references": [{"id": "situation"}]}
         choice.presentation = {
             "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
             "submission_id": str(submission.pk),
-            "input": {"source_references": [{"id": "situation"}]},
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
             "narration": {
                 "beliefs": [{"claim": "You expect the restaurant to be calm right now.",
                              "uncertainty": 0.4, "source_ids": ["situation"],
@@ -395,6 +399,7 @@ class V3RunCreationTests(TestCase):
         }
         choice.save(update_fields=["answer", "status", "presentation"])
 
+        self.assertFalse(V3PersonBelief.objects.filter(run=run, owner=guest).exists())
         apply_guest_choice(choice.pk)
 
         stored = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
@@ -418,10 +423,13 @@ class V3RunCreationTests(TestCase):
             provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
             model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
         )
+        next_source_input = {"person": {"id": guest.code},
+                             "source_references": [{"id": f"belief:{stored.pk}"}]}
         next_choice.presentation = {
             "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
             "submission_id": str(next_submission.pk),
-            "input": {"source_references": [{"id": f"belief:{stored.pk}"}]},
+            "packet_digest": _packet_digest(next_choice.packet),
+            "input_digest": _packet_digest(next_source_input), "input": next_source_input,
             "narration": {
                 "beliefs": [{"claim": stored.claim, "uncertainty": 0.4,
                              "source_ids": [f"belief:{stored.pk}"], "revision_of": None}],
@@ -446,6 +454,8 @@ class V3RunCreationTests(TestCase):
         guest.save(update_fields=["hunger"])
 
         def apply_scene(choice, source_ids, beliefs=(), retractions=()):
+            from world.v3.presentation import _packet_digest
+
             choice.status = V3ChoiceRequest.Status.ANSWERED
             choice.answer = {"answer": {"option_id": "defer:hunger"}}
             invocation = ProviderInvocation.objects.create(
@@ -459,10 +469,13 @@ class V3RunCreationTests(TestCase):
                 provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
                 model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
             )
+            source_input = {"person": {"id": guest.code},
+                            "source_references": [{"id": item} for item in source_ids]}
             choice.presentation = {
                 "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
                 "submission_id": str(submission.pk),
-                "input": {"source_references": [{"id": item} for item in source_ids]},
+                "packet_digest": _packet_digest(choice.packet),
+                "input_digest": _packet_digest(source_input), "input": source_input,
                 "narration": {"beliefs": list(beliefs), "retractions": list(retractions)},
             }
             choice.save(update_fields=["answer", "status", "presentation"])
@@ -508,6 +521,94 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(corrected.status, V3PersonBelief.Status.RETRACTED)
         self.assertEqual((original.claim, original.source_ids, original.source_input_digest),
                          (original_text, original_sources, original_digest))
+
+    def test_raw_fallback_cannot_persist_a_saved_belief(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-raw-fallback", 28800, 1, 4, 1),
+                         HotelSettings(seed=2902))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        source_input = {"person": {"id": guest.code},
+                        "source_references": [{"id": "situation"}]}
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "defer:hunger"}}
+        choice.presentation = {
+            "state": "ready", "source": "fallback_invalid", "version": "typed-person-scene-test",
+            "submission_id": str(submission.pk),
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
+            "narration": {"beliefs": [{
+                "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
+                "source_ids": ["situation"], "revision_of": None,
+            }], "retractions": []},
+        }
+        choice.save(update_fields=["status", "answer", "presentation"])
+
+        apply_guest_choice(choice.pk)
+
+        self.assertFalse(V3PersonBelief.objects.filter(run=run, owner=guest).exists())
+
+    def test_saved_belief_rejects_mismatched_input_digest_and_person_owner(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-input-fence", 28800, 2, 4, 1),
+                         HotelSettings(seed=2903))
+
+        def apply_saved_belief(guest, input_owner, input_digest):
+            guest.hunger = guest.hunger_tolerance
+            guest.pressure_deferrals = {}
+            guest.save(update_fields=["hunger", "pressure_deferrals"])
+            choice = freeze_guest_choice(run.pk, guest.pk)
+            invocation = ProviderInvocation.objects.create(
+                run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+                ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+                requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+            )
+            submission = ProviderSubmission.objects.create(
+                invocation=invocation, ordinal=1,
+                task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+                model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+            )
+            source_input = {"person": {"id": input_owner},
+                            "source_references": [{"id": "situation"}]}
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": "defer:hunger"}}
+            choice.presentation = {
+                "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+                "submission_id": str(submission.pk),
+                "packet_digest": _packet_digest(choice.packet),
+                "input_digest": input_digest(source_input), "input": source_input,
+                "narration": {"beliefs": [{
+                    "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
+                    "source_ids": ["situation"], "revision_of": None,
+                }], "retractions": []},
+            }
+            choice.save(update_fields=["status", "answer", "presentation"])
+            apply_guest_choice(choice.pk)
+
+        first_guest = run.people.get(code="guest-001")
+        apply_saved_belief(first_guest, first_guest.code, lambda source: "0" * 64)
+        second_guest = run.people.get(code="guest-002")
+        apply_saved_belief(second_guest, first_guest.code, _packet_digest)
+
+        self.assertFalse(V3PersonBelief.objects.filter(run=run).exists())
 
     def test_recorded_meal_outcome_appears_in_owner_history(self):
         from world.v3.presentation import _recent_history

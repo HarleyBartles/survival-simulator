@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Status:** Active on `codex/v3-simpy`, refreshed against `a18d8fc3` with v9 semantic-guard and live-run evidence.
+**Status:** Active on `codex/v3-simpy`, refreshed against `54959efb` with v9 semantic-guard and belief-provenance evidence.
 
 **Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
@@ -73,7 +73,8 @@
 
 **Interfaces:** A validated scene stores its exact input, digest, typed narration, optional proposals and exact presentation submission identity. One shared helper persists proposals/retractions only inside the SQL transaction that changes an answered choice to `APPLIED`; idempotency is enforced by originating choice and ordinal. Revisions create a new row and supersede only the named same-person active predecessor. Retractions preserve the original row and provenance while changing its status.
 
-- [ ] Test no belief rows for raw fallback, invalid narration, empty belief output, stale answer, or answered-but-unapplied choice.
+- [x] Prove raw fallback cannot persist a belief even when malformed saved narration, a matching answered submission, and current digests are present; prove answered-but-unapplied proposals have no belief row.
+- [ ] Test no belief rows for invalid narration, empty belief output, and stale answer.
 - [ ] Prove Qwen proposals from guest meal, sleep and staff work contexts can be stored without changing choice eligibility or mechanics; only exact typed source IDs persist.
 - [x] Prove an explicit correction leaves the old text/source/input digest immutable and links the new row; an explicit retraction preserves the old row. The lifecycle test failed when the supersede transition was disabled, then passed after restoration.
 - [x] Prove a valid Qwen-shaped proposal persists with an applied choice and reaches the same person's later frozen packet with its source and uncertainty.
@@ -100,7 +101,9 @@ On fresh owner-isolated MySQL Run 44 (seed 20261237), Qwen `qwen3.5:9b` used loc
 
 On local MySQL Run 49 (seed 1222), Qwen `qwen3.5:4b` received guest choice 497 through the v9 prompt after the owner had accumulated choice history. It proposed an unsupported “situation report” despite the prompt constraint; the typed semantic guard rejected it as `unsupported_report_claim`, and the saved presentation retained the raw-D1 fallback state. System One `d1:3b-v2-32768` answered the unchanged frozen packet (`meal:standard`); no hosted Jev fallback was used. This demonstrates the negative path on a live guest choice, not successful v9 narration or staff-direction coverage. The independent contract test for a reversed supervisor report passes, and disabling that guard made the test fail before the guard was restored. Run 49's first worker advance also persisted a hunger boundary without changing the provider packet's ownership or mechanics. The user clarified that sleeping occupants display DND: the housekeeper does not knock, records `not_done_dnd`, and moves to another due room. Existing v3 implementation and worker journey tests assert no knock, no consent, and next-room progression.
 
-At `f045763d`, exact-head CI passed Django, frontend lint/build, Vitest and tools pytest. Follow-on local validation added the applied belief correction and retraction lifecycle test; the v3, sleep and provider-attempt suites now pass 95 tests, Django checks pass and migration check reports no changes. The new test was failure-first validated by removing the prior belief's `SUPERSEDED` transition, which produced an assertion failure; the transition was restored. The new test and plan update are uncommitted until current-head checks are run.
+At `f045763d`, exact-head CI passed Django, frontend lint/build, Vitest and tools pytest. Follow-on local validation added the applied belief correction and retraction lifecycle test; the v3, sleep and provider-attempt suites then passed 95 tests, Django checks passed and migration check reported no changes. The correction test was failure-first validated by removing the prior belief's `SUPERSEDED` transition, which produced an assertion failure; the transition was restored.
+
+On current local edits after `54959efb`, applied belief persistence now requires `state=ready`, `source=qwen`, an exact packet digest, an exact typed-input digest, and a narrator input owner matching the choice owner, in addition to an answered presentation submission tied to the same choice. Failure-first mutations removing the source, input-digest, and owner checks each caused the new negative test to fail with an incorrectly persisted belief. The guards were restored. The negative test exercises the actual applied-choice transaction, and the continuity test now proves no belief is written while the choice is merely answered.
 ## Stop conditions
 
 - Stop persistence if the belief source cannot be tied to the exact saved owner input and Qwen submission.
