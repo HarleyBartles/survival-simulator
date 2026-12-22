@@ -26,11 +26,7 @@ def create_run(*args, **kwargs):
 
 class PersonDetailApiTests(TestCase):
     def test_person_detail_exposes_disputed_current_claim_with_both_sources(self):
-        created = self.client.post(reverse("runs:list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 22}),
-                                   content_type="application/json")
-        self.assertEqual(created.status_code, 201)
-        run = Run.objects.get(pk=created.json()["id"])
+        run = create_run(person_count=12, seed=22, provider="scripted")
         person = run.people.get(code="staff-manager")
         for value, source in (("closed", "weather_service"), ("open", "guest_rumor")):
             Evidence.objects.create(
@@ -152,11 +148,7 @@ class PersonDetailApiTests(TestCase):
                                 for item in claims[person.code]))
 
     def test_person_detail_excludes_evidence_learned_after_simulation_time(self):
-        created = self.client.post(reverse("runs:list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 23}),
-                                   content_type="application/json")
-        self.assertEqual(created.status_code, 201)
-        run = Run.objects.get(pk=created.json()["id"])
+        run = create_run(person_count=12, seed=23, provider="scripted")
         person = run.people.order_by("id").first()
         Evidence.objects.create(run=run, owner=person, subject_kind="world", subject_code="road",
                                 predicate="status", value="closed", kind=EvidenceKind.REPORTED.value,
@@ -176,11 +168,7 @@ class PersonDetailApiTests(TestCase):
         self.assertEqual(evidence[0]["effective_at"], run.simulation_time)
 
     def test_candidate_evidence_batch_is_owner_scoped_time_bounded_and_capped(self):
-        created = self.client.post(reverse("runs:list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 24}),
-                                   content_type="application/json")
-        self.assertEqual(created.status_code, 201)
-        run = Run.objects.get(pk=created.json()["id"])
+        run = create_run(person_count=12, seed=24, provider="scripted")
         people = list(run.people.order_by("id")[:2])
         as_of = run.simulation_time + 100
         for person in people:

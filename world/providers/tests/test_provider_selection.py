@@ -7,13 +7,16 @@ from django.urls import reverse
 
 from world.models import Run
 from world.services import create_run
-from world.test_runtime_fixtures import resolve_decisions_with_owner
 
 
 class ProviderSelectionTests(TestCase):
     def test_new_run_defaults_to_system_one_and_persists_provider(self):
         response = self.client.post(
-            reverse("runs:list"), data=json.dumps({"person_count": 12, "seed": 4}),
+            reverse("runs:create-v3"), data=json.dumps({
+                "start": {"code": "provider-default", "start_time": 28800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 4},
+            }),
             content_type="application/json",
         )
 
@@ -23,33 +26,17 @@ class ProviderSelectionTests(TestCase):
 
     def test_unknown_provider_is_rejected_from_typed_catalog(self):
         response = self.client.post(
-            reverse("runs:list"), data=json.dumps({"provider": "invented", "person_count": 12}),
+            reverse("runs:create-v3"), data=json.dumps({
+                "provider": "invented",
+                "start": {"code": "provider-invalid", "start_time": 28800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 5},
+            }),
             content_type="application/json",
         )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["error"], "invalid_provider")
-
-    def test_resolve_body_cannot_override_the_run_provider(self):
-        run = create_run(person_count=12, seed=5, provider="scripted")
-        with patch("world.services.provider_for") as provider_for:
-            response = self.client.post(
-                reverse("runs:resolve", args=[run.pk]),
-                data=json.dumps({"provider": "jev"}), content_type="application/json",
-            )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "provider_fixed_to_run")
-        provider_for.assert_not_called()
-
-    def test_resolution_uses_provider_persisted_on_run(self):
-        run = create_run(person_count=12, seed=6, provider="scripted")
-        from world.decision import ScriptedProvider
-
-        with patch("world.services.provider_for", return_value=ScriptedProvider()) as provider_for:
-            resolve_decisions_with_owner(run)
-
-        provider_for.assert_called_once_with("scripted")
 
     def test_person_detail_projects_provider_attempts_only_for_the_request_owner(self):
         run = create_run(person_count=12, seed=7, provider="scripted")

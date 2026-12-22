@@ -21,16 +21,6 @@ class RestaurantTableInventoryTests(TestCase):
         self.assertEqual(response.json()["default_restaurant_table_capacities"], [2, 4])
         self.assertEqual(response.json()["default_staff_room_offer_response_seconds"], 900)
 
-    def test_run_api_rejects_boolean_as_a_table_seat_capacity(self):
-        response = Client().post(
-            "/api/runs/",
-            data=json.dumps({"restaurant_table_capacities": [2, True]}),
-            content_type="application/json",
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "invalid_request")
-
     def test_inventory_rejects_empty_or_non_integer_seat_capacities(self):
         for capacities in ([], (), [0], [-1], [True], [2.0], ["2"]):
             with self.subTest(capacities=capacities), self.assertRaises(ValueError):

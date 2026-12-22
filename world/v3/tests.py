@@ -542,6 +542,19 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(len(detail.json()["locations"]), run.locations.count())
         self.assertTrue(all("door" in connection for connection in detail.json()["connections"]))
 
+    def test_v3_creation_rejects_boolean_table_count(self):
+        response = self.client.post(
+            reverse("runs:create-v3"),
+            data=json.dumps({
+                "start": {"code": "boolean-table-count", "start_time": 70000,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 712, "restaurant_tables": True},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Run.objects.filter(v3_configuration__start__code="boolean-table-count").count(), 0)
+
 
 class V3RestaurantTests(TestCase):
     def setUp(self):

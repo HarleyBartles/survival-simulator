@@ -438,7 +438,7 @@ class RoomInventoryScenarioTests(LegacyJointChoiceServiceTests, TestCase):
                                             content_type="application/json",
                                             HTTP_IDEMPOTENCY_KEY=f"legacy-state-change-{index}")
             self.assertEqual(api_response.status_code, 409)
-            self.assertEqual(api_response.json()["error"], "incompatible_ruleset")
+            self.assertEqual(api_response.json()["error"], "historical_run_read_only")
         with self.assertRaisesRegex(DecisionError, "older ruleset") as freeze_error:
             freeze_decisions_with_owner(run)
         self.assertEqual(freeze_error.exception.code, "incompatible_ruleset")

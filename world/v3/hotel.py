@@ -15,6 +15,9 @@ class HotelSettings:
     seed: int = 1
 
     def __post_init__(self) -> None:
+        for name in ("meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed"):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
         if self.meal_preparation_seconds <= 0:
             raise ValueError("meal preparation duration must be positive")
         if self.room_cleaning_seconds <= 0:
@@ -38,6 +41,9 @@ class HotelStart:
     def __post_init__(self) -> None:
         if not self.code.strip():
             raise ValueError("hotel start code cannot be empty")
+        for name in ("start_time", "guest_count", "cook_count", "housekeeper_count"):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
         if self.start_time < 0:
             raise ValueError("hotel start time must be non-negative")
         if self.guest_count < 1:
