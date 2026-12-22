@@ -12,6 +12,7 @@ from world.models import (
     V3HousekeepingConsent,
     V3HousekeepingObligation,
     V3HousekeepingVisit,
+    WorldEvent,
 )
 from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 from world.v3.events import append_event
@@ -178,6 +179,12 @@ def respond_to_visit(visit_id: int, occupant_id: int, action: str,
         raise HousekeepingRuleError("only a current room occupant may answer its access request")
     if action not in {"allow", "refuse", "ignore"}:
         raise HousekeepingRuleError("room access response must be allow, refuse, or ignore")
+    request_event_sequence = WorldEvent.objects.filter(
+        run=run, kind="v3.housekeeping.access_requested",
+        payload__visit_id=visit.pk,
+    ).values_list("sequence", flat=True).first()
+    if request_event_sequence is None:
+        raise HousekeepingRuleError("room access response has no durable request event")
     consent.status = {
         "allow": V3HousekeepingConsent.Status.ALLOWED,
         "refuse": V3HousekeepingConsent.Status.REFUSED,
@@ -196,6 +203,7 @@ def respond_to_visit(visit_id: int, occupant_id: int, action: str,
         person_id=occupant_id,
         actors=(consent.occupant.code, visit.housekeeper.code),
         location_id=visit.obligation.room_id,
+        causal_event_sequence=request_event_sequence,
         payload={"visit_id": visit.pk, "response": action,
                  "visit_status": visit.status,
                  "cleaning_due_at": visit.cleaning_due_at},

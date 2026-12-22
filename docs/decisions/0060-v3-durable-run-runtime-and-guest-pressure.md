@@ -24,7 +24,7 @@ V3 D1 packets omit v2 meal-service schedules, meal windows, and party-meal terms
 
 The environment is a disposable projection, never a second source of truth. Snapshot correctness depends on the documented Run-first writer protocol and separate decision-state version updates for provider and decision rows. Recovery tests must use independent MySQL connections and exercise those writers. Future snapshot fields must be added to the same coherent versioned projection.
 
-Restaurant and housekeeping transitions append person-scoped `WorldEvent` history in the same SQL transaction. These records preserve actor, location, choice or outcome facts and causal sequence links. Existing historical event storage and readers remain authoritative for old and v3 Runs.
+Restaurant and housekeeping transitions append person-scoped `WorldEvent` history in the same SQL transaction. These records preserve actor, location, choice or outcome facts and causal sequence links. A guest's housekeeping access response links to the source access-request event, even when the source event is scoped to the housekeeper. Existing historical event storage and readers remain authoritative for old and v3 Runs.
 
 When an occupant stops active housekeeping, the cleaner stays in the room while a timed exit is underway. The exit deadline is durable and included in runtime reconstruction. The room obligation is released only after the cleaner reaches the lobby; no guest can treat the stop request itself as proof that the room is clear.
 

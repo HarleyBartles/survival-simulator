@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Base: `4c5d8588` (current implementation head at plan refresh)
+- Base: `0ee85a8d` (current implementation head at plan refresh)
 
 ## Outcome
 
@@ -13,7 +13,7 @@ Deliver the first coherent v3 path inside Django/React: a declared seeded hotel,
 2. Implement fenced Run owner and SQL snapshot protocol. Snapshot under verified MySQL isolation with Run-first writers; capture revision, decision-state version, lease generation and every recovery timer; construct after commit and recheck before publish. Acceptance: independent-connection Django/MySQL tests reject stale provider/decision snapshots and fence changes; ordinary decisions retain the live environment.
 3. Implement guest pressure as durable per-person state. Acceptance: stable seeded rate/tolerance, exact remainder growth at committed boundaries, individually scheduled crossings even without other work, D1 context and meal/deferral options, pressure definitions that match the individual rate and tolerance without conflicting shared thresholds, later reconsideration, and no duplicate growth after recovery.
 4. Complete restaurant and kitchen journey. Acceptance: guest chooses and travels from assigned room to seating, orders the single all-day standard meal, qualified cook makes a D1 choice, preparation settles at original due time, cook absence burns while diner departure alone does not, and ready meal can be consumed. Each transition appears in person-scoped causal history and the initiating D1 request is linked to the meal choice event. Exercise API and fenced worker paths with interruption/restart.
-5. Complete housekeeping in the same first-hotel capability. Acceptance: housekeeper chooses a work category, engine picks the highest-priority reachable room deterministically, occupants can see and answer access requests in the existing React person panel, private access and consent/DND are enforced, guest stop requests preserve actual cleaner occupancy until a recoverable exit boundary, and outcomes appear in person-scoped causal history. The accepted work event links to the initiating D1 request.
+5. Complete housekeeping in the same first-hotel capability. Acceptance: housekeeper chooses a work category, engine picks the highest-priority reachable room deterministically, occupants can see and answer access requests in the existing React person panel, private access and consent/DND are enforced, guest stop requests preserve actual cleaner occupancy until a recoverable exit boundary, and outcomes appear in person-scoped causal history. The accepted work event links to the initiating D1 request, and an occupant's response links to the access request that caused it.
 6. Adapt React surfaces and truthful unavailable states. Keep ADRs and canonical v3 contracts current; enumerate deferred scope and the next capability. Remove obsolete v2 execution code and coupled tests when replacement boundaries and historical consumers are proven.
 
 ## Ownership and stop conditions

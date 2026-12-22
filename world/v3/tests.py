@@ -1010,6 +1010,14 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
         self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
         work_events = list(self.run.events.filter(person=self.housekeeper).order_by("sequence"))
+        access_request = self.run.events.get(
+            kind="v3.housekeeping.access_requested", payload__visit_id=visit.pk,
+        )
+        access_response = self.run.events.get(
+            person=self.guest, kind="v3.housekeeping.access_responded",
+            payload__visit_id=visit.pk,
+        )
+        self.assertEqual(access_response.causal_event_sequence, access_request.sequence)
         self.assertEqual(work_events[0].payload["choice_request_id"], accepted_choice.pk)
         self.assertEqual(
             [event.kind for event in work_events],
