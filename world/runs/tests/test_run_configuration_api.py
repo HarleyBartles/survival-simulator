@@ -74,9 +74,11 @@ class RunConfigurationApiTests(TestCase):
         self.assertNotIn(created_runs[0].pk, [row["id"] for row in rows])
         self.assertEqual(rows[0], {
             "id": selected.pk,
+            "execution_version": Run.ExecutionVersion.V2,
             "scenario": "management_coverage_control",
             "status": Run.Status.PAUSED,
             "simulation_time": 36_123,
+            "revision": 0,
             "clock": "10:02:03",
             "provider": "scripted",
             "seed": 12_345,
