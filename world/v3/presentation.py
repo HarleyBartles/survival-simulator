@@ -10,7 +10,10 @@ from pydantic import ValidationError
 
 from world.codex import DecisionPacket
 from world.decision import DecisionError
-from world.models import ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest, V3PersonBelief
+from world.models import (
+    ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest, V3PersonBelief,
+    V3SleepEpisode,
+)
 from world.provider_attempt_history import (
     ProviderAttemptHistoryError, ProviderAttemptRecorder, claim_choice_invocation_locked,
     create_choice_invocation_locked,
@@ -187,6 +190,17 @@ def _recent_history(choice):
                 'You left the restaurant before the meal was ready.' if 'unclaimed' in outcomes else
                 None
             )
+            if experienced_outcome is None:
+                sleep = V3SleepEpisode.objects.filter(
+                    choice_id=previous.pk, status=V3SleepEpisode.Status.COMPLETE,
+                ).values_list('kind', 'wake_reason').first()
+                if sleep is not None:
+                    sleep_kind, wake_reason = sleep
+                    experienced_outcome = (
+                        'You woke refreshed after natural sleep.' if sleep_kind == 'natural' else
+                        'Your nap ended at its time limit.' if wake_reason == 'nap_cap' else
+                        'You woke refreshed from a nap.'
+                    )
             beliefs = [
                 {
                     'id': str(item.pk), 'claim': item.claim,

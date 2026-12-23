@@ -348,6 +348,9 @@ class SleepHousekeepingInteractionTests(TestCase):
         ).count(), 1)
         post_wake_choice = freeze_guest_choice(run.pk, guest.pk)
         self.assertIn("meal:standard", {item["id"] for item in post_wake_choice.packet["options"]})
+        from world.v3.presentation import _recent_history
+        self.assertEqual(_recent_history(post_wake_choice)[0].outcome,
+                         "You woke refreshed after natural sleep.")
 
     def test_capped_nap_reconsiders_only_when_residual_fatigue_is_still_high(self):
         run = create_run(HotelStart("sleep-nap-review", 12 * 3600, 1, 4, 1),
@@ -381,6 +384,13 @@ class SleepHousekeepingInteractionTests(TestCase):
         self.assertGreaterEqual(guest.fatigue, guest.fatigue_tolerance)
         self.assertEqual(guest.pressure_deferrals["fatigue"]["review_at"],
                          episode.wake_due_at + 2 * 3600)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        run.refresh_from_db()
+        next_choice = freeze_guest_choice(run.pk, guest.pk)
+        from world.v3.presentation import _recent_history
+        self.assertEqual(_recent_history(next_choice)[0].outcome,
+                         "Your nap ended at its time limit.")
 
     def test_resolve_api_and_worker_apply_the_frozen_sleep_choice_and_keep_runtime(self):
         from world.run_runtime_worker import RunRuntimeWorker
