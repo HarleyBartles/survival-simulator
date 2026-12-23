@@ -1,6 +1,6 @@
 # V3 implementation clearance map
 
-Source base: `a3c9f2a92a08e48e6703865bd5562245234d4de0` (`origin/main`). Refreshed against `5fa15616` on `codex/v3-simpy`, including durable v3 guest restaurant/kitchen and housekeeping journeys, person-chosen sleep, the Run-owned worker and recovery protocol, the typed Qwen scene/provider ledger boundary, independent MySQL snapshot/provider writer checks, generated-belief scope reconciliation, and v3-only provider ledger writes. V2 ADRs, invariants, roadmaps and feature map are historical inputs, not vetoes. V3 work may delete, change or supersede any ADR; durable guidance must follow demonstrated v3 behavior.
+Source base: `a3c9f2a92a08e48e6703865bd5562245234d4de0` (`origin/main`). Refreshed against `6ec82b7c` on `codex/v3-simpy`, including durable v3 guest restaurant/kitchen and housekeeping journeys, person-chosen sleep, the Run-owned worker and recovery protocol, the typed Qwen scene/provider ledger boundary, independent MySQL snapshot/provider writer checks, generated-belief scope reconciliation, v3-only provider ledger writes, decision-boundary race coverage, and removal of the unused v2 restaurant, housekeeping, and kitchen execution layers. V2 ADRs, invariants, roadmaps and feature map are historical inputs, not vetoes. V3 work may delete, change or supersede any ADR; durable guidance must follow demonstrated v3 behavior.
 
 ## Retain: shell, history and data
 
