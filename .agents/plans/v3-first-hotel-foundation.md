@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Code base for remaining steps: `410d2d714afa94bc33428b39cb85517bf63c4096` (latest v3 choice-boundary proof and v2 execution clear-down)
+- Code base for remaining steps: `2d232fea700d136de3f1ee29cc6e4329784924ba` (latest v3 choice-boundary proof and v2 execution clear-down)
 
 ## Outcome
 
