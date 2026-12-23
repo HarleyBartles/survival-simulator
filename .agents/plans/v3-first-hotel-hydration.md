@@ -4,7 +4,7 @@
 
 **Goal:** Add a v3 first-hotel thirst journey in which a person notices their own thirst, chooses an eligible local drink or a feasible trip to a water source they know, and receives the effect only after drinking completes.
 
-**Architecture:** Adapt the accepted plentiful-water, five-second local drink, and personally-known reachable-source contracts to v3's single fenced Run worker and SQL-authoritative domain state. Version-2 first-hotel creation offers tap water in each existing indoor location. Each person initially knows the offered sources at locations whose existing `Location.known_to_roles` includes their role; owner-scoped, event-linked Evidence makes that scenario knowledge explicit to the existing typed travel validator. This does not infer knowledge from mere offering or from a mutable current location, and access remains a separate check. Keep thirst profile and timer boundaries in the pressure domain, water travel and drink deadlines in a v3 water operation, choice feasibility in the existing typed packet validator, and causal personal experience in source-linked events and evidence. Activate the new behavior only for newly created `first_hotel` definition version 2 Runs; version 1 and unversioned Runs retain their existing advancement behavior.
+**Architecture:** Adapt the accepted plentiful-water, five-second local drink, and personally-known reachable-source contracts to v3's single fenced Run worker and SQL-authoritative domain state. V3 persists the declared Run start directly and has no pre-start bootstrap phase: version-2 hydration starts at thirst zero at the declared simulation time, with no synthesized prior drinks or learned-source experiences. Version-2 first-hotel creation offers tap water in each existing indoor location. At the declared start, each person knows offered sources only at locations whose existing `Location.known_to_roles` includes their role; owner-scoped, event-linked Evidence makes that scenario knowledge explicit to the existing typed travel validator. This baseline scenario knowledge is distinct from prior personal experience. Do not infer knowledge from mere offering or from a mutable current location; access remains a separate check. Keep thirst profile and timer boundaries in the pressure domain, water travel and drink deadlines in a v3 water operation, choice feasibility in the existing typed packet validator, and causal personal experience in source-linked events and evidence. Activate the new behavior only for newly created `first_hotel` definition version 2 Runs; version 1 and unversioned Runs retain their existing advancement behavior.
 
 **Tech Stack:** Django, MySQL, Pydantic decision packets, SimPy, v3 domain services and React projections.
 
@@ -19,6 +19,7 @@
 - Travel does not reduce thirst. Arrival opens a fresh local choice.
 - A remote source must be an offered source supported by this person's scenario knowledge or owner-linked completed-drink evidence, with separately verified current access and route.
 - Version-2 first-hotel water offering is explicit in each indoor Location's existing `activities` JSON. Scenario source knowledge is established at creation only for offered locations whose existing `known_to_roles` includes the person's role; each fact is linked to a person-scoped baseline scenario event and passes the existing typed evidence ID/event-sequence contract. Roles do not learn sources in locations not listed as known to them.
+- V3 has no pre-start bootstrap; the version-2 start declares people at thirst zero and creates no prior drink history or learned-source experience. Baseline knowledge of scenario-offered sources is established at the declared start and remains distinct from personal experience.
 - Keep SQL as durable authority and use the existing Run-first lock, fencing, command receipt, event and worker-reconstruction protocols.
 - Do not infer owner knowledge from another person's evidence or expose another person's private needs, evidence or location.
 - Do not add water inventory, outages, queues, staffed service, social drinks, broad needs, recreation or calibration claims.
@@ -27,6 +28,7 @@
 ## Review Focus
 
 - A version-1 or unversioned Run advances without receiving new thirst growth or decisions.
+- A new version-2 Run starts at its declared simulation time with zero thirst and no synthesized prior drink event or completed-drink Evidence; scenario-source Evidence is baseline knowledge, not prior experience.
 - An offered but unknown remote source, foreign owner's evidence, inaccessible destination or disconnected route cannot produce a travel choice.
 - A person already at an offered source can drink locally without a travel step; travel alone never changes thirst.
 - Thirst continues to grow during sleep but does not wake a sleeping person; a due choice becomes available after sleep settles.
@@ -47,7 +49,7 @@
 
 **Interfaces:** New public first-hotel setup advertises definition version `2`; public creation persists its version-2 manifest. Version 2 adds `drink_water` to existing indoor Location offerings and seeds each person's owner Evidence for the offered locations named by `known_to_roles`, linked to one owner-scoped baseline scenario event. Existing saved version-1 and null manifests are preserved and projected unchanged. A single helper decides whether a Run has the hydration-capable first-hotel manifest; domain code must not infer enablement from mutable current catalog defaults.
 
-- [ ] Add a creation test that proves version 2 offers water at existing indoor locations and creates owner-scoped source Evidence only where the Location's `known_to_roles` includes the person's role. Assert the evidence links to one baseline event for that person, that a staff-only source stays unknown to a guest, and that version-1/null Runs receive no water offering or source Evidence.
+- [ ] Add a creation test that proves version 2 offers water at existing indoor locations and creates owner-scoped source Evidence only where the Location's `known_to_roles` includes the person's role. Assert the evidence links to one baseline event for that person, that a staff-only source stays unknown to a guest, that the Run starts at its declared time without prior drink events or completed-drink Evidence, and that version-1/null Runs receive no water offering or source Evidence.
 - [ ] Run the test and confirm the current setup does not persist owner-scoped scenario water-source knowledge.
 - [ ] Implement source-knowledge initialization through the existing event/evidence boundary and keep each person's starting knowledge independent.
 
@@ -67,7 +69,7 @@
 - Modify: `world/v3/worker.py`
 - Modify: v3 pressure choice and boundary tests in `world/v3/tests.py`
 
-**Interfaces:** `world.v3.thirst` owns the fixed `0.06000` normalized thirst growth per simulated hour, threshold `0.250`, integer-remainder `grow_thirst`, first-second threshold calculation, due checks and timer projection. Add `thirst_growth_remainder` to `Person` with a valid bounded remainder constraint. New version-2 people start at the existing configured thirst value and remainder zero; version-1 and unversioned people do not acquire active growth. Runtime timer collections and snapshots gain a thirst timer parallel to existing hunger/fatigue timers.
+**Interfaces:** `world.v3.thirst` owns the fixed `0.06000` normalized thirst growth per simulated hour, threshold `0.250`, integer-remainder `grow_thirst`, first-second threshold calculation, due checks and timer projection. Add `thirst_growth_remainder` to `Person` with a valid bounded remainder constraint. New version-2 people start at thirst `0` and remainder zero at the declared Run start; the system does not synthesize pre-start pressure growth or drink history. Version-1 and unversioned people do not acquire active growth. Runtime timer collections and snapshots gain a thirst timer parallel to existing hunger/fatigue timers.
 
 - [ ] Add failure-first arithmetic tests for split versus single advances, saturation, exact threshold second, and invalid negative elapsed time.
 - [ ] Add a version-gating test that shows only version-2 people get thirst timers and that sleeping people grow thirst without receiving a wake timer.
