@@ -2129,6 +2129,85 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(self.first.status, V3RestaurantOrder.Status.READY)
         self.assertTrue(retained)
 
+    def test_advance_api_rejects_when_a_guest_choice_is_due(self):
+        run = create_run(HotelStart("api-advance-over-choice", 79200, 1, 4, 1),
+                         HotelSettings(seed=1201))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+
+        response = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-advance-over-choice",
+        )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "person_choice_due")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_worker_rejects_queued_advance_when_a_guest_choice_is_due(self):
+        run = create_run(HotelStart("worker-advance-over-choice", 79200, 1, 4, 1),
+                         HotelSettings(seed=1202))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-worker-advance-over-choice",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(run.simulation_time, 79200)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "person_choice_due")
+
+    def test_boundary_commit_rechecks_choice_due_after_worker_admission(self):
+        run = create_run(HotelStart("commit-advance-over-choice", 79200, 2, 4, 1),
+                         HotelSettings(restaurant_tables=1, seed=1203))
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        guests[0].location = run.locations.get(code="restaurant")
+        guests[0].save(update_fields=["location"])
+        order = arrive(run.pk, guests[0].pk, run.simulation_time, 60)
+        start_preparation(order.pk, run.people.get(staff_schedule_code="overnight_cook_early").pk,
+                          run.simulation_time, 15)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-commit-race-choice", kind=RunCommand.Kind.ADVANCE,
+        )
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk, command.pk)
+        runtime = RunRuntime(
+            RunIdentity(run.pk, run.revision, str(owner), generation, run.decision_state_version),
+            run.simulation_time,
+        )
+        from world.v3 import worker as v3_worker
+        from world.v3.persistence import commit_preparation_boundary as actual_commit
+
+        def cross_choice_before_commit(*args, **kwargs):
+            guest = Person.objects.get(pk=guests[1].pk)
+            guest.hunger = guest.hunger_tolerance
+            guest.save(update_fields=["hunger"])
+            return actual_commit(*args, **kwargs)
+
+        with patch.object(v3_worker, "commit_preparation_boundary",
+                          side_effect=cross_choice_before_commit):
+            with self.assertRaisesMessage(DecisionError, "Resolve the available v3 person choice"):
+                v3_worker.advance_one(
+                    run, runtime=runtime, owner_id=owner,
+                    fencing_generation=generation, command_id=command.pk,
+                )
+
+        run.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(run.simulation_time, 79200)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.PREPARING)
+
     def test_replacement_owner_reconstructs_interrupted_preparation_timer(self):
         guest = self.guests[0]
         guest.location = self.run.locations.get(code="restaurant")
@@ -2642,6 +2721,55 @@ class V3HousekeepingTests(TestCase):
 
 
 class V3IndependentWorkerConnectionTests(TransactionTestCase):
+    def test_independent_worker_rechecks_choice_after_advance_was_queued_and_restart_keeps_time(self):
+        run = create_run(
+            HotelStart("independent-advance-choice-race", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=947),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="independent-advance-choice-race",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        outcomes, errors = [], []
+
+        def independent_worker_connection():
+            close_old_connections()
+            try:
+                outcomes.append(owner.run_once())
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        thread = threading.Thread(target=independent_worker_connection)
+        thread.start()
+        thread.join(10)
+        try:
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(outcomes, [True])
+        finally:
+            owner.close()
+
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertFalse(replacement.run_once())
+        finally:
+            replacement.close()
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(run.simulation_time, 8 * 3600)
+        self.assertEqual(guest.hunger, guest.hunger_tolerance)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "person_choice_due")
+
     def test_old_provider_connection_cannot_finish_after_successor_fences_choice(self):
         from world.models import ProviderInvocation, ProviderSubmission
         from world.provider_attempt_history import start_current_submission, finish_current_submission

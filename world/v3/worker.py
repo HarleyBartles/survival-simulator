@@ -9,6 +9,7 @@ from world.v3.choices import (
     apply_cook_choice, apply_guest_choice, apply_ready_meal_choice,
     freeze_cook_choice, freeze_guest_choice, freeze_ready_meal_choice,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
+    next_choice_available,
 )
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
@@ -20,6 +21,8 @@ from django.db import transaction
 def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_generation,
                 command_id: int):
     """Advance one v3 Run to its next durable preparation boundary."""
+    if next_choice_available(run):
+        raise DecisionError("person_choice_due", "Resolve the available v3 person choice before advancing")
     if (runtime is None or runtime.invalidated
             or runtime.identity.revision != run.revision
             or runtime.identity.decision_state_version != run.decision_state_version):

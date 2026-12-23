@@ -368,6 +368,7 @@ class SleepHousekeepingInteractionTests(TestCase):
         generation = acquire_run_lease(run.pk, owner)
         from world.v3.sleep import apply_sleep_choice
         _, episode, _ = apply_sleep_choice(choice.pk, owner_id=owner, generation=generation)
+        run.v3_housekeeping_obligations.update(due_at=episode.wake_due_at + 1)
         runtime = runtime_from_sql_snapshot(run.pk, owner_id=owner,
                                             fencing_generation=generation)
         command, _ = submit_run_command(
@@ -446,6 +447,7 @@ class SleepIndependentWriterTests(TransactionTestCase):
             _, episode, _ = apply_sleep_choice(
                 choice.pk, owner_id=first.owner_id, generation=first.generation,
             )
+            run.v3_housekeeping_obligations.update(due_at=episode.wake_due_at + 1)
             old_runtime = runtime_from_sql_snapshot(
                 run.pk, owner_id=first.owner_id,
                 fencing_generation=first.generation,

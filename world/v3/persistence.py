@@ -336,6 +336,14 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 raise RunRuntimeOwnershipError("Run changed since runtime reconstruction")
             if run.decision_state_version != runtime.identity.decision_state_version:
                 raise RunRuntimeOwnershipError("Run decision state changed since runtime reconstruction")
+            from world.v3.choices import next_choice_available
+            if next_choice_available(run):
+                from world.decision import DecisionError
+
+                raise DecisionError(
+                    "person_choice_due",
+                    "Resolve the available v3 person choice before advancing",
+                )
             if at < run.simulation_time:
                 raise ValueError("v3 boundary cannot move simulation time backwards")
             _grow_guest_hunger(run, at - run.simulation_time, at)

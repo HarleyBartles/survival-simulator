@@ -23,3 +23,9 @@ Run coordination owns clock, fencing, commits, snapshots and shared phase order.
 ## Recovery and validation
 
 Project SQL state is authoritative. Snapshot collection assumes MySQL `READ COMMITTED`, locks Run before projection rows, and uses Run revision plus decision-state version for coverage. Validate behavior with falsifiable failure-first tests and real independent-connection Django/MySQL worker paths. Final cut requires all supported CI contexts and an owner-isolated representative live Run with interruption/restart evidence; no main cut before these pass.
+
+### Active decision-boundary correction
+
+- The UI's resolve/advance choice is advisory. API admission, fenced worker execution, and the locked boundary commit each reject an advance when an owner decision is already due (`person_choice_due`).
+- A time boundary that newly causes a pressure choice remains a valid committed boundary; the next command must resolve that choice before any later time advance.
+- Acceptance: prove API rejection without command creation, queued-command worker rejection without clock movement, an independent-connection admission/execution race, and commit-time recheck rollback if owner choice becomes due after worker admission. Replacement-owner restart must not retry the failed advance or apply pressure growth twice.

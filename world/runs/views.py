@@ -198,6 +198,10 @@ def _require_pending_decision_boundary(run):
 
 def _require_advanceable(run):
     if run.execution_version == Run.ExecutionVersion.V3:
+        from world.v3.choices import next_choice_available
+
+        if next_choice_available(run):
+            raise DecisionError("person_choice_due", "Resolve the available v3 person choice before advancing")
         if RunCommand.objects.filter(
                 run=run, kind=RunCommand.Kind.ADVANCE,
                 status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
