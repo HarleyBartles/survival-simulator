@@ -204,6 +204,36 @@ class NarratorOutput(ContractModel):
             raise ValueError('question must end with a question mark')
         return value
 
+    @staticmethod
+    def _is_current_option_fact(claim: str, options: list[NarratorOption]) -> bool:
+        def normalized(value):
+            return re.sub(r'\W+', ' ', value.casefold()).strip()
+
+        claim_text = normalized(claim)
+        stopwords = {
+            'a', 'an', 'and', 'as', 'at', 'be', 'for', 'from', 'has', 'have',
+            'in', 'is', 'it', 'of', 'on', 'or', 'the', 'this', 'to', 'with',
+        }
+        claim_words = set(claim_text.split()) - stopwords
+        if not claim_words:
+            return False
+        subjective = re.search(
+            r'\b(?:believe|could|expect|fear|hope|may|might|possibly|probably|'
+            r'suspect|think|wonder)\b', claim_text,
+        )
+        current_fact = re.search(
+            r'\b(?:available|currently|offered|open|ready)\b', claim_text,
+        )
+        for option in options:
+            if claim_text in {normalized(option.label), normalized(option.reason)}:
+                return True
+            option_words = set(normalized(f'{option.label} {option.reason}').split()) - stopwords
+            overlap = claim_words & option_words
+            if len(overlap) >= 3 and len(overlap) / len(claim_words) >= 0.6:
+                if current_fact or not subjective:
+                    return True
+        return False
+
     def render_for(self, source: NarratorInput) -> str:
         def normalized_claim(value):
             return re.sub(r'\W+', ' ', value.casefold()).strip()
@@ -217,8 +247,8 @@ class NarratorOutput(ContractModel):
         if (len(actual_knowledge) != len(set(actual_knowledge))
                 or {ref.id: ref.kind for ref in self.knowledge} != expected_knowledge):
             raise ValueError('narrator must acknowledge each supplied knowledge reference exactly once')
-        current_option_facts = {normalized_claim(option.reason) for option in source.options}
-        if any(normalized_claim(belief.claim) in current_option_facts for belief in self.beliefs):
+        if any(self._is_current_option_fact(belief.claim, source.options)
+               for belief in self.beliefs):
             raise ValueError('belief cannot restate a current situational fact')
         if any(re.search(
             r'^\s*(?:the\s+)?(?:prepared\s+)?meal\s+is\s+available\s+to\s+eat[.!?]?\s*$',

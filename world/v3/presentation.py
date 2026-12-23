@@ -11,8 +11,8 @@ from pydantic import ValidationError
 from world.codex import DecisionPacket
 from world.decision import DecisionError
 from world.models import (
-    ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest, V3PersonBelief,
-    V3SleepEpisode,
+    ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest, V3HousekeepingVisit,
+    V3PersonBelief, V3SleepEpisode, WorldEvent,
 )
 from world.provider_attempt_history import (
     ProviderAttemptHistoryError, ProviderAttemptRecorder, claim_choice_invocation_locked,
@@ -96,7 +96,9 @@ def request_scene(facts):
         "when no comparable personal basis exists. When the supplied situation or recorded experience supports a tentative belief, "
         "you may state it and cite exact source IDs; do not invent an experience that is not supplied. "
         "Do not label known facts, available options, or simple observations as beliefs. A belief must be this person's "
-        "expectation, suspicion, or interpretation about what something means or may cause. "
+        "expectation, suspicion, or interpretation about what something means or may cause, not a restatement "
+        "of an offered option or its reason. For example, 'the standard meal is available at the restaurant' "
+        "is a current option fact, not a personal belief. "
         "A belief may be mistaken and is this "
         "person's thought, not a verified fact. Put new belief claims in beliefs, not scene prose. "
         "You may refer in the scene to an existing active belief as the person's own thought, never as a world fact. "
@@ -201,6 +203,27 @@ def _recent_history(choice):
                         'Your nap ended at its time limit.' if wake_reason == 'nap_cap' else
                         'You woke refreshed from a nap.'
                     )
+            if experienced_outcome is None:
+                accepted = WorldEvent.objects.filter(
+                    run_id=choice.run_id, person_id=choice.person_id,
+                    kind='v3.housekeeping.work_accepted',
+                    payload__choice_request_id=previous.pk,
+                ).values_list('payload', flat=True).first()
+                if accepted is not None:
+                    visit = V3HousekeepingVisit.objects.filter(
+                        pk=accepted.get('visit_id'), run_id=choice.run_id,
+                        housekeeper_id=choice.person_id,
+                    ).values_list('status', flat=True).first()
+                    experienced_outcome = {
+                        V3HousekeepingVisit.Status.DND_BLOCKED:
+                            'You found a Do Not Disturb sign and moved on without knocking.',
+                        V3HousekeepingVisit.Status.COMPLETED:
+                            'You finished cleaning the assigned guest room.',
+                        V3HousekeepingVisit.Status.REFUSED:
+                            'The guest declined access to the room.',
+                        V3HousekeepingVisit.Status.EXPIRED:
+                            'No one answered the room-access request.',
+                    }.get(visit)
             beliefs = [
                 {
                     'id': str(item.pk), 'claim': item.claim,

@@ -232,12 +232,25 @@ class V3RunCreationTests(TestCase):
         with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
             output.render_for(facts)
         output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim=("The standard meal is available at the restaurant as a response to hunger."),
+            uncertainty=0.5, source_ids=["situation"],
+        )]})
+        with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact") as error:
+            output.render_for(facts)
+        from world.v3.presentation import _invalid_reason
+        self.assertEqual(_invalid_reason(error.exception), "belief_is_current_fact")
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim="The meal might help settle your hunger.", uncertainty=0.5,
+            source_ids=["situation"],
+        )]})
+        self.assertIn("You believe: The meal might help settle your hunger.",
+                      output.render_for(facts))
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
             claim="The meal might be delayed.", uncertainty=0.5,
             source_ids=["situation"],
         )], "scene": "You are hungry. You suspect the meal may be delayed."})
         with self.assertRaisesRegex(ValueError, "personal beliefs must be kept out of scene prose") as error:
             output.render_for(facts)
-        from world.v3.presentation import _invalid_reason
         self.assertEqual(_invalid_reason(error.exception), "personal_belief_prose_invalid")
 
     def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
@@ -316,6 +329,8 @@ class V3RunCreationTests(TestCase):
         self.assertNotIn("report", prompt)
         self.assertNotIn("owner_person_id", prompt)
         self.assertIn("do not add explanatory backstory", prompt)
+        self.assertIn("offered option or its reason", prompt)
+        self.assertIn("current option fact, not a personal belief", prompt)
 
     def test_frozen_packets_select_only_recent_active_beliefs_for_the_choice_owner(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
@@ -2076,6 +2091,61 @@ class V3HousekeepingTests(TestCase):
         next_claim = claim_room_obligation(run.pk, housekeeper.pk, blocked.arrived_at)
         next_visit = start_room_visit(next_claim.pk, housekeeper.pk, blocked.arrived_at)
         self.assertEqual(next_visit.obligation.room.code, "room-002")
+
+    def test_housekeeper_history_records_dnd_outcome_without_claiming_cleaning(self):
+        from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
+        from world.v3.presentation import _recent_history
+
+        choice = freeze_housekeeper_choice(self.run.pk, self.housekeeper.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.save(update_fields=["status", "answer"])
+        _, visit, _ = apply_housekeeper_choice(choice.pk)
+
+        self.guest.v3_room_assignment.do_not_disturb = True
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        blocked = arrive_at_room(visit.pk, visit.arrived_at)
+        self.assertEqual(blocked.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        blocked.obligation.refresh_from_db()
+        self.assertEqual(blocked.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+        self.guest.v3_room_assignment.do_not_disturb = False
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        next_choice = freeze_housekeeper_choice(self.run.pk, self.housekeeper.pk)
+
+        history = _recent_history(next_choice)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(
+            history[0].outcome,
+            "You found a Do Not Disturb sign and moved on without knocking.",
+        )
+
+    def test_housekeeper_history_records_completed_cleaning_as_work_done(self):
+        from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
+        from world.v3.presentation import _recent_history
+
+        run = create_run(
+            HotelStart("housekeeper-completed-history", self.start_at, 2, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=2121),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        guest = run.people.get(code="guest-001")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.save(update_fields=["status", "answer"])
+        _, visit, _ = apply_housekeeper_choice(choice.pk)
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+        consented = respond_to_visit(arrived.pk, guest.pk, "allow", arrived.arrived_at)
+        complete_cleaning(consented.pk, consented.cleaning_due_at)
+
+        next_choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+
+        history = _recent_history(next_choice)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].outcome, "You finished cleaning the assigned guest room.")
 
     def test_fenced_worker_runs_visit_consent_and_cleaning_on_one_retained_environment(self):
         worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
