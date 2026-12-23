@@ -85,34 +85,6 @@ def _bounded_usage(value):
     return None
 
 
-def create_decision_invocation_locked(run, decision, *, owner_generation, claim_token):
-    """Insert inside the transaction that changes the source decision claim."""
-    if run.provider_attempt_contract_version not in (1, 2):
-        return None
-    if owner_generation is None or not claim_token:
-        raise ProviderAttemptHistoryError("A versioned decision claim requires a fenced owner")
-    return ProviderInvocation.objects.create(
-        run=run, decision_request=decision, source_revision=run.revision,
-        ordinal=decision.attempt_count, owner_generation=owner_generation,
-        claim_token=claim_token, requested_provider=run.provider,
-    )
-
-
-def create_advance_invocation_locked(run, work, *, owner_generation, retry_of=None,
-                                     retry_authorization_event=None):
-    """Insert inside the transaction that claims the notice-work revision."""
-    if run.provider_attempt_contract_version not in (1, 2):
-        return None
-    if owner_generation is None:
-        raise ProviderAttemptHistoryError("A versioned notice-work claim requires a fenced owner")
-    return ProviderInvocation.objects.create(
-        run=run, advance_provider_work=work, source_revision=work.source_revision,
-        ordinal=1, owner_generation=owner_generation, claim_token=str(uuid4()),
-        requested_provider="language", retry_of=retry_of,
-        retry_authorization_event=retry_authorization_event,
-    )
-
-
 def create_choice_invocation_locked(run, choice, *, owner_generation):
     """Insert a v3 invocation while Run and frozen choice are locked."""
     if run.provider_attempt_contract_version != 2:
@@ -161,34 +133,17 @@ def _lock_source(invocation, owner_id, fencing_generation):
     run = Run.objects.select_for_update().get(pk=invocation.run_id)
     assert_run_lease_locked(run.pk, owner_id, fencing_generation)
     if (invocation.owner_generation != fencing_generation
-            or run.provider_attempt_contract_version not in (1, 2)):
+            or run.provider_attempt_contract_version != 2
+            or run.execution_version != Run.ExecutionVersion.V3):
         raise ProviderAttemptHistoryError("Provider-attempt owner generation is stale")
     invocation = ProviderInvocation.objects.select_for_update().get(pk=invocation.pk)
-    if invocation.decision_request_id is not None:
-        source = DecisionRequest.objects.select_for_update().get(pk=invocation.decision_request_id)
-        if (run.provider_attempt_contract_version != 1
-                or source.status != DecisionRequest.Status.CLAIMED
-                or source.claim_token != invocation.claim_token
-                or source.boundary.run_id != run.pk
-                or run.revision != invocation.source_revision):
-            raise ProviderAttemptHistoryError("Decision provider claim is no longer current")
-    elif invocation.advance_provider_work_id is not None:
-        source = AdvanceProviderWork.objects.select_for_update().get(
-            pk=invocation.advance_provider_work_id,
-        )
-        if (run.provider_attempt_contract_version != 1
-                or source.status != AdvanceProviderWork.Status.CLAIMED
-                or source.run_id != run.pk or source.source_revision != invocation.source_revision
-                or run.revision != invocation.source_revision):
-            raise ProviderAttemptHistoryError("Notice provider claim is no longer current")
-    else:
-        source = V3ChoiceRequest.objects.select_for_update().get(pk=invocation.v3_choice_request_id)
-        if (run.provider_attempt_contract_version != 2
-                or run.execution_version != Run.ExecutionVersion.V3
-                or source.run_id != run.pk or source.source_revision != invocation.source_revision
-                or source.status not in (V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED)
-                or run.revision != invocation.source_revision):
-            raise ProviderAttemptHistoryError("v3 choice source is no longer current")
+    if invocation.v3_choice_request_id is None:
+        raise ProviderAttemptHistoryError("A v3 provider attempt requires a v3 choice source")
+    source = V3ChoiceRequest.objects.select_for_update().get(pk=invocation.v3_choice_request_id)
+    if (source.run_id != run.pk or source.source_revision != invocation.source_revision
+            or source.status not in (V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED)
+            or run.revision != invocation.source_revision):
+        raise ProviderAttemptHistoryError("v3 choice source is no longer current")
     return run, source, invocation
 
 

@@ -1,11 +1,17 @@
 import json
+from uuid import uuid4
 from unittest.mock import patch
 
 import httpx
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
-from world.models import Boundary, DecisionRequest, Run
+from world.models import Boundary, DecisionRequest, ProviderInvocation, ProviderSubmission, Run
+from world.provider_attempt_history import (
+    ProviderAttemptHistoryError, ProviderAttemptRecorder, reconcile_run_provider_attempts,
+)
+from world.run_runtime_commands import acquire_run_lease
 from world.scenario import create_storm_hotel_run
 
 
@@ -71,6 +77,71 @@ class ProviderSelectionTests(TestCase):
         self.assertEqual([item["provider"] for item in own_decision["provider_evidence"]["attempts"]],
                          ["system_one", "jev"])
         self.assertNotIn("jev-test", str(other_view))
+
+
+class HistoricalProviderAttemptTests(TestCase):
+    def _legacy_claim(self):
+        run = create_storm_hotel_run(person_count=12, seed=702, provider="system_one")
+        run.provider_attempt_contract_version = 1
+        run.save(update_fields=["provider_attempt_contract_version"])
+        person = run.people.order_by("id").first()
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.FROZEN, base_revision=run.revision,
+        )
+        token = str(uuid4())
+        decision = DecisionRequest.objects.create(
+            boundary=boundary, person=person, status=DecisionRequest.Status.CLAIMED,
+            packet={"person": {"id": person.code}, "options": []},
+            attempt_count=1, claim_token=token, claimed_at=timezone.now(),
+        )
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id)
+        invocation = ProviderInvocation.objects.create(
+            run=run, decision_request=decision, source_revision=run.revision,
+            ordinal=1, owner_generation=generation, claim_token=token,
+            requested_provider=run.provider,
+        )
+        return run, decision, owner_id, generation, invocation
+
+    def test_retired_v2_writer_cannot_append_a_provider_submission(self):
+        _run, _decision, owner_id, generation, invocation = self._legacy_claim()
+        recorder = ProviderAttemptRecorder(invocation, owner_id, generation)
+
+        with self.assertRaises(ProviderAttemptHistoryError):
+            recorder.start_submission(
+                task=ProviderSubmission.Task.PERSON_DECISION,
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model_code="system_one_verified_v1",
+            )
+
+        self.assertFalse(ProviderSubmission.objects.filter(invocation=invocation).exists())
+
+    def test_persisted_v2_provider_attempt_remains_readable(self):
+        run, decision, _owner_id, generation, invocation = self._legacy_claim()
+        decision.status = DecisionRequest.Status.APPLIED
+        decision.answer = {"option_id": "continue"}
+        decision.save(update_fields=["status", "answer"])
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_DECISION,
+            provider=ProviderSubmission.Provider.SYSTEM_ONE,
+            owner_generation=generation, model_code="system_one_verified_v1",
+            status=ProviderSubmission.Status.ANSWERED,
+        )
+        submission.completed_at = timezone.now()
+        submission.save(update_fields=["completed_at"])
+        invocation.status = ProviderInvocation.Status.COMPLETED
+        invocation.answer_persisted = True
+        invocation.completed_at = timezone.now()
+        invocation.save(update_fields=["status", "answer_persisted", "completed_at"])
+
+        evidence = reconcile_run_provider_attempts(run.pk)
+
+        self.assertEqual(evidence["coverage_status"], "verified")
+        self.assertEqual(evidence["invocation_count"], 1)
+        self.assertEqual(evidence["submission_count"], 1)
+        self.assertEqual(evidence["submissions_by_provider"], {"system_one": 1})
 
 
 class ProviderReadinessApiTests(TestCase):
