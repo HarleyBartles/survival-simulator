@@ -70,6 +70,8 @@ def run_resolve(request, run_id):
                 validate=lambda locked_run: _require_v3_guest_departure(locked_run, body),
             )
             return JsonResponse(command, status=202)
+        if run.execution_version == Run.ExecutionVersion.V3 and body:
+            raise ValueError("resolve contains an unsupported v3 action or fields")
         command = _enqueue_run_command(
             request, run, RunCommand.Kind.RESOLVE, body,
             validate=_require_pending_decision_boundary,

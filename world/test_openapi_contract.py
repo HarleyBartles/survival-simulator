@@ -245,6 +245,29 @@ class OpenApiResponseContractTests(TestCase):
                 {"$ref": "#/components/parameters/IdempotencyKey"}, parameters,
             )
 
+    def test_v3_resolve_rejects_unknown_action_before_queuing_a_command(self):
+        from world.models import RunCommand
+        from world.v3.hotel import HotelSettings, HotelStart
+        from world.v3.persistence import create_run
+
+        run = create_run(
+            HotelStart("unknown-resolve-action", 64800, 1, 4, 1),
+            HotelSettings(seed=81106),
+        )
+        guest = run.people.get(role="guest")
+        guest.hunger = 0.9
+        guest.save(update_fields=["hunger"])
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]),
+            data=json.dumps({"action": "typo"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="unknown-resolve-action-1",
+        )
+
+        body = self.assert_json_contract(response, "/api/runs/{run_id}/resolve/", "post", 400)
+        self.assertEqual(body["error"], "invalid_request")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
 
 
 
