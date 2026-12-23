@@ -80,23 +80,15 @@ test('simulation shell and its single playback loop survive dashboard navigation
       ...(currentRun.id === 43 ? [{ id: 43, clock: currentRun.clock, status: currentRun.status }] : []),
     ] })
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
-    if (url === '/api/scenario-configuration/') return jsonResponse({
-      scenarios: [
-        { code: 'storm_hotel', label: 'Storm hotel', default: true,
-          person_count: null, guest_count: null, staff_count: 11, experimental: false },
-        { code: 'ratio_staffed_hotel', label: 'Ratio-scaled roster', default: false,
-          person_count: null, guest_count: null, staff_count: null, experimental: true,
-          staff_room_count_default: 'ceil(staff_count/3)', staff_room_count_override_supported: true,
-          staff_room_time_sharing_supported: false },
-        { code: 'management_coverage_control', label: 'Management coverage - control', default: false,
-          person_count: 112, guest_count: 100, staff_count: 12, experimental: false,
-          schedule: 'Manager 06:00-18:00; deputy 18:00-06:00', staff_room_count_options: [0, 6],
-          staff_room_time_sharing_supported: true, default_staff_room_time_sharing_enabled: false },
-      ],
-      default_meal_slot_capacity: 4,
-      default_meal_preparation_seconds: 900, meal_slot_capacity_values: [2, 4], meal_preparation_duration_seconds: [600, 900],
-      default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
-      default_reception_service_capacity: 1, reception_service_capacity_values: [1, 2],
+    if (url === '/api/runs/v3/setup/') return jsonResponse({
+      schema_version: 1,
+      start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
+      guest_count_options: [1, 4, 12],
+      settings: {
+        meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
+        room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
+        restaurant_tables: { default: 6 },
+      },
     })
     if (url === '/api/decision-providers/') return jsonResponse({ default_provider: 'jev', providers: [
       { code: 'scripted', label: 'Scripted', status: 'ready', action: 'Deterministic local decisions are available.', default: false },

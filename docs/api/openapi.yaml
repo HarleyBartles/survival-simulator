@@ -93,27 +93,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ProviderCatalog' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
-  /api/scenario-configuration/:
-    get:
-      operationId: getScenarioConfiguration
-      summary: Read scenarios and supported setup values
-      parameters:
-        - name: audience
-          in: query
-          description: Scenario projection for setup (default) or internal tooling.
-          required: false
-          schema:
-            type: string
-            enum: [setup, tooling]
-            default: setup
-      responses:
-        '200':
-          description: Scenario definitions and setup defaults/options.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ScenarioConfiguration' }
-        '400': { $ref: '#/components/responses/InvalidRequest' }
-        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/:
     get:
       operationId: listRuns
@@ -132,6 +111,18 @@ paths:
                     type: array
                     maxItems: 50
                     items: { $ref: '#/components/schemas/RunListItem' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/v3/setup/:
+    get:
+      operationId: getV3RunSetup
+      summary: Read the declared first-hotel start and settings
+      x-csrf-exempt: true
+      responses:
+        '200':
+          description: V3 first-hotel inputs and effective sandbox defaults.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/V3RunSetup' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/v3/:
     post:
@@ -570,6 +561,58 @@ components:
             seed: { type: integer, minimum: 0, maximum: 2147483647 }
           additionalProperties: false
       additionalProperties: false
+    V3RunSetup:
+      type: object
+      required: [schema_version, start, guest_count_options, settings]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        start:
+          type: object
+          required: [start_time, cook_count, housekeeper_count]
+          properties:
+            start_time: { type: integer, const: 64800 }
+            cook_count: { type: integer, const: 4 }
+            housekeeper_count: { type: integer, const: 2 }
+          additionalProperties: false
+        guest_count_options:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: { type: integer, enum: [1, 4, 12] }
+        settings:
+          type: object
+          required: [meal_preparation_seconds, room_cleaning_seconds, restaurant_tables]
+          properties:
+            meal_preparation_seconds:
+              type: object
+              required: [default, options]
+              properties:
+                default: { type: integer, const: 900 }
+                options:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: integer, enum: [600, 900, 1200] }
+              additionalProperties: false
+            room_cleaning_seconds:
+              type: object
+              required: [default, options]
+              properties:
+                default: { type: integer, const: 600 }
+                options:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: integer, enum: [300, 600, 900] }
+              additionalProperties: false
+            restaurant_tables:
+              type: object
+              required: [default]
+              properties:
+                default: { type: integer, const: 8 }
+              additionalProperties: false
+          additionalProperties: false
+      additionalProperties: false
     V3Run:
       type: object
       required: [id, execution_version, scenario, status, simulation_time, clock, seed,
@@ -786,77 +829,6 @@ components:
               loaded_context_tokens: { type: integer }
             additionalProperties: true
       additionalProperties: false
-    ScenarioConfiguration:
-      type: object
-      required: [scenarios, profiler_scenarios, meal_slot_capacity_values, meal_preparation_duration_seconds, default_meal_slot_capacity, default_meal_preparation_seconds, guest_room_cleaning_duration_seconds, default_guest_room_cleaning_seconds, reception_service_capacity_values, default_reception_service_capacity]
-      properties:
-        population_guidance: { type: string }
-        scenarios:
-          type: array
-          items:
-            type: object
-            required: [code, default]
-            properties:
-              code: { type: string }
-              label: { type: string }
-              default: { type: boolean }
-              person_count: { type: [integer, 'null'] }
-              guest_count: { type: [integer, 'null'] }
-              staff_count: { type: [integer, 'null'] }
-              experimental: { type: boolean }
-              schedule: { type: string }
-              staff_room_count_options: { type: array, items: { type: integer } }
-              staff_room_time_sharing_supported: { type: boolean }
-            additionalProperties: true
-        profiler_scenarios:
-          type: array
-          items: { $ref: '#/components/schemas/CapacityStudyScenario' }
-        meal_slot_capacity_values: { type: array, items: { type: integer } }
-        meal_preparation_duration_seconds: { type: array, items: { type: integer } }
-        guest_room_cleaning_duration_seconds:
-          type: array
-          items: { type: integer, enum: [300, 600, 900] }
-        default_guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
-        reception_service_capacity_values:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { type: integer, enum: [1, 2] }
-        default_reception_service_capacity: { type: integer, const: 1 }
-        default_meal_slot_capacity: { type: integer }
-        default_meal_preparation_seconds: { type: integer }
-        default_staff_room_offer_response_seconds: { type: integer }
-        default_staff_room_count: { type: integer }
-        default_staff_room_time_sharing_enabled: { type: boolean }
-        default_restaurant_table_capacities: { type: array, items: { type: integer } }
-      additionalProperties: false
-    CapacityStudyScenario:
-      type: object
-      required: [code, label, guest_count_values, technical_population_limit, population_formula, guest_count_derived_from_staff, typed_staff_roster_required, required_staff_by_schedule, variable_staff_by_schedule, cook_roster_shapes]
-      properties:
-        code: { type: string, const: capacity_study }
-        label: { type: string }
-        guest_count_values:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { type: integer, enum: [60, 80] }
-        technical_population_limit: { type: integer, const: 112 }
-        population_formula: { type: string, const: 'guest_count + staff_count' }
-        guest_count_derived_from_staff: { type: boolean, const: false }
-        typed_staff_roster_required: { type: boolean, const: true }
-        required_staff_by_schedule:
-          type: array
-          items: { $ref: '#/components/schemas/CapacityStudyStaffCount' }
-        variable_staff_by_schedule:
-          type: array
-          items: { $ref: '#/components/schemas/CapacityStudyVariableStaff' }
-        cook_roster_shapes:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { $ref: '#/components/schemas/CapacityStudyCookShape' }
-      additionalProperties: false
     CapacityStudyStaffCount:
       type: object
       required: [job_code, schedule_code, count]
@@ -868,32 +840,6 @@ components:
           type: string
           enum: [day_manager, day_receptionist, overnight_receptionist, day_security, overnight_security, day_housekeeper, day_head_chef, day_cook_early, day_cook_late, overnight_cook_early, overnight_cook_late]
         count: { type: integer, minimum: 1 }
-      additionalProperties: false
-    CapacityStudyVariableStaff:
-      type: object
-      required: [job_code, schedule_code, baseline_count, count_values]
-      properties:
-        job_code: { type: string, enum: [receptionist, housekeeper] }
-        schedule_code:
-          type: string
-          enum: [day_receptionist, overnight_receptionist, day_housekeeper]
-        baseline_count: { type: integer, const: 1 }
-        count_values:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { type: integer, enum: [1, 2] }
-      additionalProperties: false
-    CapacityStudyCookShape:
-      type: object
-      required: [code, staff_by_schedule]
-      properties:
-        code: { type: string, enum: [one_cook_per_shift, two_cooks_per_shift] }
-        staff_by_schedule:
-          type: array
-          minItems: 2
-          maxItems: 4
-          items: { $ref: '#/components/schemas/CapacityStudyStaffCount' }
       additionalProperties: false
     Codex:
       type: object

@@ -8,7 +8,7 @@ from world.decision import DecisionError
 from world.models import Run
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
 from world.runs.projections import run_list_summaries
-from world.v3.hotel import HotelSettings, HotelStart
+from world.v3.hotel import HotelSettings, HotelStart, setup_configuration_payload
 from world.v3.persistence import create_run as create_declared_v3_run
 
 
@@ -16,6 +16,12 @@ from world.v3.persistence import create_run as create_declared_v3_run
 @require_http_methods(["GET"])
 def run_list(request):
     return JsonResponse({"runs": run_list_summaries()})
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def v3_setup(request):
+    return JsonResponse(setup_configuration_payload())
 
 
 @csrf_exempt

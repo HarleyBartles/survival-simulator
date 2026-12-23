@@ -24,7 +24,6 @@ urlpatterns = [
     path('api/codex/', include('world.catalog.urls', namespace='catalog')),
     path('api/staff-roster/', include('world.people.roster_urls', namespace='people-roster')),
     path('api/decision-providers/', include('world.providers.urls', namespace='providers')),
-    path('api/scenario-configuration/', include('world.scenarios.urls', namespace='scenarios')),
     path('api/runs/', include('world.runs.urls', namespace='runs')),
     path('api/runs/<int:run_id>/people/', include('world.people.urls', namespace='people')),
     path('api/runs/<int:run_id>/', include('world.history.urls', namespace='history')),

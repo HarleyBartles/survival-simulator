@@ -16,31 +16,32 @@ export interface ProviderDefinition {
 }
 
 export interface ProviderCatalog { default_provider: ProviderDefinition['code']; providers: ProviderDefinition[] }
-export interface ScenarioConfiguration {
-  scenarios: Array<{
+export interface V3RunSetup {
+  schema_version: 1
+  start: { start_time: number; cook_count: number; housekeeper_count: number }
+  guest_count_options: number[]
+  settings: {
+    meal_preparation_seconds: { default: number; options: number[] }
+    room_cleaning_seconds: { default: number; options: number[] }
+    restaurant_tables: { default: number }
+  }
+}
+
+export interface V3RunCreateRequest {
+  provider: ProviderDefinition['code']
+  start: {
     code: string
-    label: string
-    default: boolean
-    guest_count: number | null
-    staff_count: number | null
-    schedule?: string
-    experimental: boolean
-    person_count: number | null
-    staff_room_count_options?: number[]
-    staff_room_time_sharing_supported?: boolean
-    default_staff_room_time_sharing_enabled?: boolean
-    staff_room_count_default?: string
-    staff_room_count_override_supported?: boolean
-  }>
-  default_meal_slot_capacity: number
-  default_meal_preparation_seconds: number
-  meal_slot_capacity_values: number[]
-  meal_preparation_duration_seconds: number[]
-  default_guest_room_cleaning_seconds: number
-  guest_room_cleaning_duration_seconds: number[]
-  default_reception_service_capacity: number
-  reception_service_capacity_values: number[]
-  population_guidance?: string
+    start_time: number
+    guest_count: number
+    cook_count: number
+    housekeeper_count: number
+  }
+  settings: {
+    meal_preparation_seconds: number
+    room_cleaning_seconds: number
+    restaurant_tables: number
+    seed: number
+  }
 }
 
 export type PersonHistoryStream = 'decisions' | 'activities' | 'events'
@@ -91,18 +92,6 @@ function isProvider(value: unknown): value is ProviderDefinition {
 }
 
 function isStringOrNull(value: unknown): value is string | null { return value === null || isString(value) }
-
-function isScenario(value: unknown): value is ScenarioConfiguration['scenarios'][number] {
-  return hasFields(value, (item) => isString(item.code) && isString(item.label)
-    && typeof item.default === 'boolean' && isNullableNumber(item.guest_count)
-    && isNullableNumber(item.staff_count) && isOptional(item.schedule, isString)
-    && typeof item.experimental === 'boolean' && isNullableNumber(item.person_count)
-    && (item.staff_room_count_options === undefined || isArrayOf(item.staff_room_count_options, isNumber))
-    && isOptionalBoolean(item.staff_room_time_sharing_supported)
-    && isOptionalBoolean(item.default_staff_room_time_sharing_enabled)
-    && isOptional(item.staff_room_count_default, isString)
-    && isOptionalBoolean(item.staff_room_count_override_supported))
-}
 
 function isPerson(value: unknown): value is Person {
   return hasFields<Person>(value, (item) => isId(item.id)
@@ -330,46 +319,28 @@ export function listDecisionProviders(): Promise<ProviderCatalog> {
       && item.providers.some((provider) => provider.code === item.default_provider)))
 }
 
-export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
-  return requestJson('/api/scenario-configuration/', (value): value is ScenarioConfiguration =>
-    hasFields(value, (item) => isArrayOf(item.scenarios, isScenario)
-      && isNumber(item.default_meal_slot_capacity) && isNumber(item.default_meal_preparation_seconds)
-      && isArrayOf(item.meal_slot_capacity_values, isNumber)
-      && isArrayOf(item.meal_preparation_duration_seconds, isNumber)
-      && isNumber(item.default_guest_room_cleaning_seconds)
-      && isArrayOf(item.guest_room_cleaning_duration_seconds, isNumber)
-      && isNumber(item.default_reception_service_capacity)
-      && isArrayOf(item.reception_service_capacity_values, isNumber)
-      && isStringOrUndefined(item.population_guidance)))
+export function getV3RunSetup(): Promise<V3RunSetup> {
+  return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
+    hasFields(value, (item) => item.schema_version === 1
+      && hasFields(item.start, (start) => isNumber(start.start_time)
+        && isNumber(start.cook_count) && isNumber(start.housekeeper_count))
+      && isArrayOf(item.guest_count_options, isNumber)
+      && hasFields(item.settings, (settings) =>
+        hasFields(settings.meal_preparation_seconds, (setting) =>
+          isNumber(setting.default) && isArrayOf(setting.options, isNumber))
+        && hasFields(settings.room_cleaning_seconds, (setting) =>
+          isNumber(setting.default) && isArrayOf(setting.options, isNumber))
+        && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default)))))
 }
 
 export function getRun(runId: number): Promise<SimulationRun> {
   return requestJson(`/api/runs/${runId}/`, isSimulationRun)
 }
 
-export function createRun(request: Record<string, string | number | boolean>): Promise<SimulationRun> {
-  const guestCount = typeof request.person_count === 'number' ? Math.max(1, request.person_count) : 12
-  const seed = typeof request.seed === 'number' ? request.seed : Date.now() % 2_147_483_647
+export function createRun(request: V3RunCreateRequest): Promise<SimulationRun> {
   return requestJson('/api/runs/v3/', isSimulationRun, {
     method: 'POST',
-    body: JSON.stringify({
-      provider: typeof request.provider === 'string' ? request.provider : 'scripted',
-      start: {
-        code: `first-hotel-${seed}`,
-        start_time: 18 * 60 * 60,
-        guest_count: guestCount,
-        cook_count: 4,
-        housekeeper_count: 2,
-      },
-      settings: {
-        meal_preparation_seconds: typeof request.meal_preparation_seconds === 'number'
-          ? request.meal_preparation_seconds : 900,
-        room_cleaning_seconds: typeof request.guest_room_cleaning_seconds === 'number'
-          ? request.guest_room_cleaning_seconds : 600,
-        restaurant_tables: Math.max(1, Math.min(8, Math.ceil(guestCount / 2))),
-        seed,
-      },
-    }),
+    body: JSON.stringify(request),
   })
 }
 

@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Base: `1911a6e3` (v2 execution clear-down and belief-scope correction)
+- Base: `5fa15616` (v3-only provider writer clear-down)
 
 ## Outcome
 
@@ -16,6 +16,7 @@ Deliver the first coherent v3 path inside Django/React: a declared seeded hotel,
 5. Complete housekeeping in the same first-hotel capability. Acceptance: housekeeper chooses a work category, engine picks the highest-priority reachable room deterministically, occupants can see and answer access requests in the existing React person panel, private access and consent/DND are enforced, guest stop requests preserve actual cleaner occupancy until a recoverable exit boundary, and outcomes appear in person-scoped causal history. The accepted work event links to the initiating D1 request; an occupant response links to the access request; and consented cleaning start links to the occupant response.
 6. Adapt React surfaces and truthful unavailable states. Keep ADRs and canonical v3 contracts current; enumerate deferred scope and the next capability. The traced v2 engine/service/runtime/advance chain and its coupled behavior suites have now been removed; remaining clearance includes bootstrap/scenario policy, dormant domain packages and read-only diagnostics. Retain the shell, historical serializers, studies, migrations and user data while assessing those consumers.
 7. Restrict provider-attempt writes to v3 choice invocations. The unused v2 decision and advance invocation creators and v1 source-lock writer branches are removed after tracing callers. Historical models and the read-only provider reconciliation path remain so persisted v2 provider evidence is available. Acceptance: v3 Qwen and D1 independent-submission/recovery paths remain fenced and tested; the new negative provider test proves the shared recorder cannot append a v2 submission, and a historical reconciliation test proves completed v2 provider evidence remains readable.
+8. Remove v2 scenario configuration from first-hotel startup. Replace the legacy scenario catalog setup response with a v3-owned setup contract for the declared first hotel and its actual editable settings. Keep historical scenario manifests and Run summaries as read projections. Acceptance: new Run UI and API create a Run only from typed v3 start/settings, setup lists no v2 scenario or study arms, and historical v2 Run detail still renders its saved scenario summary.
 
 ## Ownership and stop conditions
 

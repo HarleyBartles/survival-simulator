@@ -5,12 +5,20 @@ from dataclasses import dataclass
 from world.codex import STAFF_SCHEDULE_DEFINITIONS, StaffScheduleName
 
 
+FIRST_HOTEL_START_TIME = 18 * 3600
+FIRST_HOTEL_COOK_COUNT = 4
+FIRST_HOTEL_HOUSEKEEPER_COUNT = 2
+FIRST_HOTEL_GUEST_COUNT_OPTIONS = (1, 4, 12)
+MEAL_PREPARATION_SECONDS_OPTIONS = (600, 900, 1200)
+ROOM_CLEANING_SECONDS_OPTIONS = (300, 600, 900)
+
+
 @dataclass(frozen=True)
 class HotelSettings:
     """Persistable effective settings for the first declared hotel."""
 
     meal_preparation_seconds: int = 900
-    room_cleaning_seconds: int = 1200
+    room_cleaning_seconds: int = 600
     restaurant_tables: int = 8
     seed: int = 1
 
@@ -102,3 +110,28 @@ def validate_cook_coverage(schedule_codes) -> None:
     for start, end in zip(ordered, ordered[1:]):
         if cook_coverage_at(schedule_codes, (start + end) // 2) < 1:
             raise ValueError(f"cook rota has no qualified coverage during {start}-{end}")
+
+
+def setup_configuration_payload() -> dict:
+    """Return the declared first-hotel setup contract, without v2 scenario policy."""
+    defaults = HotelSettings()
+    return {
+        "schema_version": 1,
+        "start": {
+            "start_time": FIRST_HOTEL_START_TIME,
+            "cook_count": FIRST_HOTEL_COOK_COUNT,
+            "housekeeper_count": FIRST_HOTEL_HOUSEKEEPER_COUNT,
+        },
+        "guest_count_options": list(FIRST_HOTEL_GUEST_COUNT_OPTIONS),
+        "settings": {
+            "meal_preparation_seconds": {
+                "default": defaults.meal_preparation_seconds,
+                "options": list(MEAL_PREPARATION_SECONDS_OPTIONS),
+            },
+            "room_cleaning_seconds": {
+                "default": defaults.room_cleaning_seconds,
+                "options": list(ROOM_CLEANING_SECONDS_OPTIONS),
+            },
+            "restaurant_tables": {"default": defaults.restaurant_tables},
+        },
+    }

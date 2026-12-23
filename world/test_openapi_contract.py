@@ -113,7 +113,7 @@ class OpenApiResponseContractTests(TestCase):
         validate_response(body, schema, self.document)
         return body
 
-    def test_health_and_scenario_configuration_success_bodies_match_the_schema(self):
+    def test_health_and_v3_setup_success_bodies_match_the_schema(self):
         with override_settings(DEBUG=False):
             response = self.client.get(reverse("health:status"))
             self.assert_json_contract(response, "/api/health/", "get", 200)
@@ -121,14 +121,10 @@ class OpenApiResponseContractTests(TestCase):
         codex = self.client.get(reverse("catalog:codex"))
         self.assert_json_contract(codex, "/api/codex/", "get", 200)
 
-        response = self.client.get(reverse("scenarios:configuration"))
-        body = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
-        self.assertEqual(body["default_reception_service_capacity"], 1)
-        self.assertEqual(body["reception_service_capacity_values"], [1, 2])
-
-        response = self.client.get(reverse("scenarios:configuration"), {"audience": "unknown"})
-        error = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 400)
-        self.assertEqual(error["error"], "invalid_request")
+        response = self.client.get(reverse("runs:setup-v3"))
+        body = self.assert_json_contract(response, "/api/runs/v3/setup/", "get", 200)
+        self.assertEqual(body["guest_count_options"], [1, 4, 12])
+        self.assertEqual(body["settings"]["room_cleaning_seconds"]["default"], 600)
 
     def test_invalid_roster_request_matches_the_json_error_contract(self):
         response = self.client.post(reverse("people-roster:validate"), data="{}",

@@ -11,6 +11,35 @@ from .support import create_run
 
 
 class RunConfigurationApiTests(TestCase):
+    def test_v3_setup_exposes_only_declared_first_hotel_inputs_and_effective_defaults(self):
+        response = self.client.get(reverse("runs:setup-v3"))
+
+        self.assertEqual(response.status_code, 200, response.json())
+        setup = response.json()
+        self.assertEqual(set(setup), {
+            "schema_version", "start", "guest_count_options", "settings",
+        })
+        self.assertEqual(setup["schema_version"], 1)
+        self.assertEqual(setup["start"], {
+            "start_time": 64_800, "cook_count": 4, "housekeeper_count": 2,
+        })
+        self.assertEqual(setup["guest_count_options"], [1, 4, 12])
+        self.assertEqual(set(setup["settings"]), {
+            "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables",
+        })
+        self.assertEqual(setup["settings"]["meal_preparation_seconds"], {
+            "default": 900, "options": [600, 900, 1200],
+        })
+        self.assertEqual(setup["settings"]["room_cleaning_seconds"], {
+            "default": 600, "options": [300, 600, 900],
+        })
+        self.assertEqual(setup["settings"]["restaurant_tables"], {"default": 8})
+
+    def test_legacy_scenario_configuration_route_is_removed(self):
+        response = self.client.get("/api/scenario-configuration/")
+
+        self.assertEqual(response.status_code, 404)
+
     def test_run_list_is_newest_first_capped_and_orders_tables_by_code(self):
         created_runs = [
             Run.objects.create(seed=seed, scenario=f"summary-{seed}")

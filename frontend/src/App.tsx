@@ -3,12 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback'
 import { floorWithMostPeople } from './floorUtils'
-import { buildRunCreationRequest } from './scenarioSelection'
 import ManagerDashboard from './dashboard/ManagerDashboard'
 import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
 import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
-  getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns,
+  getPersonDetail, getRun, getV3RunSetup, listDecisionProviders, listRuns,
   resolveRun as resolveRunRequest, respondToHousekeeping, stopHousekeeping } from './app/simulationApi'
 import type { EventHistory, EventPlayback, PersonDetail, SimulationRun } from './app/simulationTypes'
 
@@ -28,8 +27,8 @@ export default function App() {
   const { data: providerCatalog = null, error: providerCatalogError, refetch: refreshProviderCatalog } = useQuery({
     queryKey: ['decision-providers'], queryFn: listDecisionProviders,
   })
-  const { data: scenarioConfiguration = null, error: scenarioConfigurationError } = useQuery({
-    queryKey: ['scenario-configuration'], queryFn: getScenarioConfiguration,
+  const { data: v3RunSetup = null, error: v3RunSetupError } = useQuery({
+    queryKey: ['v3-run-setup'], queryFn: getV3RunSetup,
   })
   const [providerOverride, setProviderOverride] = useState<string | null>(null)
   const [personCount, setPersonCount] = useState(12)
@@ -129,14 +128,28 @@ export default function App() {
   const createRun = async () => {
     setBusy(true); setError(''); setPlaying(false)
     try {
-      const request = buildRunCreationRequest({
-        provider, scenarioCode: 'first_hotel', personCount, scenarioDefinition: null,
-        mealSlotCapacity: scenarioConfiguration?.default_meal_slot_capacity ?? 4,
-        mealPreparationSeconds: activeMealPreparationSeconds,
-        guestRoomCleaningSeconds: activeGuestRoomCleaningSeconds,
-        receptionServiceCapacity: scenarioConfiguration?.default_reception_service_capacity ?? 1,
-        staffRoomCount: 0, staffRoomTimeSharingEnabled: false, seed,
-      })
+      if (!v3RunSetup) throw new Error('First-hotel setup is still loading.')
+      const selectedSeed = seed === '' ? Date.now() % 2_147_483_647 : Number(seed)
+      if (!Number.isInteger(selectedSeed) || selectedSeed < 0 || selectedSeed > 2_147_483_647) {
+        throw new Error('Seed must be an integer from 0 to 2147483647.')
+      }
+      const request = {
+        provider: provider as 'scripted' | 'system_one' | 'jev',
+        start: {
+          code: `first-hotel-${selectedSeed}`,
+          start_time: v3RunSetup.start.start_time,
+          guest_count: personCount,
+          cook_count: v3RunSetup.start.cook_count,
+          housekeeper_count: v3RunSetup.start.housekeeper_count,
+        },
+        settings: {
+          meal_preparation_seconds: activeMealPreparationSeconds,
+          room_cleaning_seconds: activeGuestRoomCleaningSeconds,
+          restaurant_tables: Math.min(v3RunSetup.settings.restaurant_tables.default,
+            Math.max(1, Math.ceil(personCount / 2))),
+          seed: selectedSeed,
+        },
+      }
       const value = await createRunMutation.mutateAsync(request)
       queryClient.setQueryData(['run', value.id], value)
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null)
@@ -325,14 +338,15 @@ export default function App() {
   const provider = providerOverride || providerCatalog?.default_provider || ''
   const providerDefinitions = providerCatalog?.providers || []
   const selectedProviderDefinition = providerDefinitions.find((item) => item.code === provider)
-  const activeMealPreparationSeconds = mealPreparationSeconds ?? scenarioConfiguration?.default_meal_preparation_seconds ?? 900
+  const activeMealPreparationSeconds = mealPreparationSeconds
+    ?? v3RunSetup?.settings.meal_preparation_seconds.default ?? 900
   const activeGuestRoomCleaningSeconds = guestRoomCleaningSeconds
-    ?? scenarioConfiguration?.default_guest_room_cleaning_seconds ?? 600
+    ?? v3RunSetup?.settings.room_cleaning_seconds.default ?? 600
   const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
   const providerBlocked = selectedProviderDefinition
     && !['ready', 'not_loaded'].includes(selectedProviderDefinition.status)
     && !selectedProviderDefinition.fallback_ready
-  const startupError = runsError || providerCatalogError || scenarioConfigurationError || personDetailError
+  const startupError = runsError || providerCatalogError || v3RunSetupError || personDetailError
   const simulationPage = <SimulationPage
     run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
     runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying}
@@ -383,23 +397,24 @@ export default function App() {
         <label className="count-wrap"><span>GUESTS</span>
           <select value={personCount}
             onChange={(event) => setPersonCount(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            <option value={1}>1</option><option value={4}>4</option><option value={12}>12</option>
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.guest_count_options || []).map((value) =>
+              <option value={value} key={value}>{value}</option>)}
           </select>
         </label>
         <label className="count-wrap"><span>PREP TIME</span>
           <select value={activeMealPreparationSeconds}
             onChange={(event) => setMealPreparationSeconds(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.meal_preparation_duration_seconds || []).map((value) =>
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.settings.meal_preparation_seconds.options || []).map((value) =>
               <option value={value} key={value}>{value / 60} min/order</option>)}
           </select>
         </label>
         <label className="count-wrap"><span>ROOM CLEANING TIME</span>
           <select value={activeGuestRoomCleaningSeconds}
             onChange={(event) => setGuestRoomCleaningSeconds(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.guest_room_cleaning_duration_seconds || []).map((value) =>
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.settings.room_cleaning_seconds.options || []).map((value) =>
               <option value={value} key={value}>{value / 60} min/room</option>)}
           </select>
           <small>Default 10 minutes is a working assumption, not calibrated.</small>
@@ -408,7 +423,8 @@ export default function App() {
           <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
             onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
         </label>
-        <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>New simulation <span>＋</span></button>
+        <button className="primary-button" onClick={createRun}
+          disabled={busy || !provider || providerBlocked || !v3RunSetup}>New simulation <span>＋</span></button>
       </div>
     </header>
 
