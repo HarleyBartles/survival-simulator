@@ -323,4 +323,4 @@ class StaffMealEligibilityTests(TestCase):
         historical["person"]["staff_profile"]["reports_to"] = {
             "id": "staff-head-chef", "name": "Head chef", "job_code": "head_chef",
         }
-        self.assertEqual(DecisionPacket.model_validate(historical).contract_version, 46)
+        self.assertEqual(DecisionPacket.model_validate(historical).contract_version, 47)
