@@ -138,7 +138,7 @@ export default function App() {
       const request = {
         provider: provider as 'scripted' | 'system_one' | 'jev',
         start: {
-          code: `first-hotel-${selectedSeed}`,
+          code: v3RunSetup.scenario.code,
           start_time: v3RunSetup.start.start_time,
           guest_count: personCount,
           cook_count: v3RunSetup.start.cook_count,
@@ -404,7 +404,7 @@ export default function App() {
           </small>}
         </label>
         <label className="select-wrap"><span>START</span>
-          <input value="First hotel · 18:00" readOnly aria-label="Run start" />
+          <input value={`${v3RunSetup?.scenario.label ?? 'First hotel'} · 18:00`} readOnly aria-label="Run start" />
         </label>
         <label className="count-wrap"><span>GUESTS</span>
           <select value={personCount}

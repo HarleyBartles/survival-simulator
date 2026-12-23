@@ -732,7 +732,7 @@ components:
           type: object
           required: [code, start_time, guest_count, cook_count, housekeeper_count]
           properties:
-            code: { type: string, minLength: 1 }
+            code: { type: string, const: first_hotel }
             start_time: { type: integer, minimum: 0 }
             guest_count: { type: integer, minimum: 1 }
             cook_count: { type: integer, minimum: 1 }
@@ -749,9 +749,17 @@ components:
       additionalProperties: false
     V3RunSetup:
       type: object
-      required: [schema_version, start, guest_count_options, settings]
+      required: [schema_version, scenario, start, guest_count_options, settings]
       properties:
-        schema_version: { type: integer, const: 1 }
+        schema_version: { type: integer, const: 2 }
+        scenario:
+          type: object
+          required: [code, label, version]
+          properties:
+            code: { type: string, const: first_hotel }
+            label: { type: string, const: First hotel }
+            version: { type: string, const: '1' }
+          additionalProperties: false
         start:
           type: object
           required: [start_time, cook_count, housekeeper_count]
@@ -799,15 +807,28 @@ components:
               additionalProperties: false
           additionalProperties: false
       additionalProperties: false
+    ScenarioManifest:
+      type: object
+      required: [schema_version, scenario_code, definition_version]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        scenario_code: { type: string }
+        definition_version: { type: string, minLength: 1, pattern: '.*\S.*' }
+      additionalProperties: false
     V3Run:
       type: object
-      required: [id, execution_version, scenario, status, simulation_time, clock, seed,
+      required: [id, execution_version, scenario, scenario_manifest, status, simulation_time, clock, seed,
                  bootstrap_ruleset, provider, day, revision, available_person_choice, counts, pending_decisions,
                  people, locations, connections, events, meal_service]
       properties:
         id: { type: integer }
         execution_version: { type: string, const: v3 }
         scenario: { type: string }
+        scenario_manifest:
+          description: Null means this v3 Run has no recorded scenario-definition version.
+          oneOf:
+            - { $ref: '#/components/schemas/ScenarioManifest' }
+            - { type: 'null' }
         status: { type: string }
         simulation_time: { type: integer, minimum: 0 }
         clock: { type: string }

@@ -141,7 +141,7 @@ class OpenApiResponseContractTests(TestCase):
     def test_invalid_v3_run_creation_and_missing_run_errors_match_the_schema(self):
         invalid = self.client.post(reverse("runs:create-v3"), data=json.dumps({
             "provider": "invalid",
-            "start": {"code": "bad-provider", "start_time": 64800,
+            "start": {"code": "first_hotel", "start_time": 64800,
                       "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
             "settings": {},
         }),
@@ -158,7 +158,7 @@ class OpenApiResponseContractTests(TestCase):
         response = self.client.post(
             reverse("runs:create-v3"),
             data=json.dumps({"provider": "scripted", "start": {
-                "code": "openapi-first-hotel", "start_time": 64800,
+                "code": "first_hotel", "start_time": 64800,
                 "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
             }, "settings": {"seed": 81103, "room_cleaning_seconds": 300}}),
             content_type="application/json",

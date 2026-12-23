@@ -11,6 +11,7 @@ from world.models import (
     V3RestaurantOrder,
     RunRuntimeLease,
 )
+from world.scenarios.manifest import scenario_manifest_payload
 from world.time_format import clock_label
 from world.v3.choices import next_choice_available
 
@@ -186,6 +187,7 @@ def serialize_run(run):
         "id": run.pk,
         "execution_version": run.execution_version,
         "scenario": run.scenario,
+        "scenario_manifest": scenario_manifest_payload(run),
         "status": run.status,
         "observation_end_seconds": run.observation_end_seconds,
         "observation_window_ended": (

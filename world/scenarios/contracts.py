@@ -27,6 +27,7 @@ BOOTSTRAP_RULESET_ID = "storm-hotel-bootstrap-v19"
 
 class ScenarioName(StrEnum):
     STORM_HOTEL = "storm_hotel"
+    FIRST_HOTEL = "first_hotel"
     INJECTED_BREAKFAST_REPORT = "injected_breakfast_report"
     INJECTED_RECEPTION_INQUIRY = "injected_reception_inquiry"
     MANAGEMENT_COVERAGE_CONTROL = "management_coverage_control"

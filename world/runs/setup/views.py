@@ -8,6 +8,8 @@ from world.decision import DecisionError
 from world.models import Run
 from world.provider_catalog import DECISION_PROVIDER_CATALOG, DEFAULT_DECISION_PROVIDER
 from world.runs.projections import run_list_summaries
+from world.scenarios.catalog import resolve_scenario
+from world.scenarios.contracts import ScenarioName
 from world.v3.hotel import HotelSettings, HotelStart, setup_configuration_payload
 from world.v3.persistence import create_run as create_declared_v3_run
 
@@ -99,6 +101,10 @@ def create_v3_run(request):
                 "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
         }:
             raise ValueError("settings contain unsupported v3 fields")
+        preset = resolve_scenario(start_data.get("code"))
+        if (preset is None or preset.code != ScenarioName.FIRST_HOTEL
+                or preset.purpose != "product" or "setup" not in preset.audiences):
+            raise ValueError("start.code must be a supported v3 product start")
         start = HotelStart(**start_data)
         settings = HotelSettings(**settings_data)
         run = create_declared_v3_run(start, settings)

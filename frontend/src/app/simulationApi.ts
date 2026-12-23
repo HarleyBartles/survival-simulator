@@ -17,7 +17,8 @@ export interface ProviderDefinition {
 
 export interface ProviderCatalog { default_provider: ProviderDefinition['code']; providers: ProviderDefinition[] }
 export interface V3RunSetup {
-  schema_version: 1
+  schema_version: 2
+  scenario: { code: 'first_hotel'; label: string; version: string }
   start: { start_time: number; cook_count: number; housekeeper_count: number }
   guest_count_options: number[]
   settings: {
@@ -30,7 +31,7 @@ export interface V3RunSetup {
 export interface V3RunCreateRequest {
   provider: ProviderDefinition['code']
   start: {
-    code: string
+    code: 'first_hotel'
     start_time: number
     guest_count: number
     cook_count: number
@@ -324,7 +325,9 @@ export function listDecisionProviders(): Promise<ProviderCatalog> {
 
 export function getV3RunSetup(): Promise<V3RunSetup> {
   return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
-    hasFields(value, (item) => item.schema_version === 1
+    hasFields(value, (item) => item.schema_version === 2
+      && hasFields(item.scenario, (scenario) => scenario.code === 'first_hotel'
+        && scenario.label === 'First hotel' && scenario.version === '1')
       && hasFields(item.start, (start) => isNumber(start.start_time)
         && isNumber(start.cook_count) && isNumber(start.housekeeper_count))
       && isArrayOf(item.guest_count_options, isNumber)

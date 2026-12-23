@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 
 from world.codex import STAFF_SCHEDULE_DEFINITIONS, StaffScheduleName
+from world.scenarios.catalog import resolve_scenario
+from world.scenarios.contracts import ScenarioName
 
 
 FIRST_HOTEL_START_TIME = 18 * 3600
@@ -115,8 +117,16 @@ def validate_cook_coverage(schedule_codes) -> None:
 def setup_configuration_payload() -> dict:
     """Return the declared first-hotel setup contract, without v2 scenario policy."""
     defaults = HotelSettings()
+    preset = resolve_scenario(ScenarioName.FIRST_HOTEL.value)
+    if preset is None:
+        raise RuntimeError("the first-hotel scenario preset is not registered")
     return {
-        "schema_version": 1,
+        "schema_version": 2,
+        "scenario": {
+            "code": preset.code.value,
+            "label": preset.label,
+            "version": preset.version,
+        },
         "start": {
             "start_time": FIRST_HOTEL_START_TIME,
             "cook_count": FIRST_HOTEL_COOK_COUNT,

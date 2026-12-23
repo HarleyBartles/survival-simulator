@@ -5,6 +5,16 @@ from world.scenario_contract import ScenarioName
 
 
 class HistoricalScenarioCatalogTests(SimpleTestCase):
+    def test_first_hotel_preset_is_product_setup_definition(self):
+        preset = resolve_scenario("first_hotel")
+
+        self.assertIsNotNone(preset)
+        self.assertEqual(preset.label, "First hotel")
+        self.assertEqual(preset.version, "1")
+        self.assertEqual(preset.purpose, "product")
+        self.assertIn("setup", preset.audiences)
+        self.assertNotIn("tooling", preset.audiences)
+
     def test_persisted_scenario_codes_remain_resolvable_for_historical_reads(self):
         self.assertEqual({preset.code for preset in SCENARIO_CATALOG}, set(ScenarioName))
         self.assertEqual(len({preset.code for preset in SCENARIO_CATALOG}), len(SCENARIO_CATALOG))

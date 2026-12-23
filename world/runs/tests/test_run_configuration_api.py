@@ -11,15 +11,47 @@ from .support import create_run
 
 
 class RunConfigurationApiTests(TestCase):
+    def test_v3_setup_exposes_versioned_first_hotel_identity(self):
+        response = self.client.get(reverse("runs:setup-v3"))
+
+        self.assertEqual(response.status_code, 200, response.json())
+        setup = response.json()
+        self.assertEqual(setup["schema_version"], 2)
+        self.assertEqual(setup["scenario"], {
+            "code": "first_hotel", "label": "First hotel", "version": "1",
+        })
+
+    def test_v3_create_rejects_unknown_or_tooling_scenario_without_run(self):
+        initial_count = Run.objects.count()
+        for code in ("unknown_scenario", "management_coverage_control", 9, None, [], {}):
+            with self.subTest(code=code):
+                response = self.client.post(
+                    reverse("runs:create-v3"),
+                    data={
+                        "start": {
+                            "code": code, "start_time": 64_800,
+                            "guest_count": 1, "cook_count": 4, "housekeeper_count": 1,
+                        },
+                        "settings": {"seed": 712, "restaurant_tables": 1},
+                    },
+                    content_type="application/json",
+                )
+
+                self.assertEqual(response.status_code, 400, response.json())
+                self.assertEqual(Run.objects.count(), initial_count)
+
     def test_v3_setup_exposes_only_declared_first_hotel_inputs_and_effective_defaults(self):
         response = self.client.get(reverse("runs:setup-v3"))
 
         self.assertEqual(response.status_code, 200, response.json())
         setup = response.json()
         self.assertEqual(set(setup), {
-            "schema_version", "start", "guest_count_options", "settings",
+            "schema_version", "scenario", "start", "guest_count_options", "settings",
         })
-        self.assertEqual(setup["schema_version"], 1)
+        self.assertEqual(setup["schema_version"], 2)
+        self.assertEqual(setup["scenario"], {
+            "code": "first_hotel", "label": "First hotel", "version": "1",
+        })
         self.assertEqual(setup["start"], {
             "start_time": 64_800, "cook_count": 4, "housekeeper_count": 2,
         })
