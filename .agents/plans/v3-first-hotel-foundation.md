@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Code base for remaining steps: `c792b77f2899ee2f49c6042629c7abc3cd9baa0c` (latest committed v2 execution clear-down before the restored first-hotel acceptance work)
+- Code base for remaining steps: `5a089e8bf01f1f7331db5b5df82586a17c6d031e` (restaurant table reallocation and event ordering checkpoint; full-table queue lifecycle is the current slice)
 
 ## Outcome
 

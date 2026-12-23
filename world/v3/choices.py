@@ -259,6 +259,10 @@ def next_choice_available(run: Run) -> bool:
             status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
     ).exists():
         return True
+    if V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE,
+    ).exists():
+        return True
     from world.v3.sleep import sleep_choice_due, sleep_route_available
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
@@ -274,6 +278,8 @@ def next_choice_available(run: Run) -> bool:
                 and not V3RestaurantOrder.objects.filter(
                     run=run, person=guest,
                     status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                                V3RestaurantOrder.Status.RETURNING,
+                                V3RestaurantOrder.Status.WAIT_CHOICE,
                                 V3RestaurantOrder.Status.WAITING,
                                 V3RestaurantOrder.Status.SEATED,
                                 V3RestaurantOrder.Status.PREPARING,
@@ -509,6 +515,8 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             or V3RestaurantOrder.objects.filter(
                 run=run, person=guest,
                 status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                            V3RestaurantOrder.Status.RETURNING,
+                            V3RestaurantOrder.Status.WAIT_CHOICE,
                             V3RestaurantOrder.Status.WAITING,
                             V3RestaurantOrder.Status.SEATED,
                             V3RestaurantOrder.Status.PREPARING,
@@ -653,6 +661,82 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
     return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
 
 
+def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest:
+    """Offer a diner a real wait-or-leave choice after arriving to a full room."""
+    from world.v3.restaurant import _shortest_route
+
+    run = Run.objects.get(pk=run_id)
+    order = V3RestaurantOrder.objects.select_related(
+        "person", "person__location", "person__v3_room_assignment",
+    ).filter(pk=order_id, run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE).first()
+    if order is None:
+        raise DecisionError("restaurant_wait_unavailable", "Diner has no current full-table choice")
+    guest = order.person
+    room = guest.v3_room_assignment.room
+    route, travel_seconds = _shortest_route(run, guest.location_id, room.pk)
+    if route is None:
+        raise DecisionError("restaurant_unreachable", "Guest room is not reachable from the restaurant")
+    options = [
+        DecisionOption(
+            id=f"wait:{order.pk}", kind="restaurant_wait_choice",
+            target_location_id="restaurant",
+            activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
+            intention_code=IntentionName.OBTAIN_FOOD,
+            setting=SettingName.DINING.value,
+            reason="Every restaurant table is occupied. You can wait up to ten minutes for a seat.",
+            label="Wait for a table", estimated_duration_seconds=600,
+        ),
+        DecisionOption(
+            id=f"leave:{order.pk}", kind="restaurant_wait_choice",
+            target_location_id=room.code,
+            activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
+            intention_code=IntentionName.OBTAIN_FOOD,
+            setting=SettingName.DINING.value,
+            reason="You can return to your assigned room instead of waiting for a table.",
+            label="Leave and return to your room", estimated_duration_seconds=travel_seconds,
+        ),
+    ]
+    state = PersonState(
+        id=guest.code, name=guest.name, role="guest", age=guest.age,
+        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
+        conditions=guest.conditions, location_id=guest.location.code,
+        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
+        personal_room_code=room.code,
+        needs={"hunger": float(guest.hunger), "thirst": float(guest.thirst),
+               "fatigue": float(guest.fatigue), "recreation": float(guest.recreation),
+               "danger": float(guest.perceived_danger)},
+        pressure_tolerances={PressureName.HUNGER: float(guest.hunger_tolerance)}
+        if guest.hunger_tolerance is not None else {},
+        pressure_growth_per_hour={PressureName.HUNGER: float(guest.hunger_growth_per_hour)}
+        if guest.hunger_growth_per_hour is not None else {},
+        traits={trait.value: float(guest.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+        pressure_deferrals=guest.pressure_deferrals,
+    )
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION,
+            active_intention=IntentionName.OBTAIN_FOOD.value,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value
+                                  for option in options},
+        ),
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=_pressure_definitions_for_guest(guest),
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        intention_definitions={IntentionName.OBTAIN_FOOD:
+                               INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
+        activity_definitions={ActivityName.PRE_SERVICE_MEAL_WAIT:
+                              ACTIVITY_DEFINITIONS[ActivityName.PRE_SERVICE_MEAL_WAIT]},
+        setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
+        known_evidence=[], options=options,
+    )
+    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
+
+
 def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
     """Offer a guest their own prepared meal as a choice to eat now."""
     run = Run.objects.get(pk=run_id)
@@ -715,7 +799,9 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
 def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                        command_id=None) -> tuple[V3ChoiceRequest, V3RestaurantOrder | None, dict]:
     """Commit the guest's meal choice and start a routed journey."""
-    from world.v3.restaurant import begin_restaurant_journey
+    from world.v3.restaurant import (
+        accept_table_wait, begin_restaurant_journey, leave_table_decision,
+    )
 
     stale = False
     order = None
@@ -771,6 +857,28 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                     patience_seconds=600, meal_choice=meal_choice,
                     choice_request_id=choice.pk,
                 )
+            elif (isinstance(selected, DecisionOption)
+                  and selected.kind == "restaurant_wait_choice"):
+                try:
+                    order_id = int(selected.id.split(":", maxsplit=1)[1])
+                except (IndexError, ValueError) as error:
+                    raise DecisionError("invalid_guest_choice", "Wait choice has an invalid order ID") from error
+                if not V3RestaurantOrder.objects.filter(
+                        pk=order_id, run=run, person_id=choice.person_id,
+                        status=V3RestaurantOrder.Status.WAIT_CHOICE,
+                ).exists():
+                    raise DecisionError("restaurant_wait_unavailable", "Diner no longer has this table choice")
+                if selected.id.startswith("wait:"):
+                    order = accept_table_wait(
+                        order_id, run.simulation_time, patience_seconds=600,
+                        choice_request_id=choice.pk,
+                    )
+                elif selected.id.startswith("leave:"):
+                    order = leave_table_decision(
+                        order_id, run.simulation_time, choice_request_id=choice.pk,
+                    )
+                else:
+                    raise DecisionError("invalid_guest_choice", "Wait choice names an unknown action")
             else:
                 raise DecisionError("invalid_guest_choice", "Guest answer does not name an offered action")
             from world.v3.beliefs import persist_applied_scene_beliefs

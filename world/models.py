@@ -230,6 +230,8 @@ class V3GuestRoomAssignment(models.Model):
 class V3RestaurantOrder(models.Model):
     class Status(models.TextChoices):
         TRAVELLING = "travelling", "Travelling to the restaurant"
+        RETURNING = "returning", "Returning to the assigned room"
+        WAIT_CHOICE = "wait_choice", "Choosing whether to wait for a table"
         WAITING = "waiting", "Waiting for a table"
         SEATED = "seated", "Seated"
         PREPARING = "preparing", "Preparing"
@@ -243,6 +245,10 @@ class V3RestaurantOrder(models.Model):
     choice_request = models.ForeignKey(
         "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
         related_name="restaurant_orders",
+    )
+    wait_choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="restaurant_wait_orders",
     )
     person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_restaurant_orders")
     arrival_order = models.PositiveBigIntegerField()
@@ -267,12 +273,12 @@ class V3RestaurantOrder(models.Model):
                                    name="v3_restaurant_patience_after_arrival"),
             models.CheckConstraint(
                 condition=(Q(status="preparing", preparation_due_at__isnull=False, ordered_at__isnull=False)
-                           | Q(status__in=["travelling", "waiting", "seated", "ready", "served", "left", "burned", "discarded"])),
+                           | Q(status__in=["travelling", "returning", "wait_choice", "waiting", "seated", "ready", "served", "left", "burned", "discarded"])),
                 name="v3_restaurant_preparation_due_matches_status",
             ),
             models.CheckConstraint(
-                condition=(Q(status="travelling", arrival_due_at__isnull=False)
-                           | Q(status__in=["waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
+                condition=(Q(status__in=["travelling", "returning"], arrival_due_at__isnull=False)
+                           | Q(status__in=["wait_choice", "waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
                                arrival_due_at__isnull=True)),
                 name="v3_restaurant_arrival_due_matches_status",
             ),

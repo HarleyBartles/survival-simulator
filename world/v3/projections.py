@@ -201,8 +201,10 @@ def serialize_run(run):
         "decision_input_signals": [],
         "meal_service": {
             "unresolved_orders": sum(order.status in (
+                V3RestaurantOrder.Status.WAIT_CHOICE,
                 V3RestaurantOrder.Status.WAITING, V3RestaurantOrder.Status.SEATED,
                 V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY,
+                V3RestaurantOrder.Status.RETURNING,
             ) for order in orders),
             "orders": {
                 "served": sum(order.status == V3RestaurantOrder.Status.SERVED for order in orders),

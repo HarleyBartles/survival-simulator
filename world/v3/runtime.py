@@ -28,6 +28,7 @@ class RunRuntime:
         self.env = simpy.Environment(initial_time=simulation_time)
         self.invalidated = False
         self._due_orders: dict[int, list[int]] = defaultdict(list)
+        self._scheduled_orders: dict[int, int] = {}
         self._due_housekeeping: dict[int, list[tuple[int, str, int]]] = defaultdict(list)
         self._scheduled_housekeeping: set[tuple[int, str, int]] = set()
         self._due_person_hunger: dict[int, list[int]] = defaultdict(list)
@@ -58,6 +59,10 @@ class RunRuntime:
             raise RuntimeError("v3 Run runtime is invalidated")
         if due_at < self.env.now:
             raise ValueError("order due time cannot precede the runtime clock")
+        order_id, due_at = int(order_id), int(due_at)
+        if self._scheduled_orders.get(order_id) == due_at:
+            return
+        self._scheduled_orders[order_id] = due_at
         self.env.process(self._order_timer(order_id, due_at))
         # Run SimPy's Initialize event now so its timeout is queued before a
         # later advance_to() queues the boundary stop event at the same time.
@@ -67,9 +72,26 @@ class RunRuntime:
         yield self.env.timeout(due_at - self.env.now)
         self._due_orders[int(self.env.now)].append(order_id)
 
+    def replace_order_timers(self, timers: dict[int, int]) -> None:
+        """Reconcile travel, waiting and preparation timers from committed SQL."""
+        timers = {int(order_id): int(due_at) for order_id, due_at in timers.items()}
+        old = self._scheduled_orders.copy()
+        self._scheduled_orders = {}
+        for order_id, due_at in sorted(timers.items()):
+            if old.get(order_id) == due_at:
+                self._scheduled_orders[order_id] = due_at
+            else:
+                self.schedule_order(order_id, due_at)
+
     def take_due_orders(self, at: int) -> tuple[int, ...]:
         """Return each timer occurrence once after advancing to its boundary."""
-        return tuple(self._due_orders.pop(at, ()))
+        ready = []
+        for due_at in [value for value in self._due_orders if value <= at]:
+            for order_id in self._due_orders.pop(due_at, ()):
+                if self._scheduled_orders.get(order_id) == due_at:
+                    self._scheduled_orders.pop(order_id, None)
+                    ready.append(order_id)
+        return tuple(ready)
 
     def schedule_housekeeping(self, visit_id: int, phase: str, due_at: int) -> None:
         if self.invalidated:

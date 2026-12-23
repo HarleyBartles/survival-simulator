@@ -138,6 +138,8 @@ def sync_person_hunger_timers(runtime, run) -> None:
 
     active_order_people = set(run.v3_restaurant_orders.filter(
         status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                    V3RestaurantOrder.Status.RETURNING,
+                    V3RestaurantOrder.Status.WAIT_CHOICE,
                     V3RestaurantOrder.Status.WAITING,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,

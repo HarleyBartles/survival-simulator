@@ -36,11 +36,20 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         "preparation_due_at", flat=True,
     ).first()
     arrival_due = V3RestaurantOrder.objects.filter(
-        run=run, status=V3RestaurantOrder.Status.TRAVELLING,
+        run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                            V3RestaurantOrder.Status.RETURNING),
         arrival_due_at__gte=run.simulation_time,
     ).order_by("arrival_due_at", "arrival_order").values_list("arrival_due_at", flat=True).first()
     if arrival_due is not None:
         next_due = min([due for due in (next_due, arrival_due) if due is not None])
+    wait_due = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.WAITING,
+        patience_deadline__gte=run.simulation_time,
+    ).order_by("patience_deadline", "arrival_order").values_list(
+        "patience_deadline", flat=True,
+    ).first()
+    if wait_due is not None:
+        next_due = min([due for due in (next_due, wait_due) if due is not None])
     housekeeping_due = [
         V3HousekeepingVisit.objects.filter(
             run=run, status=V3HousekeepingVisit.Status.TRAVELLING,
@@ -111,7 +120,9 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         )
     else:
         try:
-            runtime.schedule_order(order.pk, order.preparation_due_at)
+            from world.v3.restaurant_runtime import sync_restaurant_timers
+
+            sync_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
             runtime.identity = RunIdentity(
                 run.pk, result["revision"], str(owner_id), fencing_generation,
                 result["decision_state_version"],
@@ -132,6 +143,14 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
         source_revision=run.revision,
     ).order_by("created_at", "person__code").first()
+    if choice is None:
+        wait_order = V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE,
+        ).order_by("arrival_order", "person__code").first()
+        if wait_order is not None:
+            from world.v3.choices import freeze_restaurant_wait_choice
+
+            choice = freeze_restaurant_wait_choice(run.pk, wait_order.pk)
     if choice is None:
         ready_order = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.READY,
@@ -156,6 +175,8 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                       and not V3RestaurantOrder.objects.filter(
                           run=run, person=person,
                           status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                                      V3RestaurantOrder.Status.RETURNING,
+                                      V3RestaurantOrder.Status.WAIT_CHOICE,
                                       V3RestaurantOrder.Status.WAITING,
                                       V3RestaurantOrder.Status.SEATED,
                                       V3RestaurantOrder.Status.PREPARING,
@@ -204,13 +225,15 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             run.pk, result["revision"], str(owner_id), fencing_generation,
             result["decision_state_version"],
         )
-    if order is not None and not is_consumption:
-        runtime.schedule_order(order.pk, order.arrival_due_at)
-    sync_person_hunger_timers(runtime, Run.objects.get(pk=run.pk))
+    from world.v3.restaurant_runtime import sync_restaurant_timers
+
+    current_run = Run.objects.get(pk=run.pk)
+    sync_restaurant_timers(runtime, current_run)
+    sync_person_hunger_timers(runtime, current_run)
     from world.v3.sleep import sync_person_fatigue_timers
     from world.v3.sleep import sync_sleep_timers
-    sync_person_fatigue_timers(runtime, Run.objects.get(pk=run.pk))
-    sync_sleep_timers(runtime, Run.objects.get(pk=run.pk))
+    sync_person_fatigue_timers(runtime, current_run)
+    sync_sleep_timers(runtime, current_run)
     return runtime, result
 
 

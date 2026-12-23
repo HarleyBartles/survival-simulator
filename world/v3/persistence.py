@@ -60,16 +60,27 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
     if run.execution_version != Run.ExecutionVersion.V3:
         raise ValueError("runtime snapshots require a v3 Run")
     restaurant_timers = []
-    for order_id, status, arrival_due_at, preparation_due_at in run.v3_restaurant_orders.filter(
+    for order_id, status, arrival_due_at, preparation_due_at, patience_deadline in run.v3_restaurant_orders.filter(
             status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                        V3RestaurantOrder.Status.RETURNING,
+                        V3RestaurantOrder.Status.WAITING,
                         V3RestaurantOrder.Status.PREPARING),
-    ).values_list("pk", "status", "arrival_due_at", "preparation_due_at"):
-        due_at = arrival_due_at if status == V3RestaurantOrder.Status.TRAVELLING else preparation_due_at
+    ).values_list("pk", "status", "arrival_due_at", "preparation_due_at",
+                   "patience_deadline"):
+        if status in (V3RestaurantOrder.Status.TRAVELLING,
+                      V3RestaurantOrder.Status.RETURNING):
+            due_at = arrival_due_at
+        elif status == V3RestaurantOrder.Status.WAITING:
+            due_at = patience_deadline
+        else:
+            due_at = preparation_due_at
         if due_at is None:
             raise ValueError("active restaurant work is missing its durable deadline")
         restaurant_timers.append((order_id, due_at))
     active_diner_ids = set(run.v3_restaurant_orders.filter(
         status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                    V3RestaurantOrder.Status.RETURNING,
+                    V3RestaurantOrder.Status.WAIT_CHOICE,
                     V3RestaurantOrder.Status.WAITING,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
@@ -151,8 +162,7 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
                     fencing_generation, snapshot.decision_state_version),
         snapshot.simulation_time,
     )
-    for order_id, due_at in snapshot.restaurant_timers:
-        runtime.schedule_order(order_id, due_at)
+    runtime.replace_order_timers(dict(snapshot.restaurant_timers))
     for visit_id, phase, due_at in snapshot.housekeeping_timers:
         runtime.schedule_housekeeping(visit_id, phase, due_at)
     for person_id, due_at in snapshot.hunger_timers:
@@ -352,15 +362,31 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 run=run, pk__in=due_ids,
             ).filter(
                 Q(status=V3RestaurantOrder.Status.PREPARING, preparation_due_at=at)
-                | Q(status=V3RestaurantOrder.Status.TRAVELLING, arrival_due_at=at),
+                | Q(status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                               V3RestaurantOrder.Status.RETURNING), arrival_due_at=at)
+                | Q(status=V3RestaurantOrder.Status.WAITING, patience_deadline=at),
             ).order_by("arrival_order", "person_id"))
+            # Release tables from due preparation outcomes before arrivals at
+            # the same clock boundary choose seating versus waiting.
+            orders.sort(key=lambda order: (
+                0 if order.status == V3RestaurantOrder.Status.PREPARING else
+                1 if order.status in (V3RestaurantOrder.Status.TRAVELLING,
+                                      V3RestaurantOrder.Status.RETURNING) else 2,
+                order.arrival_order, order.person_id,
+            ))
             arrived_orders = []
             settled_orders = []
+            wait_deadline_due = False
             for order in orders:
-                if order.status == V3RestaurantOrder.Status.TRAVELLING:
+                if order.status == V3RestaurantOrder.Status.WAITING:
+                    wait_deadline_due = True
+                    continue
+                if order.status in (V3RestaurantOrder.Status.TRAVELLING,
+                                    V3RestaurantOrder.Status.RETURNING):
                     from world.v3.restaurant import arrive_from_travel
 
-                    arrived_orders.append(arrive_from_travel(order.pk, at).pk)
+                    moved = arrive_from_travel(order.pk, at)
+                    arrived_orders.append(moved.pk)
                     continue
                 cook_attending = (
                     order.pk in attended and order.cook_id is not None
@@ -392,6 +418,10 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                              "cook_attended": cook_attending},
                 )
                 settled_orders.append(order.pk)
+            if wait_deadline_due:
+                from world.v3.restaurant import allocate_waiters
+
+                allocate_waiters(run, at)
             from world.v3.housekeeping import (
                 arrive_at_room,
                 complete_cleaning,
@@ -468,9 +498,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         )
         from world.v3.housekeeping import sync_housekeeping_timers
         from world.v3.hunger import sync_person_hunger_timers
+        from world.v3.restaurant_runtime import sync_restaurant_timers
         from world.v3.sleep import sync_person_fatigue_timers
         from world.v3.sleep import sync_sleep_timers
 
+        sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
         sync_housekeeping_timers(runtime, run)
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
