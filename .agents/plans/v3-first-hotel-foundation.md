@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Code base for remaining steps: `0d87625746dea11c6bef94dfb520e86bc3f8ce17` (guest cleaning response causality and worktree MySQL preflight; first-hotel restaurant, housekeeping, guest sleep and recovery paths)
+- Code base for remaining steps: `09c710ff7423442eea702c551b7f2124cba0484a` (off-shift staff sleep, staff pressure profiles, and recoverable staffroom travel/wake)
 
 ## Outcome
 
