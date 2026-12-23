@@ -10,12 +10,12 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 - V3 writers that change snapshot-visible state acquire the Run row lock before domain rows. Provider and choice changes advance the decision-state version.
 - New v3 Runs use provider-attempt contract version 2. A provider invocation has exactly one v3 choice source; narration and D1 POSTs have distinct write-ahead submission rows with owner-generation provenance. Started or ambiguous D1 delivery cannot be automatically resubmitted after owner loss.
 
-## Narrated decisions and personal beliefs
+## Narrated decisions
 
 - Qwen scene input is a typed, person-scoped projection of the frozen D1 packet and a bounded history of that person's earlier applied choices. D1 receives the scene alongside the unchanged frozen packet; engine options and mechanics remain authoritative.
 - Saved scenes are reused across recovery. A possibly delivered scene POST is never repeated; unavailable, invalid or unsupported scene generation uses raw structured D1 fallback.
-- Qwen may produce no personal belief. When it proposes one, persist it as subjective owner-private state only with exact input/source provenance and uncertainty, and only with application of the originating choice. Preserve corrections and retractions. Keep beliefs distinct from evidence and world facts, and project at most five active same-person beliefs into later Qwen and raw D1 packets. See [ADR-0065](../decisions/0065-persist-optional-v3-personal-beliefs.md).
-- Only the same person may receive their own recorded evidence and applied-choice history. Other people and non-applied choices are excluded. Qwen becomes the normal presentation path only after representative semantic grounding and MySQL recovery gates pass.
+- Only the same person may receive their own recorded evidence and bounded applied-choice history. Other people and non-applied choices are excluded. Qwen becomes the normal presentation path only after representative semantic grounding and MySQL recovery gates pass.
+- Generated personal beliefs are optional branch behavior and later exploration. A real belief proposal, persistence, correction or later D1 continuity is not required for narrator or first-hotel acceptance. Empty belief output is valid, and belief text never changes eligibility or mechanical outcomes.
 
 ## Guests and meals
 

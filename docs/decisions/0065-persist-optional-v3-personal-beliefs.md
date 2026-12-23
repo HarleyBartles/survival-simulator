@@ -1,8 +1,9 @@
 # ADR-0065: Persist optional owner-private v3 personal beliefs
 
-- Status: Accepted
+- Status: Superseded
 - Date: 2026-12-22
 - Supersedes: [ADR-0064](0064-defer-generated-v3-belief-persistence.md)
+- Superseded by: [ADR-0066](0066-defer-belief-persistence-from-first-hotel.md)
 - Amends: [ADR-0061](0061-narrated-v3-decisions.md)
 
 ## Context

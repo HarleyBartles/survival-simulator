@@ -30,7 +30,7 @@ The seeded fatigue profile, person-chosen natural sleep/nap episode, wake foreca
 ### 1. Reconcile contracts and preserve spike custody
 
 - Confirm this branch head, migrations and tests, and inspect but do not edit `v3-sleep-reconcile` or `v3-sleep-calibration`. Do not copy the spike's migration chain: 0091-0096 includes abandoned alarm/wake-table churn already applied to its disposable database.
-- Review ADR-0036, ADR-0042, ADR-0057, ADR-0060, ADR-0061, `docs/v3/first-hotel-invariants.md`, provider ledger sources and existing Run-first writer rules. Reconcile the stale v3 invariant that still requires generated belief persistence with the later accepted direction in ADR-0061.
+- Review ADR-0036, ADR-0042, ADR-0057, ADR-0060, ADR-0061, ADR-0062 and ADR-0066, `docs/v3/first-hotel-invariants.md`, provider ledger sources and existing Run-first writer rules. Generated belief continuity is optional exploration under ADR-0066, not a sleep acceptance gate.
 - Add ADR-0062 only for the accepted v3 sleep contract, amend ADR-0060 where needed, update the index and first-hotel invariants in the same capability slice. Keep the global hour split and numeric profile explicitly provisional.
 
 ### 2. Persist seeded, bounded fatigue state
