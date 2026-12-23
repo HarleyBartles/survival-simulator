@@ -330,10 +330,16 @@ class NarratorOutput(ContractModel):
                 f'You understood a notice to mean: {belief.best_understanding.rstrip()}{punctuation} '
                 f'Your recorded uncertainty is {belief.uncertainty} on a 0-1 scale.')
         history_lines = []
+        def complete_sentence(value):
+            value = value.rstrip()
+            return value if value.endswith((".", "!", "?")) else f"{value}."
+
         for item in source.recent_history:
-            history_lines.append(f"Earlier, you chose: {item.selected_option_label}.")
+            history_lines.append(
+                f"Earlier, you chose: {complete_sentence(item.selected_option_label)}")
             if item.outcome:
-                history_lines.append(f"You later experienced: {item.outcome}.")
+                history_lines.append(
+                    f"You later experienced: {complete_sentence(item.outcome)}")
             for belief in item.beliefs:
                 if normalized_claim(belief.claim) in active_claims and repeats_active_belief:
                     continue

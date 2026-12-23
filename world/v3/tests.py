@@ -119,7 +119,9 @@ class V3RunCreationTests(TestCase):
             "done": True, "done_reason": "stop", "response": json.dumps(output),
         }, facts)
         self.assertIn("Earlier, you chose: You chose to wait and look again later.", rendered)
+        self.assertNotIn("Earlier, you chose: You chose to wait and look again later..", rendered)
         self.assertIn("You later experienced: You later ate the standard meal you ordered.", rendered)
+        self.assertNotIn("You later experienced: You later ate the standard meal you ordered..", rendered)
         self.assertIn("You believe: You expect the meal to help with hunger.", rendered)
         repeated_active_belief = NarratorOutput(
             scene=("You are considering whether to eat. You hold the belief that "
