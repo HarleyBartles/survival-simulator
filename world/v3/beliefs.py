@@ -56,11 +56,7 @@ def persist_applied_scene_beliefs(choice):
         normalized_claim = " ".join(proposal["claim"].split()).casefold()
         if normalized_claim in active_claims:
             continue
-        if prior:
-            prior.status = V3PersonBelief.Status.SUPERSEDED
-            prior.save(update_fields=["status"])
-            active_claims.discard(" ".join(prior.claim.split()).casefold())
-        belief = V3PersonBelief.objects.create(
+        belief = V3PersonBelief(
             run=choice.run, owner=choice.person, origin_choice=choice,
             origin_submission=submission, ordinal=ordinal,
             claim=proposal["claim"], uncertainty=Decimal(str(proposal["uncertainty"])),
@@ -68,6 +64,12 @@ def persist_applied_scene_beliefs(choice):
             model_code=submission.model_code, prompt_version=saved.get("version", ""),
             simulation_time=choice.packet["simulation_time"], revision_of=prior,
         )
+        belief.full_clean()
+        if prior:
+            prior.status = V3PersonBelief.Status.SUPERSEDED
+            prior.save(update_fields=["status"])
+            active_claims.discard(" ".join(prior.claim.split()).casefold())
+        belief.save()
         created.append(belief)
         active_claims.add(normalized_claim)
     return created

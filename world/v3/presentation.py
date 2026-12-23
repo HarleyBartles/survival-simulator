@@ -1,4 +1,4 @@
-"""Experimental owner-scoped decision presentation; not production-hardened."""
+"""Build and recover owner-scoped v3 decision presentations."""
 import json
 import hashlib
 import os

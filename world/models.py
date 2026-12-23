@@ -1,5 +1,10 @@
+import hashlib
+import json
+import re
 import uuid
+from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, Q
 
@@ -323,6 +328,63 @@ class V3PersonBelief(models.Model):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
     revision_of = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True,
                                     related_name="revisions")
+
+    def clean(self):
+        errors = {}
+        choice = self.origin_choice if self.origin_choice_id else None
+        if choice is not None:
+            if self.run_id != choice.run_id:
+                errors["run"] = "must match the originating choice's Run"
+            if self.owner_id != choice.person_id:
+                errors["owner"] = "must match the person who owns the originating choice"
+
+            presentation = choice.presentation or {}
+            saved_input = presentation.get("input")
+            references = saved_input.get("source_references", []) if isinstance(saved_input, dict) else []
+            valid_source_ids = {
+                item.get("id") for item in references
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+            if (not isinstance(self.source_ids, list) or not self.source_ids
+                    or len(self.source_ids) > 4
+                    or any(not isinstance(item, str) or not item for item in self.source_ids)
+                    or len(self.source_ids) != len(set(self.source_ids))
+                    or not set(self.source_ids) <= valid_source_ids):
+                errors["source_ids"] = "must uniquely reference this choice's saved narrator input"
+            if isinstance(saved_input, dict):
+                digest = hashlib.sha256(json.dumps(
+                    saved_input, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                ).encode("utf-8")).hexdigest()
+                if self.source_input_digest != digest:
+                    errors["source_input_digest"] = "must match the exact saved narrator input"
+            else:
+                errors["source_input_digest"] = "requires the originating choice's saved narrator input"
+
+        submission = self.origin_submission if self.origin_submission_id else None
+        if submission is not None:
+            invocation = submission.invocation
+            if (choice is None or invocation.v3_choice_request_id != choice.pk
+                    or invocation.run_id != self.run_id
+                    or submission.task != ProviderSubmission.Task.PERSON_PRESENTATION
+                    or submission.status != ProviderSubmission.Status.ANSWERED):
+                errors["origin_submission"] = "must be the answered presentation submission for this choice"
+
+        if self.revision_of_id:
+            prior = self.revision_of
+            if prior.pk == self.pk:
+                errors["revision_of"] = "cannot refer to itself"
+            elif prior.run_id != self.run_id or prior.owner_id != self.owner_id:
+                errors["revision_of"] = "must belong to the same Run and person"
+            elif prior.status != self.Status.ACTIVE:
+                errors["revision_of"] = "must refer to an active belief"
+
+        if not re.fullmatch(r"[0-9a-f]{64}", self.source_input_digest or ""):
+            errors["source_input_digest"] = "must be a lowercase SHA-256 digest"
+        if (self.uncertainty is not None
+                and not Decimal("0") <= self.uncertainty <= Decimal("1")):
+            errors["uncertainty"] = "must be between zero and one"
+        if errors:
+            raise ValidationError(errors)
 
     class Meta:
         db_table = "world_v3_owner_belief_memory"

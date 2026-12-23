@@ -536,6 +536,150 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(stored.status, V3PersonBelief.Status.ACTIVE)
         self.assertEqual(V3PersonBelief.objects.filter(run=run, owner=guest).count(), 1)
 
+    def test_belief_origin_relationships_cannot_cross_run_or_person_boundaries(self):
+        from django.core.exceptions import ValidationError
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-origin-validation", 28800, 2, 4, 1),
+                         HotelSettings(seed=2904))
+        guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        source_input = {"source_references": [{"id": "situation"}]}
+        choice.presentation = {"input": source_input}
+        choice.save(update_fields=["presentation"])
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        other_run = create_run(HotelStart("belief-origin-other-run", 28800, 1, 4, 1),
+                               HotelSettings(seed=2905))
+
+        other_guest.hunger = other_guest.hunger_tolerance
+        other_guest.save(update_fields=["hunger"])
+        other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        other_source_input = {"source_references": [{"id": "situation"}]}
+        other_choice.presentation = {"input": other_source_input}
+        other_choice.save(update_fields=["presentation"])
+        other_invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=other_choice, source_revision=other_choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        other_submission = ProviderSubmission.objects.create(
+            invocation=other_invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+
+        def new_belief(**overrides):
+            values = {
+                "run": run, "owner": guest, "origin_choice": choice,
+                "origin_submission": submission, "ordinal": 1,
+                "claim": "A personal expectation.", "uncertainty": Decimal("0.400"),
+                "source_ids": ["situation"], "source_input_digest": _packet_digest(source_input),
+                "model_code": "qwen", "prompt_version": "test",
+                "simulation_time": run.simulation_time,
+            }
+            values.update(overrides)
+            return V3PersonBelief(**values)
+
+        existing = new_belief()
+        existing.full_clean()
+        existing.save()
+        other_owner_belief = V3PersonBelief(
+            run=run, owner=other_guest, origin_choice=other_choice,
+            origin_submission=other_submission, ordinal=1, claim="Another person's expectation.",
+            uncertainty=Decimal("0.400"), source_ids=["situation"],
+            source_input_digest=_packet_digest(other_source_input),
+            model_code="qwen", prompt_version="test",
+            simulation_time=run.simulation_time,
+        )
+        other_owner_belief.full_clean()
+        other_owner_belief.save()
+        inactive_belief = V3PersonBelief(
+            run=run, owner=other_guest, origin_choice=other_choice,
+            origin_submission=other_submission, ordinal=2, claim="A later expectation.",
+            uncertainty=Decimal("0.400"), source_ids=["situation"],
+            source_input_digest=_packet_digest(other_source_input),
+            model_code="qwen", prompt_version="test",
+            simulation_time=run.simulation_time,
+        )
+        inactive_belief.full_clean()
+        inactive_belief.save()
+        inactive_belief.status = V3PersonBelief.Status.RETRACTED
+        inactive_belief.save(update_fields=["status"])
+
+        other_run_guest = other_run.people.get(code="guest-001")
+        other_run_guest.hunger = other_run_guest.hunger_tolerance
+        other_run_guest.save(update_fields=["hunger"])
+        other_run_choice = freeze_guest_choice(other_run.pk, other_run_guest.pk)
+        other_run_source_input = {"source_references": [{"id": "situation"}]}
+        other_run_choice.presentation = {"input": other_run_source_input}
+        other_run_choice.save(update_fields=["presentation"])
+        other_run_invocation = ProviderInvocation.objects.create(
+            run=other_run, v3_choice_request=other_run_choice,
+            source_revision=other_run_choice.source_revision, ordinal=1,
+            owner_generation=1, claim_token=str(uuid4()), requested_provider="ollama",
+            status=ProviderInvocation.Status.COMPLETED,
+        )
+        other_run_submission = ProviderSubmission.objects.create(
+            invocation=other_run_invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        other_run_belief = V3PersonBelief(
+            run=other_run, owner=other_run_guest, origin_choice=other_run_choice,
+            origin_submission=other_run_submission, ordinal=1,
+            claim="A belief from another Run.", uncertainty=Decimal("0.400"),
+            source_ids=["situation"], source_input_digest=_packet_digest(other_run_source_input),
+            model_code="qwen", prompt_version="test", simulation_time=other_run.simulation_time,
+        )
+        other_run_belief.full_clean()
+        other_run_belief.save()
+
+        invalid_rows = [
+            (new_belief(run=other_run, ordinal=2), "run"),
+            (new_belief(owner=other_guest, ordinal=2), "owner"),
+            (new_belief(origin_submission=other_submission, ordinal=2), "origin_submission"),
+            (new_belief(source_ids=["not-in-saved-input"], ordinal=2), "source_ids"),
+            (new_belief(source_input_digest="f" * 64, ordinal=2), "source_input_digest"),
+            (new_belief(uncertainty=Decimal("1.001"), ordinal=2), "uncertainty"),
+            (new_belief(revision_of=other_owner_belief, ordinal=2), "revision_of"),
+            (new_belief(revision_of=other_run_belief, ordinal=2), "revision_of"),
+            (new_belief(owner=other_guest, origin_choice=other_choice,
+                        origin_submission=other_submission, revision_of=inactive_belief,
+                        ordinal=3), "revision_of"),
+            (new_belief(ordinal=1), "ordinal"),
+        ]
+
+        for belief, field in invalid_rows:
+            with self.subTest(field=field):
+                with self.assertRaises(ValidationError) as error:
+                    belief.full_clean()
+                self.assertTrue(
+                    field in error.exception.message_dict
+                    or field == "ordinal" and "__all__" in error.exception.message_dict,
+                    error.exception.message_dict,
+                )
+
+        existing.revision_of = existing
+        with self.assertRaises(ValidationError) as self_revision:
+            existing.full_clean()
+        self.assertIn("revision_of", self_revision.exception.message_dict)
+
     def test_applied_belief_correction_and_retraction_preserve_prior_provenance(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
 
