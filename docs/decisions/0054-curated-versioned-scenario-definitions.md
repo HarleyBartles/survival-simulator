@@ -29,7 +29,7 @@ Matched study arms share the common random streams required by their pairing des
 
 ## Consequences
 
-- Setup metadata and scenario purpose have one typed, reviewable source. The existing v2 scenario-configuration endpoint retains its product/tooling audience contract for remaining v2 paths; the v3 setup endpoint exposes the declared first-hotel identity and effective v3 settings.
+- Setup metadata and scenario purpose have one typed, reviewable source. The former v2 scenario-configuration endpoint has been removed; the v3 setup endpoint exposes the declared first-hotel identity and effective v3 settings.
 - Existing codes, scenario construction and Run history remain compatible. New v3 `first_hotel` Runs pin definition version `1`; catalog adoption does not reinterpret old Runs.
 - Generation-stream changes, richer setup controls and study adoption remain sequenced follow-up work with their own JITs and behavior evidence.
 - Pydantic validates structure, but existing domain validation and database constraints remain authoritative for scenario-specific invariants.

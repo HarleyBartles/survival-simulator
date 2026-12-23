@@ -1446,6 +1446,7 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
         self.assertEqual(run.v3_guest_room_assignments.count(), 2)
         self.assertEqual(run.seed, 712)
+        self.assertEqual(run.v3_configuration["effective_settings"]["seed"], 712)
         second_response = self.client.post(
             reverse("runs:create-v3"),
             data=json.dumps({
@@ -1462,6 +1463,7 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(second_run.scenario, run.scenario)
         self.assertEqual(second_run.scenario_manifest, run.scenario_manifest)
         self.assertEqual(second_run.seed, 713)
+        self.assertEqual(second_run.v3_configuration["effective_settings"]["seed"], 713)
         self.assertEqual(
             {key: value for key, value in second_run.v3_configuration["effective_settings"].items()
              if key != "seed"},
