@@ -2,8 +2,8 @@
 
 from collections import Counter
 
-from world.capacity_study import CAPACITY_STUDY_SCENARIO
 from world.models import Person
+from world.scenarios.contracts import ScenarioName
 
 
 def scenario_run_summary(run, people, locations):
@@ -29,7 +29,7 @@ def scenario_run_summary(run, people, locations):
             ),
         }
 
-    if run.scenario == CAPACITY_STUDY_SCENARIO:
+    if run.scenario == ScenarioName.CAPACITY_STUDY:
         staff = [person for person in people if person.role == Person.Role.STAFF]
         staff_counts = Counter(
             (person.job_code, person.staff_schedule_code) for person in staff
