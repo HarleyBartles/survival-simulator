@@ -842,9 +842,6 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 order.meal_outcome = "consumed"
                 order.table = None
                 order.save(update_fields=["status", "meal_outcome", "table"])
-                from world.v3.restaurant import allocate_waiters
-
-                allocate_waiters(run, run.simulation_time)
                 from world.v3.events import append_event
 
                 append_event(
@@ -853,6 +850,9 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                     location_id=guest.location_id,
                     payload={"order_id": order.pk, "hunger_after": str(guest.hunger)},
                 )
+                from world.v3.restaurant import allocate_waiters
+
+                allocate_waiters(run, run.simulation_time)
                 from world.v3.beliefs import persist_applied_scene_beliefs
                 persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED

@@ -1944,6 +1944,9 @@ class V3RestaurantTests(TestCase):
         self.waiter.refresh_from_db()
         self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
         self.assertIsNotNone(self.waiter.table_id)
+        consumed = self.run.events.get(kind="v3.restaurant.meal_consumed", person=guest)
+        seated = self.run.events.get(kind="v3.restaurant.guest_seated", person=self.waiter.person)
+        self.assertLess(consumed.sequence, seated.sequence)
 
     def test_preparation_settles_attended_outcome_at_original_due_time(self):
         guest = self.guests[0]
