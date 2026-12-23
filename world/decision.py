@@ -14,6 +14,8 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, DecisionP
                          PressureDeferralOption,
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, ReceptionInquiryOption,
+                         HousekeepingCleaningResponseActionName,
+                         HousekeepingCleaningResponseOption,
                          StaffRoomOfferOption, StaffAccommodationRequestOption,
                          StaffRoomReleaseOption,
                          ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
@@ -146,6 +148,15 @@ def build_decision_body(packet, model):
             description = ["A housekeeping request is waiting at this guest's room.",
                            option.label, f"Eligible because: {option.reason}",
                            "This response applies only to the person who received the request."]
+        elif isinstance(option, HousekeepingCleaningResponseOption):
+            if option.action == HousekeepingCleaningResponseActionName.ASK_TO_LEAVE:
+                outcome = ("Ask the housekeeper to stop and leave. They remain in the room while taking the "
+                           "exit route; the room stays unavailable until the exit boundary completes.")
+            else:
+                outcome = ("Let the housekeeper finish the current cleaning. The room stays unavailable "
+                           "until the cleaning boundary completes.")
+            description = ["A housekeeper is currently cleaning this guest's occupied room.",
+                           option.label, f"Eligible because: {option.reason}", outcome]
         elif isinstance(option, RoomVisitAccessOption):
             description = ["A housekeeping access request reached its deadline without permission to enter.",
                            option.label, f"Eligible because: {option.reason}",

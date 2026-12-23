@@ -13,6 +13,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          MIN_SUPPORTED_CONTRACT_VERSION,
                          PREVIOUS_CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
                          ActivityName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
+                         HousekeepingCleaningResponseActionName,
                          MealWindowName, PRESSURE_DEFINITIONS,
                          PressureDeferralOption,
                          PRESSURE_DEFERRAL_POLICY,
@@ -188,6 +189,54 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_cleaning_response_criteria_distinguish_stopping_from_finishing(self):
+        raw = packet().model_dump(mode="json")
+        raw["contract_version"] = CONTRACT_VERSION
+        raw["person"]["location_id"] = "room-1"
+        raw["intention_definitions"] = {
+            IntentionName.HANDLE_ROOM_VISIT.value:
+                INTENTION_DEFINITIONS[IntentionName.HANDLE_ROOM_VISIT].model_dump(mode="json"),
+        }
+        raw["active_housekeeping_cleaning"] = {
+            "visit_id": 86,
+            "room_code": "room-1",
+            "housekeeper_code": "housekeeper-001",
+            "cleaning_due_at": 65_460,
+        }
+        raw["options"] = [{
+            "id": "housekeeping-stop:86",
+            "kind": "housekeeping_cleaning_response",
+            "visit_id": 86,
+            "action": HousekeepingCleaningResponseActionName.ASK_TO_LEAVE.value,
+            "reason": "Housekeeper 1 is cleaning your room.",
+            "label": "Ask the housekeeper to leave",
+        }, {
+            "id": "housekeeping-continue:86",
+            "kind": "housekeeping_cleaning_response",
+            "visit_id": 86,
+            "action": HousekeepingCleaningResponseActionName.LET_FINISH.value,
+            "reason": "The housekeeper can finish the current room cleaning.",
+            "label": "Let the housekeeper finish",
+        }]
+        raw["decision_envelope"] = {
+            "phase": "action",
+            "active_intention": IntentionName.HANDLE_ROOM_VISIT.value,
+            "candidate_ids": ["housekeeping-stop:86", "housekeeping-continue:86"],
+            "candidate_intentions": {
+                "housekeeping-stop:86": IntentionName.HANDLE_ROOM_VISIT.value,
+                "housekeeping-continue:86": IntentionName.HANDLE_ROOM_VISIT.value,
+            },
+        }
+        typed = DecisionPacket.model_validate(raw)
+
+        _body, criteria = build_decision_body(typed, "d1:3b-v2-32768")
+
+        self.assertIn("remain in the room while taking the exit route",
+                      criteria["housekeeping-stop:86"])
+        self.assertIn("until the cleaning boundary completes",
+                      criteria["housekeeping-continue:86"])
+        self.assertEqual(set(criteria), {option.id for option in typed.options})
+
     def _staff_room_release_packet(self, *, contract_version=PREVIOUS_CONTRACT_VERSION, grant_sequence=17):
         raw = task_packet().model_dump(mode="json")
         raw["contract_version"] = contract_version
