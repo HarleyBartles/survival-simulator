@@ -53,15 +53,15 @@ def _draw_decimal(seed: int, subject: str, purpose: str, occurrence: str,
     return minimum + step * _stable_integer(seed, subject, purpose, occurrence, span)
 
 
-def profile_for(seed: int, person_code: str) -> HungerProfile:
-    """Return persisted guest pressure attributes for one Run/person identity."""
+def profile_for(seed: int, person_code: str, *, occurrence: str = INITIAL_PROFILE_OCCURRENCE) -> HungerProfile:
+    """Return persisted pressure attributes from a purpose-scoped person draw."""
     return HungerProfile(
         growth_per_hour=_draw_decimal(
-            seed, person_code, "hunger-growth-per-hour", INITIAL_PROFILE_OCCURRENCE,
+            seed, person_code, "hunger-growth-per-hour", occurrence,
             GROWTH_MIN, GROWTH_MAX, GROWTH_STEP,
         ),
         tolerance=_draw_decimal(
-            seed, person_code, "hunger-tolerance", INITIAL_PROFILE_OCCURRENCE,
+            seed, person_code, "hunger-tolerance", occurrence,
             TOLERANCE_MIN, TOLERANCE_MAX, TOLERANCE_STEP,
         ),
     )

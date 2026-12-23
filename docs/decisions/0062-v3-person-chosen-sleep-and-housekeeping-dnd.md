@@ -1,6 +1,6 @@
 # ADR-0062: Model v3 guest sleep as a person-chosen sustained activity
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0067](0067-v3-off-shift-staff-sleep.md)
 - Date: 2026-12-22
 - Supersedes: None
 - Amends: [ADR-0036](0036-seeded-live-guest-sleep.md), [ADR-0053](0053-run-owned-simpy-runtime.md), and [ADR-0060](0060-v3-run-owned-simpy-recovery.md)

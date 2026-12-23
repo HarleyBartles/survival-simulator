@@ -28,7 +28,9 @@ from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.hunger import (
     effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
 )
-from world.v3.sleep import profile_for as fatigue_profile_for, next_sleep_review
+from world.v3.sleep import (
+    next_person_fatigue_boundary, profile_for as fatigue_profile_for,
+)
 
 
 @dataclass(frozen=True)
@@ -91,15 +93,16 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
-    for guest in run.people.filter(role=Person.Role.GUEST).order_by("code"):
-        if guest.pk not in active_diner_ids and guest.pk not in active_sleepers:
-            due_at = next_guest_hunger_boundary(guest, run.simulation_time)
+    for person in run.people.order_by("code"):
+        if (person.role == Person.Role.GUEST and person.pk not in active_diner_ids
+                and person.pk not in active_sleepers):
+            due_at = next_guest_hunger_boundary(person, run.simulation_time)
             if due_at is not None and due_at > run.simulation_time:
-                hunger_timers.append((guest.pk, due_at))
-        if guest.pk not in active_sleepers:
-            due_at = next_sleep_review(guest, run.simulation_time)
+                hunger_timers.append((person.pk, due_at))
+        if person.pk not in active_sleepers and person.fatigue_growth_per_hour is not None:
+            due_at = next_person_fatigue_boundary(person, run.simulation_time)
             if due_at is not None and due_at > run.simulation_time:
-                fatigue_timers.append((guest.pk, due_at))
+                fatigue_timers.append((person.pk, due_at))
     sleep_timers = []
     for episode_id, status, arrival_due_at, wake_due_at in run.v3_sleep_episodes.filter(
             status__in=("travelling", "sleeping"),
@@ -238,12 +241,14 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         job_code=StaffJobName.HOTEL_MANAGER.value,
         staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
         age=40, gender="unspecified", location=locations["lobby"],
+        **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
     head_chef = Person.objects.create(
         run=run, code="staff-head-chef", name="Head chef", role=Person.Role.STAFF,
         job_code=StaffJobName.HEAD_CHEF.value,
         staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
         supervisor=manager, age=40, gender="unspecified", location=locations["kitchen"],
+        **_staff_pressure_fields(settings.seed, "staff-head-chef"),
     )
     for index in range(1, start.guest_count + 1):
         room = locations[f"room-{index:03d}"]
@@ -272,6 +277,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
             staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
             supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+            **_staff_pressure_fields(settings.seed, f"housekeeper-{index:03d}"),
         )
     cook_schedules = list(COOK_ROTA)
     assigned_cook_schedules = [
@@ -286,10 +292,26 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
             supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
+            **_staff_pressure_fields(settings.seed, f"cook-{index:03d}"),
         )
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
+
+
+def _staff_pressure_fields(seed: int, person_code: str) -> dict:
+    """Return stable staff pressure profiles on a draw stream separate from guests."""
+    hunger_profile = profile_for(seed, person_code, occurrence="initial-staff")
+    fatigue_profile = fatigue_profile_for(seed, person_code, occurrence="initial-staff")
+    return {
+        "hunger_growth_per_hour": hunger_profile.growth_per_hour,
+        "hunger_tolerance": hunger_profile.tolerance,
+        "hunger_growth_remainder": 0,
+        "fatigue_growth_per_hour": fatigue_profile.growth_per_hour,
+        "fatigue_tolerance": fatigue_profile.tolerance,
+        "fatigue_recovery_seconds": fatigue_profile.recovery_seconds,
+        "fatigue_growth_remainder": 0,
+    }
 
 
 def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
@@ -308,7 +330,7 @@ def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
             raise RunRuntimeOwnershipError("Run changed since the v3 boundary was prepared")
         if outcome.simulation_time < run.simulation_time:
             raise ValueError("v3 boundary cannot move simulation time backwards")
-        _grow_guest_hunger(run, outcome.simulation_time - run.simulation_time,
+        _grow_person_hunger(run, outcome.simulation_time - run.simulation_time,
                            outcome.simulation_time)
         run.simulation_time = outcome.simulation_time
         run.revision += 1
@@ -356,8 +378,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 )
             if at < run.simulation_time:
                 raise ValueError("v3 boundary cannot move simulation time backwards")
-            _grow_guest_hunger(run, at - run.simulation_time, at)
-            _grow_guest_fatigue(run, at - run.simulation_time, at)
+            _grow_person_hunger(run, at - run.simulation_time, at)
+            _grow_person_fatigue(run, at - run.simulation_time, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -513,20 +535,22 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         raise
 
 
-def _grow_guest_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
-    """Apply simple hunger growth once, inside the durable clock transaction."""
+def _grow_person_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
+    """Apply each persisted person's hunger growth once at the durable boundary."""
     if elapsed_seconds <= 0:
         return
-    guests = Person.objects.select_for_update().filter(run=run, role=Person.Role.GUEST)
-    for guest in guests.iterator():
-        if guest.hunger_growth_per_hour is None:
+    people = Person.objects.select_for_update().filter(
+        run=run, hunger_growth_per_hour__isnull=False,
+    )
+    for person in people.iterator():
+        if person.hunger_growth_per_hour is None:
             raise ValueError("v3 guest is missing its persisted hunger growth rate")
-        guest.hunger, guest.hunger_growth_remainder = grow_hunger(
-            guest.hunger, guest.hunger_growth_remainder,
-            guest.hunger_growth_per_hour, elapsed_seconds,
+        person.hunger, person.hunger_growth_remainder = grow_hunger(
+            person.hunger, person.hunger_growth_remainder,
+            person.hunger_growth_per_hour, elapsed_seconds,
         )
         fields = ["hunger", "hunger_growth_remainder"]
-        state = dict(guest.pressure_deferrals or {})
+        state = dict(person.pressure_deferrals or {})
         deferral = state.get(PressureName.HUNGER.value)
         if (deferral is not None and deferral.get("review_at") is not None
                 and deferral["review_at"] <= boundary_at):
@@ -534,35 +558,35 @@ def _grow_guest_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> None
                 "review_at": None,
                 "repeat_count": int(deferral.get("repeat_count", 0)),
             }
-            guest.pressure_deferrals = state
+            person.pressure_deferrals = state
             fields.append("pressure_deferrals")
-        guest.save(update_fields=fields)
+        person.save(update_fields=fields)
 
 
-def _grow_guest_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
-    """Apply awake fatigue growth once with the committed Run clock."""
+def _grow_person_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
+    """Apply each awake profiled person's fatigue growth at the committed clock."""
     if elapsed_seconds <= 0:
         return
     sleeping_ids = set(run.v3_sleep_episodes.filter(status="sleeping")
                        .values_list("person_id", flat=True))
-    guests = Person.objects.select_for_update().filter(run=run, role=Person.Role.GUEST)
-    for guest in guests.iterator():
-        if guest.pk in sleeping_ids:
+    people = Person.objects.select_for_update().filter(
+        run=run, fatigue_growth_per_hour__isnull=False,
+    )
+    for person in people.iterator():
+        if person.pk in sleeping_ids:
             continue
-        if guest.fatigue_growth_per_hour is None:
-            continue  # Historical v3 rows are readable and are not backfilled.
         from world.v3.sleep import grow_fatigue
-        guest.fatigue, guest.fatigue_growth_remainder = grow_fatigue(
-            guest.fatigue, guest.fatigue_growth_remainder,
-            guest.fatigue_growth_per_hour, elapsed_seconds,
+        person.fatigue, person.fatigue_growth_remainder = grow_fatigue(
+            person.fatigue, person.fatigue_growth_remainder,
+            person.fatigue_growth_per_hour, elapsed_seconds,
         )
         fields = ["fatigue", "fatigue_growth_remainder"]
-        state = dict(guest.pressure_deferrals or {})
+        state = dict(person.pressure_deferrals or {})
         deferral = state.get("fatigue")
         if (deferral is not None and deferral.get("review_at") is not None
                 and deferral["review_at"] <= boundary_at):
             state["fatigue"] = {"review_at": None,
                                 "repeat_count": int(deferral.get("repeat_count", 0))}
-            guest.pressure_deferrals = state
+            person.pressure_deferrals = state
             fields.append("pressure_deferrals")
-        guest.save(update_fields=fields)
+        person.save(update_fields=fields)

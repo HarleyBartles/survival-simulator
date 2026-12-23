@@ -15,7 +15,10 @@ from world.run_runtime_commands import (
     release_run_lease, submit_run_command,
 )
 from world.v3.hotel import HotelSettings, HotelStart
-from world.v3.persistence import commit_preparation_boundary, create_run, runtime_from_sql_snapshot
+from world.v3.persistence import (
+    collect_runtime_snapshot, commit_preparation_boundary, create_run,
+    runtime_from_sql_snapshot,
+)
 from world.v3.sleep import (
     effective_fatigue, grow_fatigue, predicted_wake_at, profile_for, sleep_kind_at,
     seconds_until_tolerance,
@@ -66,6 +69,198 @@ class FatigueModelTests(SimpleTestCase):
 
 
 class SleepHousekeepingInteractionTests(TestCase):
+    def test_new_hotel_seeds_staff_pressure_profiles_without_changing_guest_draws(self):
+        from world.v3.hunger import profile_for as hunger_profile_for
+        from world.v3.sleep import profile_for as fatigue_profile_for
+
+        run = create_run(HotelStart("staff-pressure-profile", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7781))
+        staff = run.people.filter(role=Person.Role.STAFF).order_by("code").first()
+        guest = run.people.get(role=Person.Role.GUEST)
+        staff_hunger = hunger_profile_for(7781, staff.code, occurrence="initial-staff")
+        staff_fatigue = fatigue_profile_for(7781, staff.code, occurrence="initial-staff")
+
+        self.assertEqual(guest.hunger_growth_per_hour,
+                         hunger_profile_for(7781, guest.code).growth_per_hour)
+        self.assertEqual(guest.fatigue_growth_per_hour,
+                         fatigue_profile_for(7781, guest.code).growth_per_hour)
+        self.assertEqual(staff.hunger_growth_per_hour, staff_hunger.growth_per_hour)
+        self.assertEqual(staff.hunger_tolerance, staff_hunger.tolerance)
+        self.assertEqual(staff.fatigue_growth_per_hour, staff_fatigue.growth_per_hour)
+        self.assertEqual(staff.fatigue_tolerance, staff_fatigue.tolerance)
+        self.assertEqual(staff.fatigue_recovery_seconds, staff_fatigue.recovery_seconds)
+
+    def test_only_off_shift_staff_can_route_to_the_staffroom_for_sleep(self):
+        from world.v3.sleep import sleep_route_available
+
+        run = create_run(HotelStart("staff-sleep-route", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7782))
+        off_shift_manager = run.people.get(code="staff-manager")
+        on_shift_cook = run.people.get(code="cook-003")
+
+        self.assertTrue(sleep_route_available(off_shift_manager))
+        self.assertFalse(sleep_route_available(on_shift_cook))
+
+    def test_snapshot_keeps_tired_on_shift_staff_sleep_ineligible_until_shift_end(self):
+        run = create_run(HotelStart("staff-sleep-shift-boundary", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7783))
+        cook = run.people.get(code="cook-003")
+        cook.fatigue = Decimal("1.000")
+        cook.save(update_fields=["fatigue"])
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            snapshot = collect_runtime_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        self.assertIn((cook.pk, 30 * 3600), snapshot.fatigue_timers)
+
+    def test_committed_awake_boundary_grows_staff_fatigue_once(self):
+        from world.v3.persistence import commit_preparation_boundary
+
+        run = create_run(HotelStart("staff-fatigue-boundary", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7784))
+        manager = run.people.get(code="staff-manager")
+        rate = manager.fatigue_growth_per_hour
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="staff-fatigue-boundary",
+                kind=RunCommand.Kind.ADVANCE, payload={},
+            )
+            claimed = claim_next_run_command(run.pk, owner, generation)
+            self.assertEqual(claimed.pk, command.pk)
+            runtime.advance_to(19 * 3600)
+            commit_preparation_boundary(
+                run.pk, runtime, 19 * 3600, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        manager.refresh_from_db()
+        self.assertEqual(effective_fatigue(manager.fatigue, manager.fatigue_growth_remainder), rate)
+
+    def test_due_off_shift_staff_fatigue_blocks_advance_for_a_person_choice(self):
+        run = create_run(HotelStart("staff-sleep-choice-boundary", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7785))
+        manager = run.people.get(code="staff-manager")
+        manager.fatigue = Decimal("1.000")
+        manager.save(update_fields=["fatigue"])
+
+        self.assertTrue(next_choice_available(run))
+
+    def test_resolve_worker_routes_off_shift_staff_to_staffroom_without_guest_dnd(self):
+        from world.run_runtime_worker import RunRuntimeWorker
+        from world.v3.worker import resolve_guest_one
+
+        run = create_run(HotelStart("staff-sleep-worker", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7786))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        manager = run.people.get(code="staff-manager")
+        manager.fatigue = Decimal("1.000")
+        manager.save(update_fields=["fatigue"])
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            result = resolve_guest_one(
+                run, runtime=worker.runtime, owner_id=worker.owner_id,
+                fencing_generation=worker.generation, command_id=None,
+            )
+            self.assertIsNotNone(result)
+        finally:
+            worker.close()
+
+        episode = run.v3_sleep_episodes.get(person=manager)
+        self.assertEqual(episode.choice.packet["contract_version"], 45)
+        legacy_staff_packet = dict(episode.choice.packet)
+        legacy_staff_packet["contract_version"] = 44
+        with self.assertRaises(ValueError):
+            DecisionPacket.model_validate(legacy_staff_packet)
+        manager.refresh_from_db()
+        self.assertEqual(episode.choice.answer["answer"]["option_id"], "sleep:natural")
+        self.assertEqual(episode.status, V3SleepEpisode.Status.TRAVELLING)
+        self.assertEqual(episode.return_location.code, "lobby")
+        self.assertEqual(manager.location.code, "lobby")
+        self.assertFalse(episode.dnd_was_enabled)
+        self.assertFalse(next_choice_available(run))
+
+    def test_staff_sleep_route_deadline_is_recovered_from_sql_snapshot(self):
+        from world.run_runtime_worker import RunRuntimeWorker
+        from world.v3.worker import resolve_guest_one
+
+        run = create_run(HotelStart("staff-sleep-recovery", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7787))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        manager = run.people.get(code="staff-manager")
+        manager.fatigue = Decimal("1.000")
+        manager.save(update_fields=["fatigue"])
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            resolve_guest_one(
+                run, runtime=first.runtime, owner_id=first.owner_id,
+                fencing_generation=first.generation, command_id=None,
+            )
+        finally:
+            first.close()
+
+        episode = run.v3_sleep_episodes.get(person=manager)
+        self.assertEqual(episode.status, V3SleepEpisode.Status.TRAVELLING)
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            recovered = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertEqual(recovered.next_sleep_due_at, episode.arrival_due_at)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_woken_off_shift_cook_returns_to_kitchen_for_next_scheduled_shift(self):
+        from world.codex import next_staff_shift_start
+        from world.run_runtime_worker import RunRuntimeWorker
+        from world.v3.sleep import arrive_for_sleep_boundary, settle_sleep_boundary
+        from world.v3.worker import resolve_guest_one
+        from world.v3.hotel import cook_is_available
+
+        run = create_run(HotelStart("staff-cook-sleep-return", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=7788))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        cook = run.people.get(code="cook-001")
+        cook.fatigue = Decimal("1.000")
+        cook.save(update_fields=["fatigue"])
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            resolve_guest_one(
+                run, runtime=worker.runtime, owner_id=worker.owner_id,
+                fencing_generation=worker.generation, command_id=None,
+            )
+        finally:
+            worker.close()
+
+        episode = run.v3_sleep_episodes.get(person=cook)
+        run.simulation_time = episode.arrival_due_at
+        run.save(update_fields=["simulation_time"])
+        episode = arrive_for_sleep_boundary(episode.pk, at=episode.arrival_due_at)
+        run.simulation_time = episode.wake_due_at
+        run.save(update_fields=["simulation_time"])
+        settle_sleep_boundary(episode.pk, at=episode.wake_due_at)
+
+        cook.refresh_from_db()
+        next_shift = next_staff_shift_start(cook.staff_schedule_code, run.simulation_time)
+        self.assertEqual(cook.location.code, "kitchen")
+        self.assertTrue(cook_is_available(cook.staff_schedule_code, next_shift))
+
     def test_applied_sleep_choice_persists_owner_belief_without_changing_nap_mechanics(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
         from world.v3.narrator_contract import NarratorOutput, narrator_input, narrator_payload

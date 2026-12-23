@@ -28,15 +28,15 @@ class FatigueProfile:
     recovery_seconds: int
 
 
-def profile_for(seed: int, person_code: str) -> FatigueProfile:
-    """Return stable per-person v1 fatigue assumptions for a new guest."""
-    growth = _draw_decimal(seed, person_code, "fatigue-growth-per-hour", PROFILE_OCCURRENCE,
+def profile_for(seed: int, person_code: str, *, occurrence: str = PROFILE_OCCURRENCE) -> FatigueProfile:
+    """Return stable per-person v1 fatigue assumptions for a new person."""
+    growth = _draw_decimal(seed, person_code, "fatigue-growth-per-hour", occurrence,
                            Decimal("0.04500"), Decimal("0.05500"), Decimal("0.00001"))
-    tolerance = _draw_decimal(seed, person_code, "fatigue-tolerance", PROFILE_OCCURRENCE,
+    tolerance = _draw_decimal(seed, person_code, "fatigue-tolerance", occurrence,
                               Decimal("0.800"), Decimal("0.950"), Decimal("0.001"))
     # Triangular 5-10 hour distribution, mode 9 hours, with a versioned stable draw.
     u = Decimal(_stable_integer(seed, person_code, "sleep-recovery-duration",
-                                PROFILE_OCCURRENCE, 1_000_000)) / 1_000_000
+                                occurrence, 1_000_000)) / 1_000_000
     hours = (Decimal(5) + (u * 20).sqrt()) if u < Decimal("0.8") else (
         Decimal(10) - ((1 - u) * 5).sqrt()
     )
@@ -116,19 +116,32 @@ def next_sleep_review(person, at: int) -> int | None:
     return at + crossing if crossing is not None else None
 
 
+def next_person_fatigue_boundary(person, at: int) -> int | None:
+    review_at = next_sleep_review(person, at)
+    if person.role != Person.Role.STAFF:
+        return review_at
+    from world.codex import StaffDutyStateName, staff_duty_context
+    _, duty_state, remaining_shift = staff_duty_context(person.staff_schedule_code, at)
+    if duty_state == StaffDutyStateName.OFF_SHIFT:
+        return review_at
+    shift_end = at + remaining_shift
+    if review_at is None or review_at <= shift_end:
+        return shift_end
+    return review_at
+
+
 def sync_person_fatigue_timers(runtime, run) -> None:
-    """Project each eligible guest's next threshold or deferral into SimPy."""
-    from world.models import Person
+    """Project each profiled person's next threshold or shift boundary into SimPy."""
     active = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
     timers = {}
-    for guest in run.people.filter(role=Person.Role.GUEST).order_by("code"):
-        if guest.pk in active:
+    for person in run.people.exclude(fatigue_growth_per_hour__isnull=True).order_by("code"):
+        if person.pk in active:
             continue
-        due_at = next_sleep_review(guest, run.simulation_time)
+        due_at = next_person_fatigue_boundary(person, run.simulation_time)
         if due_at is not None and due_at > run.simulation_time:
-            timers[guest.pk] = due_at
+            timers[person.pk] = due_at
     runtime.replace_person_fatigue_timers(timers)
 
 
@@ -158,11 +171,13 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
     option_id = choice.answer["answer"]["option_id"]
     packet_options = choice.packet.get("options", ())
     option = next((item for item in packet_options if item.get("id") == option_id), None)
+    destination = sleep_location_for(person)
     if (option is None or option_id not in ("sleep:natural", "sleep:nap")
-            or person.fatigue_recovery_seconds is None or not sleep_route_available(person)):
+            or person.fatigue_recovery_seconds is None or destination is None
+            or not sleep_route_available(person)):
         raise ValueError("sleep option is no longer feasible")
     if person.fatigue_growth_per_hour is None or person.fatigue_tolerance is None:
-        raise ValueError("guest has no persisted fatigue profile")
+        raise ValueError("person has no persisted fatigue profile")
     if V3SleepEpisode.objects.filter(
             person=person,
             status__in=(V3SleepEpisode.Status.TRAVELLING,
@@ -171,13 +186,10 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
         raise ValueError("guest already has an active sleep episode")
     if not sleep_choice_due(person, run.simulation_time):
         raise ValueError("guest fatigue is below the current rest decision boundary")
-    assignment = V3GuestRoomAssignment.objects.select_for_update().get(
-        run=run, person=person,
-    )
     from world.v3.restaurant import _shortest_route
-    route, travel_seconds = _shortest_route(run, person.location_id, assignment.room_id)
+    route, travel_seconds = _shortest_route(run, person.location_id, destination.pk)
     if route is None:
-        raise ValueError("assigned bedroom is unreachable")
+        raise ValueError("sleep destination is unreachable")
     selected_at = run.simulation_time
     arrival_at = selected_at + travel_seconds
     fatigue_at_arrival_value, fatigue_at_arrival_remainder = grow_fatigue(
@@ -193,6 +205,7 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
         raise ValueError("sleep forecast no longer matches frozen choice")
     episode = V3SleepEpisode.objects.create(
         run=run, person=person, active_person=person, choice=choice, kind=kind,
+        return_location=(person.location if person.role == Person.Role.STAFF else None),
         status=(V3SleepEpisode.Status.TRAVELLING if travel_seconds
                 else V3SleepEpisode.Status.SLEEPING),
         selected_at=selected_at,
@@ -204,7 +217,8 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
                      wake_at < arrival_at + int(fatigue_at_arrival * person.fatigue_recovery_seconds)
                      else "refreshed"),
         initial_fatigue_remainder=person.fatigue_growth_remainder,
-        dnd_was_enabled=assignment.do_not_disturb,
+        dnd_was_enabled=(person.v3_room_assignment.do_not_disturb
+                         if person.role == Person.Role.GUEST else False),
     )
     from world.v3.events import append_event
     append_event(run, "v3.sleep.chosen", at=selected_at, person_id=person.pk,
@@ -215,9 +229,11 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
     if not travel_seconds:
         person.fatigue_growth_remainder = 0
         person.save(update_fields=["fatigue_growth_remainder"])
-        if not assignment.do_not_disturb:
-            assignment.do_not_disturb = True
-            assignment.save(update_fields=["do_not_disturb"])
+        if person.role == Person.Role.GUEST:
+            assignment = V3GuestRoomAssignment.objects.select_for_update().get(run=run, person=person)
+            if not assignment.do_not_disturb:
+                assignment.do_not_disturb = True
+                assignment.save(update_fields=["do_not_disturb"])
         append_event(run, "v3.sleep.started", at=selected_at, person_id=person.pk,
                      actors=(person.code,), location_id=person.location_id,
                      payload={"episode_id": episode.pk, "wake_predicted_at": wake_at})
@@ -256,6 +272,9 @@ def settle_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
                          - Decimal(elapsed) / Decimal(episode.recovery_seconds))
     person.fatigue_growth_remainder = 0
     fields = ["fatigue", "fatigue_growth_remainder"]
+    if person.role == Person.Role.STAFF and episode.return_location_id is not None:
+        person.location_id = episode.return_location_id
+        fields.append("location")
     if (episode.kind == V3SleepEpisode.Kind.NAP and episode.wake_reason == "nap_cap"
             and person.fatigue_tolerance is not None
             and person.fatigue >= person.fatigue_tolerance):
@@ -264,10 +283,10 @@ def settle_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
         person.pressure_deferrals = state
         fields.append("pressure_deferrals")
     person.save(update_fields=fields)
-    assignment = V3GuestRoomAssignment.objects.select_for_update().get(
+    assignment = (V3GuestRoomAssignment.objects.select_for_update().filter(
         run=run, person=person,
-    )
-    if assignment.do_not_disturb != episode.dnd_was_enabled:
+    ).first() if person.role == Person.Role.GUEST else None)
+    if assignment is not None and assignment.do_not_disturb != episode.dnd_was_enabled:
         assignment.do_not_disturb = episode.dnd_was_enabled
         assignment.save(update_fields=["do_not_disturb"])
     episode.status = V3SleepEpisode.Status.COMPLETE
@@ -298,23 +317,25 @@ def arrive_for_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
         episode.arrival_due_at = None
         episode.save(update_fields=["status", "active_person", "arrival_due_at"])
         return episode
-    assignment = V3GuestRoomAssignment.objects.select_for_update().get(
-        run=run, person=person,
-    )
+    destination = sleep_location_for(person)
+    if destination is None:
+        raise ValueError("sleep destination is no longer available")
     from world.v3.restaurant import _shortest_route
-    route, _ = _shortest_route(run, person.location_id, assignment.room_id)
+    route, _ = _shortest_route(run, person.location_id, destination.pk)
     if route is None or route != episode.route:
         episode.status = V3SleepEpisode.Status.CANCELLED
         episode.active_person = None
         episode.arrival_due_at = None
         episode.save(update_fields=["status", "active_person", "arrival_due_at"])
         return episode
-    person.location_id = assignment.room_id
+    person.location_id = destination.pk
     person.save(update_fields=["location"])
-    episode.dnd_was_enabled = assignment.do_not_disturb
-    if not assignment.do_not_disturb:
-        assignment.do_not_disturb = True
-        assignment.save(update_fields=["do_not_disturb"])
+    if person.role == Person.Role.GUEST:
+        assignment = V3GuestRoomAssignment.objects.select_for_update().get(run=run, person=person)
+        episode.dnd_was_enabled = assignment.do_not_disturb
+        if not assignment.do_not_disturb:
+            assignment.do_not_disturb = True
+            assignment.save(update_fields=["do_not_disturb"])
     episode.sleep_started_at = at
     episode.arrival_due_at = None
     effective_at_arrival = effective_fatigue(person.fatigue,
@@ -337,18 +358,31 @@ def arrive_for_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
 
 
 def sleep_route_available(person) -> bool:
-    assignment = room_assignment_for(person)
-    if assignment is None or assignment.run_id != person.run_id:
+    destination = sleep_location_for(person)
+    if destination is None:
         return False
     from world.models import V3HousekeepingVisit
-    if V3HousekeepingVisit.objects.filter(
-            run_id=person.run_id, obligation__room_id=assignment.room_id,
+    if person.role == Person.Role.GUEST and V3HousekeepingVisit.objects.filter(
+            run_id=person.run_id, obligation__room_id=destination.pk,
             status__in=(V3HousekeepingVisit.Status.CLEANING,
                         V3HousekeepingVisit.Status.EXITING)).exists():
         return False
     from world.v3.restaurant import _shortest_route
-    route, _ = _shortest_route(person.run, person.location_id, assignment.room_id)
+    route, _ = _shortest_route(person.run, person.location_id, destination.pk)
     return route is not None
+
+
+def sleep_location_for(person):
+    if person.role == Person.Role.GUEST:
+        assignment = room_assignment_for(person)
+        return assignment.room if assignment is not None and assignment.run_id == person.run_id else None
+    if person.role == Person.Role.STAFF:
+        from world.codex import StaffDutyStateName, staff_duty_context
+        _, duty_state, _ = staff_duty_context(person.staff_schedule_code, person.run.simulation_time)
+        if duty_state != StaffDutyStateName.OFF_SHIFT:
+            return None
+        return person.run.locations.filter(code="staffroom").first()
+    return None
 
 
 def room_assignment_for(person):

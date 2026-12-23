@@ -14,9 +14,10 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 44
+CONTRACT_VERSION = 45
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
+STAFF_SLEEP_CONTRACT_VERSION = 45
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -2604,16 +2605,29 @@ class DecisionPacket(TypedModel):
                     PressureName.FATIGUE,
                     self.pressure_definitions[PressureName.FATIGUE].offers_at,
                 )
-                if (self.person.role != "guest"
+                if self.person.role == "guest":
+                    destination = self.person.personal_room_code
+                    eligible = destination is not None
+                elif (self.person.role == "staff"
+                      and self.contract_version >= STAFF_SLEEP_CONTRACT_VERSION):
+                    destination = "staffroom"
+                    eligible = (
+                        self.person.staff_profile is not None
+                        and self.person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                    )
+                else:
+                    destination = None
+                    eligible = False
+                if (not eligible
                         or option.activity_code != ActivityName.SLEEP.value
                         or option.intention_code != IntentionName.REST
-                        or option.target_location_id != self.person.personal_room_code
+                        or option.target_location_id != destination
                         or option.expected_wake_at is None
                         or option.expected_wake_at <= self.simulation_time
                         or option.travel_seconds is None
                         or not option.expected_wake_label
                         or self.person.needs.get(PressureName.FATIGUE.value, 0) < fatigue_tolerance):
-                    raise ValueError("sleep choice must match this fatigued guest's predicted room rest")
+                    raise ValueError("sleep choice must match this fatigued person's eligible rest destination")
                 continue
             if isinstance(option, MealSeatWaitOption):
                 continue

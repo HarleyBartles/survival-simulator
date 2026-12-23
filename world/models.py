@@ -1016,6 +1016,10 @@ class V3SleepEpisode(models.Model):
         Person, null=True, blank=True, on_delete=models.CASCADE,
         related_name="active_v3_sleep_episode",
     )
+    return_location = models.ForeignKey(
+        Location, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="v3_sleep_return_episodes",
+    )
     choice = models.OneToOneField("V3ChoiceRequest", on_delete=models.PROTECT,
                                   related_name="sleep_episode")
     kind = models.CharField(max_length=12, choices=Kind.choices)

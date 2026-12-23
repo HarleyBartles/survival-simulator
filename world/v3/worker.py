@@ -8,6 +8,7 @@ from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import (
     apply_cook_choice, apply_guest_choice, apply_ready_meal_choice,
     freeze_cook_choice, freeze_guest_choice, freeze_ready_meal_choice,
+    freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
     next_choice_available,
 )
@@ -152,6 +153,15 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
             choice = freeze_restaurant_wait_choice(run.pk, wait_order.pk)
     if choice is None:
+        pending_staff = V3ChoiceRequest.objects.filter(
+            run=run, person__role=Person.Role.STAFF,
+            status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
+            source_revision=run.revision,
+        ).order_by("created_at", "person__code")
+        choice = next((candidate for candidate in pending_staff
+                       if any(item.get("kind") in {"sleep_choice", "pressure_deferral"}
+                              for item in candidate.packet.get("options", ()))), None)
+    if choice is None:
         ready_order = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.READY,
             person__location__code="restaurant",
@@ -181,8 +191,15 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                                            V3RestaurantOrder.Status.READY),
                            ).exists())), None)
         if guest is None:
-            return None
-        choice = freeze_guest_choice(run.pk, guest.pk)
+            staff = next((person for person in Person.objects.filter(
+                run=run, role=Person.Role.STAFF,
+            ).select_related("location").order_by("code")
+                          if staff_personal_choice_due(person, run.simulation_time)), None)
+            if staff is None:
+                return None
+            choice = freeze_staff_personal_choice(run.pk, staff.pk)
+        else:
+            choice = freeze_guest_choice(run.pk, guest.pk)
     resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id, fencing_generation=fencing_generation)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
     is_consumption = any(
