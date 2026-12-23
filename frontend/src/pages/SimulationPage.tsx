@@ -76,7 +76,7 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
 }
 
 function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHousekeepingResponse,
-  onHousekeepingStop, busy }: {
+  busy }: {
   person?: SimulationRun['people'][number]
   detail: PersonDetail | null
   onClose: () => void
@@ -84,7 +84,6 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
   onDetailUpdate: (updater: React.SetStateAction<PersonDetail | null>) => void
   onHousekeepingResponse: (visitId: number, personId: number,
     response: 'allow' | 'refuse' | 'ignore') => Promise<void>
-  onHousekeepingStop: (visitId: number, personId: number) => Promise<void>
   busy: boolean
 }) {
   const queryClient = useQueryClient()
@@ -269,10 +268,8 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
               disabled={busy}>Ignore for now</button>
           </div>}
         {roomVisit.role === 'occupant' && roomVisit.response === 'cleaning'
-          && roomVisitId !== undefined && roomVisitPersonId !== undefined && <div className="room-visit-actions">
-            <span>Cleaning is underway in your room. You can ask the housekeeper to leave.</span>
-            <button onClick={() => onHousekeepingStop(roomVisitId, roomVisitPersonId)}
-              disabled={busy}>Ask housekeeper to leave</button>
+          && <div className="room-visit-actions">
+            <span>Cleaning is underway. Your guest's next person choice can ask the housekeeper to leave or let them finish. Use Resolve next person choice to apply it.</span>
           </div>}
         {roomVisit.role === 'occupant' && roomVisit.response === 'exiting'
           && <span>The housekeeper is leaving. Your room is available after they exit.</span>}
@@ -304,7 +301,6 @@ interface SimulationPageProps {
   advance: () => Promise<void>
   respondToRoomVisit: (visitId: number, personId: number,
     response: 'allow' | 'refuse' | 'ignore') => Promise<void>
-  stopRoomVisit: (visitId: number, personId: number) => Promise<void>
   error: string
   setError: Dispatch<SetStateAction<string>>
   freshClaimedDecisions: Decision[]
@@ -336,7 +332,7 @@ interface SimulationPageProps {
 }
 export default function SimulationPage(props: SimulationPageProps) {
   const { run, createRun, busy, provider, providerBlocked, runProviderDefinition,
-    playing, setPlaying, pendingCount, resolve, advance, respondToRoomVisit, stopRoomVisit,
+    playing, setPlaying, pendingCount, resolve, advance, respondToRoomVisit,
     error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
@@ -572,7 +568,7 @@ export default function SimulationPage(props: SimulationPageProps) {
         <aside className="side-column">
           <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} person={selectedPerson}
             detail={selectedPersonDetail} onDetailUpdate={updatePersonDetail}
-            onHousekeepingResponse={respondToRoomVisit} onHousekeepingStop={stopRoomVisit}
+            onHousekeepingResponse={respondToRoomVisit}
             busy={busy} onClose={closePerson} />
         </aside>
       </div>

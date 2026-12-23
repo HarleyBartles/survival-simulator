@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getV3RunSetup,
   advanceRun, createRun, listDecisionProviders, listRuns, requestJson,
-  respondToHousekeeping, stopHousekeeping } from './simulationApi'
+  respondToHousekeeping } from './simulationApi'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -40,23 +40,6 @@ test('housekeeping response is sent as an idempotent fenced resolve command', as
     method: 'POST',
     body: JSON.stringify({ action: 'housekeeping_consent', visit_id: 19, person_id: 71, response: 'allow' }),
     headers: expect.objectContaining({ 'Idempotency-Key': 'housekeeping-idempotency' }),
-  }))
-})
-
-test('guest stop request keeps its visit-scoped idempotency key', async () => {
-  const fetchMock = vi.fn()
-    .mockResolvedValueOnce(jsonResponse({ command_id: 'h-2', status: 'queued', created: true }))
-    .mockResolvedValueOnce(jsonResponse({ command_id: 'h-2', status: 'complete',
-      result: { visit_status: 'exiting' }, error_code: null }))
-  vi.stubGlobal('fetch', fetchMock)
-  vi.stubGlobal('crypto', { randomUUID: () => 'stop-idempotency' })
-
-  await expect(stopHousekeeping(51, 19, 71)).resolves.toEqual({ visit_status: 'exiting' })
-
-  expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs/51/resolve/', expect.objectContaining({
-    method: 'POST',
-    body: JSON.stringify({ action: 'housekeeping_stop', visit_id: 19, person_id: 71 }),
-    headers: expect.objectContaining({ 'Idempotency-Key': 'stop-idempotency' }),
   }))
 })
 

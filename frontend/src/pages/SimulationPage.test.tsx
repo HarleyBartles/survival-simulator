@@ -81,7 +81,6 @@ const pageProps = {
   resolve: vi.fn(async () => {}),
   advance: vi.fn(async () => {}),
   respondToRoomVisit: vi.fn(async () => {}),
-  stopRoomVisit: vi.fn(async () => {}),
   error: '',
   setError: vi.fn(),
   freshClaimedDecisions: [],
@@ -165,9 +164,7 @@ test('an occupant can answer the visible v3 housekeeping request from the person
   queryClient.clear()
 })
 
-test('a guest can ask a cleaner to leave while cleaning is underway', async () => {
-  const user = userEvent.setup()
-  const stopRoomVisit = vi.fn(async () => {})
+test('a guest sees the D1 response path while a cleaner is in the room', async () => {
   const v3Person = {
     ...person,
     room_visit: {
@@ -178,12 +175,12 @@ test('a guest can ask a cleaner to leave while cleaning is underway', async () =
   }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={queryClient}>
-    <PersonDetailHarness {...pageProps} selectedPerson={v3Person} stopRoomVisit={stopRoomVisit} />
+    <PersonDetailHarness {...pageProps} selectedPerson={v3Person} />
   </QueryClientProvider>)
 
-  await user.click(screen.getByRole('button', { name: 'Ask housekeeper to leave' }))
-
-  expect(stopRoomVisit).toHaveBeenCalledWith(19, 71)
+  expect(screen.getByText(/Your guest's next person choice can ask the housekeeper to leave or let them finish/)).toBeVisible()
+  expect(screen.getByText(/Use Resolve next person choice to apply it/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Ask housekeeper to leave' })).not.toBeInTheDocument()
   queryClient.clear()
 })
 

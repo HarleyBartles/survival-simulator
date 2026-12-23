@@ -420,12 +420,6 @@ export function respondToHousekeeping(runId: number, visitId: number, personId: 
   }, `housekeeping-${visitId}-${personId}-${response}`)
 }
 
-export function stopHousekeeping(runId: number, visitId: number, personId: number): Promise<Record<string, unknown>> {
-  return runCommand(runId, 'resolve', {
-    action: 'housekeeping_stop', visit_id: visitId, person_id: personId,
-  }, `housekeeping-stop-${visitId}-${personId}`)
-}
-
 export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {
   return requestJson(`/api/runs/${runId}/people/${personId}/?history=bounded`, isPersonDetail)
 }
