@@ -38,7 +38,6 @@ from world.codex import (
     StaffDutyStateName,
     StaffJobName,
     StaffProfile,
-    StaffSupervisor,
     StaffWorkActionName,
     StaffWorkCommitmentName,
     StaffWorkName,
@@ -383,7 +382,7 @@ def staff_meal_choice_due(staff: Person, at: int) -> bool:
 def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
     """Freeze eligible kitchen demand for one on-duty cook's D1 decision."""
     run = Run.objects.get(pk=run_id)
-    cook = Person.objects.select_related("location", "supervisor").filter(
+    cook = Person.objects.select_related("location").filter(
         pk=cook_id, run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
     ).first()
     if cook is None or cook.location.code != "kitchen":
@@ -402,13 +401,9 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
     remaining_shift = shift_end - run.simulation_time
     job = StaffJobName(cook.job_code)
     job_definition = STAFF_JOB_DEFINITIONS[job]
-    supervisor = StaffSupervisor(
-        id=cook.supervisor.code, name=cook.supervisor.name,
-        job_code=StaffJobName(cook.supervisor.job_code),
-    )
     profile = StaffProfile(
         job_code=job, title=job_definition.title, department=job_definition.department,
-        reports_to=supervisor, schedule_code=StaffScheduleName(cook.staff_schedule_code),
+        schedule_code=StaffScheduleName(cook.staff_schedule_code),
         shift_code=schedule.shift, duty_state=StaffDutyStateName.ON_SHIFT,
         remaining_shift_seconds=remaining_shift,
         break_start_seconds=schedule.break_start_seconds,
@@ -472,7 +467,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
     from world.v3.housekeeping import eligible_room_obligations, housekeeper_is_available
 
     run = Run.objects.get(pk=run_id)
-    housekeeper = Person.objects.select_related("location", "supervisor").filter(
+    housekeeper = Person.objects.select_related("location").filter(
         pk=housekeeper_id, run=run, role=Person.Role.STAFF,
         job_code=StaffJobName.HOUSEKEEPER.value,
     ).first()
@@ -492,15 +487,11 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
         raise DecisionError("no_housekeeping_demand", "There are no due reachable rooms awaiting cleaning")
     schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(housekeeper.staff_schedule_code)]
     remaining_shift = _shift_end(housekeeper.staff_schedule_code, run.simulation_time) - run.simulation_time
-    supervisor = StaffSupervisor(
-        id=housekeeper.supervisor.code, name=housekeeper.supervisor.name,
-        job_code=StaffJobName(housekeeper.supervisor.job_code),
-    )
     profile = StaffProfile(
         job_code=StaffJobName.HOUSEKEEPER,
         title=STAFF_JOB_DEFINITIONS[StaffJobName.HOUSEKEEPER].title,
         department=STAFF_JOB_DEFINITIONS[StaffJobName.HOUSEKEEPER].department,
-        reports_to=supervisor, schedule_code=StaffScheduleName(housekeeper.staff_schedule_code),
+        schedule_code=StaffScheduleName(housekeeper.staff_schedule_code),
         shift_code=schedule.shift, duty_state=StaffDutyStateName.ON_SHIFT,
         remaining_shift_seconds=remaining_shift,
         break_start_seconds=schedule.break_start_seconds,

@@ -317,9 +317,9 @@ class StaffMealEligibilityTests(TestCase):
 
         choice = freeze_ready_meal_choice(run.pk, cook.pk)
 
-        self.assertEqual(choice.packet["contract_version"], 47)
+        self.assertEqual(choice.packet["contract_version"], 48)
         self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
-        historical = dict(choice.packet, contract_version=46)
+        historical = dict(choice.packet, contract_version=47)
         historical["person"]["staff_profile"]["reports_to"] = {
             "id": "staff-head-chef", "name": "Head chef", "job_code": "head_chef",
         }

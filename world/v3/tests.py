@@ -299,7 +299,8 @@ class V3RunCreationTests(TestCase):
             post.return_value.json.return_value = {"response": "{}"}
             request_scene(facts)
         prompt = post.call_args.kwargs["json"]["prompt"]
-        self.assertIn("Hotel manager is your direct supervisor; you report to them.", prompt)
+        self.assertIsNone(profile["reports_to"])
+        self.assertNotIn("Hotel manager is your direct supervisor", prompt)
         self.assertNotIn("Hotel manager reports to you", prompt)
         from world.v3.narrator_contract import NarratorOutput
         report_claim = NarratorOutput(
@@ -311,6 +312,16 @@ class V3RunCreationTests(TestCase):
         )
         with self.assertRaisesRegex(ValueError, "narrated report is not present in the owner evidence"):
             report_claim.render_for(facts)
+        from world.codex import StaffJobName, StaffSupervisor
+        supervised_profile = facts.person.staff_profile.model_copy(update={
+            "reports_to": StaffSupervisor(
+                id=housekeeper.supervisor.code, name=housekeeper.supervisor.name,
+                job_code=StaffJobName(housekeeper.supervisor.job_code),
+            ),
+        })
+        supervised_facts = facts.model_copy(update={
+            "person": facts.person.model_copy(update={"staff_profile": supervised_profile}),
+        })
         supervisor_reversal = NarratorOutput(
             scene="You are a housekeeper on shift. Hotel manager reports to you.",
             knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
@@ -318,7 +329,7 @@ class V3RunCreationTests(TestCase):
             question="What do you do?",
         )
         with self.assertRaisesRegex(ValueError, "staff supervisor direction is reversed"):
-            supervisor_reversal.render_for(facts)
+            supervisor_reversal.render_for(supervised_facts)
         _, rendered = _parse({
             "done": True,
             "done_reason": "stop",
@@ -2491,8 +2502,11 @@ class V3RestaurantTests(TestCase):
         cook = run.people.get(staff_schedule_code="overnight_cook_early")
         owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
+            frozen = freeze_cook_choice(run.pk, cook.pk)
+            self.assertEqual(frozen.packet["contract_version"], 48)
+            self.assertIsNone(frozen.packet["person"]["staff_profile"]["reports_to"])
             answered = resolve_frozen_choice(
-                freeze_cook_choice(run.pk, cook.pk).pk,
+                frozen.pk,
                 owner_id=owner.owner_id, fencing_generation=owner.generation,
             )
         finally:
