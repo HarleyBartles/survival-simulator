@@ -85,6 +85,7 @@ class StaffMealEligibilityTests(TestCase):
         self.assertIn("meal:standard", option_ids)
         self.assertNotIn("sleep:natural", option_ids)
         self.assertIn("defer:hunger", option_ids)
+        self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
 
     def test_simultaneous_staff_hunger_and_fatigue_use_competing_intentions(self):
         from world.v3.choices import freeze_staff_personal_choice
@@ -296,3 +297,30 @@ class StaffMealEligibilityTests(TestCase):
         arrive_from_travel(order.pk, order.arrival_due_at)
         returned = run.events.get(kind="v3.restaurant.staff_returned_to_work_location", person=manager)
         self.assertEqual(returned.payload["choice_request_id"], choice.pk)
+
+    def test_staff_ready_meal_packet_does_not_require_direct_supervisor(self):
+        from world.codex import DecisionPacket
+        from world.models import V3RestaurantOrder
+        from world.v3.choices import freeze_ready_meal_choice
+
+        run = create_run(HotelStart("staff-ready-meal-supervisor", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=20261270))
+        cook = run.people.filter(job_code="cook").order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        cook.location = restaurant
+        cook.save(update_fields=["location"])
+        V3RestaurantOrder.objects.create(
+            run=run, person=cook, arrival_order=1, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 600, meal_choice="standard",
+            status=V3RestaurantOrder.Status.READY,
+        )
+
+        choice = freeze_ready_meal_choice(run.pk, cook.pk)
+
+        self.assertEqual(choice.packet["contract_version"], 47)
+        self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
+        historical = dict(choice.packet, contract_version=46)
+        historical["person"]["staff_profile"]["reports_to"] = {
+            "id": "staff-head-chef", "name": "Head chef", "job_code": "head_chef",
+        }
+        self.assertEqual(DecisionPacket.model_validate(historical).contract_version, 46)

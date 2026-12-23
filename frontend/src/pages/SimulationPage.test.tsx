@@ -80,6 +80,8 @@ const pageProps = {
   pendingCount: 0,
   resolve: vi.fn(async () => {}),
   advance: vi.fn(async () => {}),
+  transitionRun: vi.fn(async () => {}),
+  commandProgress: null as 'queued' | 'running' | null,
   respondToRoomVisit: vi.fn(async () => {}),
   error: '',
   setError: vi.fn(),
@@ -129,6 +131,37 @@ test('a v3 person choice is resolved before the next SimPy boundary', async () =
 
   expect(resolve).toHaveBeenCalledOnce()
   expect(advance).not.toHaveBeenCalled()
+})
+
+test('a paused v3 Run exposes durable resume and disables auto-advance', async () => {
+  const user = userEvent.setup()
+  const transitionRun = vi.fn(async () => {})
+  const v3Run = { ...run, execution_version: 'v3', status: 'paused',
+    worker_lease: { status: 'unclaimed', heartbeat_at: null, expires_at: null } } as SimulationRun
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={v3Run} transitionRun={transitionRun} commandProgress="queued" />
+  </QueryClientProvider>)
+
+  expect(screen.getByRole('button', { name: 'Resume Run' })).toBeEnabled()
+  expect(screen.getByText('worker lease unclaimed')).toBeInTheDocument()
+  expect(screen.getByText('lifecycle command queued')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /Auto-advance simulation/ })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Resume Run' }))
+  expect(transitionRun).toHaveBeenCalledOnce()
+})
+
+test('an ended observation window labels the explicit clear-and-continue action', () => {
+  const v3Run = { ...run, execution_version: 'v3', status: 'paused',
+    observation_window_ended: true } as SimulationRun
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={v3Run} />
+  </QueryClientProvider>)
+
+  expect(screen.getByRole('button', { name: 'Continue without observation end' })).toBeEnabled()
 })
 
 test('historical run snapshots keep the simulation controls read only', () => {

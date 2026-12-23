@@ -8,6 +8,7 @@ import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
 import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
   getPersonDetail, getRun, getV3RunSetup, listDecisionProviders, listRuns,
+  pauseRun as pauseRunRequest, resumeRun as resumeRunRequest,
   resolveRun as resolveRunRequest, respondToHousekeeping } from './app/simulationApi'
 import type { EventHistory, EventPlayback, PersonDetail, SimulationRun } from './app/simulationTypes'
 
@@ -37,6 +38,7 @@ export default function App() {
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
+  const [commandProgress, setCommandProgress] = useState<'queued' | 'running' | null>(null)
   const [eventPlayback, setEventPlayback] = useState<EventPlayback>({
     runId: null, events: [], cursorSequence: null, playing: false,
   })
@@ -180,6 +182,24 @@ export default function App() {
       await loadRun(run.id)
     } catch (reason: unknown) { setError(errorMessage(reason)) }
     finally { setBusy(false) }
+  }
+
+  const transitionRun = async () => {
+    if (!run) return
+    const activeRun = run
+    setBusy(true); setError(''); setPlaying(false)
+    try {
+      const onProgress = (status: 'queued' | 'running') => setCommandProgress(status)
+      setCommandProgress('queued')
+      if (activeRun.status === 'paused') {
+        await resumeRunRequest(
+          activeRun.id, activeRun.observation_window_ended ? null : undefined, onProgress,
+        )
+      }
+      else await pauseRunRequest(activeRun.id, onProgress)
+      await loadRun(activeRun.id)
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
+    finally { setBusy(false); setCommandProgress(null) }
   }
 
   const respondToRoomVisit = async (visitId: number, personId: number,
@@ -340,6 +360,8 @@ export default function App() {
   const simulationPage = <SimulationPage
     run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
     runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying}
+    transitionRun={transitionRun}
+    commandProgress={commandProgress}
     pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
     respondToRoomVisit={respondToRoomVisit}
     freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}

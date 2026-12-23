@@ -161,6 +161,9 @@ function isPlaybackEvent(value: unknown): value is PlaybackEvent {
 function isSimulationRun(value: unknown): value is SimulationRun {
   return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
     && isOptional(item.execution_version, isString)
+    && isOptional(item.worker_lease, (lease) => hasFields(lease, (record) =>
+      ['unclaimed', 'active', 'expired'].includes(String(record.status))
+      && isStringOrNull(record.heartbeat_at) && isStringOrNull(record.expires_at)))
     && isOptional(item.available_person_choice, (choice) => typeof choice === 'boolean')
     && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
     && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds)
@@ -375,7 +378,8 @@ function clearPendingRunCommandKey(storageKey: string, key: string): void {
 }
 
 async function runCommand(runId: number, action: string, payload: Record<string, unknown> = {},
-                          keySuffix = action): Promise<Record<string, unknown>> {
+                          keySuffix = action,
+                          onProgress?: (status: 'queued' | 'running') => void): Promise<Record<string, unknown>> {
   const storageKey = runCommandStorageKey(runId, keySuffix)
   const idempotencyKey = pendingRunCommandKey(storageKey)
   let submission: RunCommandSubmission
@@ -389,9 +393,11 @@ async function runCommand(runId: number, action: string, payload: Record<string,
     }
     throw error
   }
+  if (submission.status === 'queued' || submission.status === 'running') onProgress?.(submission.status)
   const deadline = Date.now() + 10 * 60 * 1000
   while (Date.now() < deadline) {
     const status = await requestJson(`/api/runs/${runId}/commands/${submission.command_id}/`, isRunCommandStatus)
+    if (status.status === 'queued' || status.status === 'running') onProgress?.(status.status)
     if (status.status === 'complete') {
       clearPendingRunCommandKey(storageKey, idempotencyKey)
       return status.result || {}
@@ -411,6 +417,17 @@ export async function advanceRun(runId: number): Promise<{ no_future_work?: bool
 
 export function resolveRun(runId: number): Promise<Record<string, unknown>> {
   return runCommand(runId, 'resolve')
+}
+
+export function pauseRun(runId: number, onProgress?: (status: 'queued' | 'running') => void): Promise<Record<string, unknown>> {
+  return runCommand(runId, 'pause', {}, 'pause', onProgress)
+}
+
+export function resumeRun(runId: number, observationEndSeconds?: number | null,
+                          onProgress?: (status: 'queued' | 'running') => void): Promise<Record<string, unknown>> {
+  const payload = observationEndSeconds === undefined
+    ? {} : { observation_end_seconds: observationEndSeconds }
+  return runCommand(runId, 'resume', payload, 'resume', onProgress)
 }
 
 export function respondToHousekeeping(runId: number, visitId: number, personId: number,

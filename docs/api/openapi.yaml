@@ -426,13 +426,13 @@ paths:
       - $ref: '#/components/parameters/RunId'
     post:
       operationId: pauseRun
-      summary: Pause a Run
+      summary: Pause a v3 Run at a serialized command boundary
       x-csrf-exempt: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '202':
-          description: Durable pause command receipt.
+          description: Queued durable pause command receipt. The transition is not complete until the command receipt is complete.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RunCommandSubmission' }
@@ -445,7 +445,7 @@ paths:
       - $ref: '#/components/parameters/RunId'
     post:
       operationId: resumeRun
-      summary: Resume a Run and optionally set its observation end
+      summary: Resume a paused v3 Run and optionally set or clear its observation end
       x-csrf-exempt: true
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -457,10 +457,13 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                observation_end_seconds: { type: [integer, 'null'], minimum: 0 }
+                observation_end_seconds:
+                  description: Clear a reached observation end with null, or set a later end. An active end cannot be changed before its boundary.
+                  type: [integer, 'null']
+                  minimum: 0
       responses:
         '202':
-          description: Durable resume command receipt.
+          description: Queued durable resume command receipt. The transition is not complete until the command receipt is complete.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RunCommandSubmission' }
@@ -838,6 +841,17 @@ components:
             definition_version: { type: string, minLength: 1, pattern: '.*\S.*' }
           additionalProperties: false
         status: { type: string }
+        worker_lease:
+          type: object
+          required: [status, heartbeat_at, expires_at]
+          properties:
+            status: { type: string, enum: [unclaimed, active, expired] }
+            heartbeat_at: { type: [string, 'null'], format: date-time }
+            expires_at: { type: [string, 'null'], format: date-time }
+          additionalProperties: false
+          description: Run-scoped lease observation, not proof that a worker process is ready.
+        observation_end_seconds: { type: [integer, 'null'], minimum: 0 }
+        observation_window_ended: { type: boolean }
         simulation_time: { type: integer }
         clock: { type: string }
         seed: { type: [integer, string] }
