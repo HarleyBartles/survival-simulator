@@ -688,6 +688,59 @@ class V3RunCreationTests(TestCase):
 
         self.assertFalse(V3PersonBelief.objects.filter(run=run).exists())
 
+    def test_applied_staff_work_scene_persists_owner_belief_without_changing_work(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
+        from world.v3.narrator_contract import NarratorOutput, narrator_input, narrator_payload
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("housekeeper-belief-application", 28800, 1, 4, 1),
+                         HotelSettings(seed=2905))
+        housekeeper = run.people.get(job_code="housekeeper")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        output = NarratorOutput(
+            scene="You are on shift and considering the available room cleaning work.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What would you like to do?",
+            beliefs=[{
+                "claim": "You expect guests will have been using the rooms today.",
+                "uncertainty": 0.55, "source_ids": ["situation"], "revision_of": None,
+            }],
+        )
+        output.render_for(facts)
+        source_input = narrator_payload(facts)
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+            "owner_person_id": housekeeper.pk, "submission_id": str(submission.pk),
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
+            "narration": output.model_dump(mode="json"),
+        }
+        choice.save(update_fields=["status", "answer", "presentation"])
+
+        applied, visit, _ = apply_housekeeper_choice(choice.pk)
+
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.TRAVELLING)
+        belief = V3PersonBelief.objects.get(origin_choice=choice, owner=housekeeper)
+        self.assertEqual(belief.origin_submission_id, submission.pk)
+        self.assertEqual(belief.source_ids, ["situation"])
+
     def test_recorded_meal_outcome_appears_in_owner_history(self):
         from world.v3.presentation import _recent_history
 
@@ -723,7 +776,7 @@ class V3RunCreationTests(TestCase):
         )
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
-        from world.models import ProviderInvocation, ProviderSubmission
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
         from world.provider_attempt_history import start_current_submission, finish_current_submission
         from world.v3.narrator_contract import narrator_input
         from world.v3.presentation import presentation_for
@@ -743,6 +796,11 @@ class V3RunCreationTests(TestCase):
                 "knowledge": [],
                 "options": [{"id": item.id, "description": item.label} for item in facts.options],
                 "question": "What do you do?",
+                "beliefs": [{
+                    "claim": "You expect your hunger to become harder to ignore if you wait.",
+                    "uncertainty": 0.4, "source_ids": ["situation"], "revision_of": None,
+                }],
+                "retractions": [],
             }),
         }
         first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
@@ -781,18 +839,31 @@ class V3RunCreationTests(TestCase):
                     choice.pk, owner_id=second.owner_id,
                     fencing_generation=second.generation,
                 )
+                applied, _, _ = apply_guest_choice(
+                    choice.pk, owner_id=second.owner_id,
+                    fencing_generation=second.generation,
+                )
         finally:
             second.close()
 
         invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
         submissions = {row.task: row for row in invocation.submissions.all()}
         self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
         self.assertEqual(received_d1, [saved_scene])
+        self.assertEqual(invocation.submissions.count(), 2)
         self.assertEqual(submissions[ProviderSubmission.Task.PERSON_PRESENTATION].owner_generation,
                          first_generation)
         self.assertEqual(submissions[ProviderSubmission.Task.PERSON_DECISION].owner_generation,
                          second.generation)
         self.assertEqual(invocation.owner_generation, second.generation)
+        self.assertEqual(submissions[ProviderSubmission.Task.PERSON_PRESENTATION].status,
+                         ProviderSubmission.Status.ANSWERED)
+        belief = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
+        self.assertEqual(belief.origin_submission_id,
+                         submissions[ProviderSubmission.Task.PERSON_PRESENTATION].pk)
+        self.assertEqual(belief.claim,
+                         "You expect your hunger to become harder to ignore if you wait.")
 
     def test_saved_qwen_scene_and_frozen_d1_share_one_invocation_with_distinct_posts(self):
         from world.models import ProviderInvocation, ProviderSubmission

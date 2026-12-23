@@ -66,6 +66,70 @@ class FatigueModelTests(SimpleTestCase):
 
 
 class SleepHousekeepingInteractionTests(TestCase):
+    def test_applied_sleep_choice_persists_owner_belief_without_changing_nap_mechanics(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.narrator_contract import NarratorOutput, narrator_input, narrator_payload
+        from world.v3.presentation import _packet_digest
+        from world.v3.sleep import apply_sleep_choice
+
+        run = create_run(HotelStart("sleep-belief-application", 8 * 3600, 1, 4, 1),
+                         HotelSettings(seed=448))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.fatigue = Decimal("1.000")
+        guest.save(update_fields=["fatigue"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
+        option = next(item for item in packet.options if item.id == "sleep:nap")
+        facts = narrator_input(packet)
+        output = NarratorOutput(
+            scene="You are tired in your room and considering a short rest.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What would you like to do?",
+            beliefs=[{
+                "claim": "You worry that a short nap may not leave you fully refreshed.",
+                "uncertainty": 0.45, "source_ids": ["situation"], "revision_of": None,
+            }],
+        )
+        output.render_for(facts)
+        source_input = narrator_payload(facts)
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "sleep:nap"}}
+        choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+            "owner_person_id": guest.pk, "submission_id": str(submission.pk),
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
+            "narration": output.model_dump(mode="json"),
+        }
+        choice.save(update_fields=["status", "answer", "presentation"])
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            applied, episode, _ = apply_sleep_choice(
+                choice.pk, owner_id=owner, generation=generation,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(episode.kind, "nap")
+        self.assertEqual(episode.wake_due_at, option.expected_wake_at)
+        belief = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
+        self.assertEqual(belief.origin_submission_id, submission.pk)
+        self.assertEqual(belief.source_ids, ["situation"])
+
     def test_exact_sleep_window_boundaries_freeze_matching_d1_and_narrator_forecasts(self):
         from world.v3.narrator_contract import narrator_input
 

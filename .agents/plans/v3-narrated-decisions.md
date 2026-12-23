@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Status:** Active on `codex/v3-simpy`, refreshed against `a334c140` with v11 grounding and belief-provenance evidence.
+**Status:** Active on `codex/v3-simpy`, refreshed against `89e428ad` with v11 grounding and belief-provenance evidence.
 
 **Goal:** Persist optional, source-bound Qwen beliefs as private person state and deliver them with typed history to later same-person Qwen and D1 choices.
 
@@ -75,12 +75,12 @@
 
 - [x] Prove raw fallback cannot persist a belief even when malformed saved narration, a matching answered submission, and current digests are present; prove answered-but-unapplied proposals have no belief row.
 - [x] Prove invalid Qwen narration and empty belief output create no rows on live Runs 51 and 53; the separate-connection stale Qwen test also proves no row is written after fencing.
-- [ ] Prove Qwen proposals from guest meal, sleep and staff work contexts can be stored without changing choice eligibility or mechanics; only exact typed source IDs persist.
+- [x] Prove typed Qwen proposals from guest meal, sleep and staff work contexts can be stored without changing the selected mechanics; sleep and staff tests assert the nap/visit outcome and exact source IDs.
 - [x] Prove an explicit correction leaves the old text/source/input digest immutable and links the new row; an explicit retraction preserves the old row. The lifecycle test failed when the supersede transition was disabled, then passed after restoration.
 - [x] Prove a valid Qwen-shaped proposal persists with an applied choice and reaches the same person's later frozen packet with its source and uncertainty.
-- [ ] Extend the saved-scene test to restart the worker and prove one Qwen POST, one saved proposal and one belief row after application.
+- [x] Extend the saved-scene recovery test to release and reacquire the Run owner, reuse the saved scene without a second Qwen POST, resolve D1 under the successor, and apply exactly one linked belief row.
 - [x] Exercise a stale Qwen scene writer on a separate MySQL connection: after successor takeover, it cannot persist the scene, belief, Run revision, status, event or answer. Recovery marks the sole started scene submission ambiguous and does not POST Qwen again. Existing independent D1 and committed-snapshot tests cover separate connections on the decision and snapshot paths.
-- [ ] Verify one invocation has exactly one `V3ChoiceRequest` source and separate Qwen and D1 submissions, with owner-generation, source-version and digest rechecks before persistence.
+- [x] Verify one invocation has exactly one `V3ChoiceRequest` source and separate Qwen and D1 submissions. Recovery tests check generation ownership and no repost; persistence checks the current packet digest, exact typed-input digest, private owner metadata and answered Qwen submission before writes.
 
 **Exit:** Applied optional beliefs are durable exactly once under the current fence, and interrupted/stale providers cannot create or revise them.
 
@@ -107,9 +107,11 @@ On current local edits after `a334c140`, applied belief persistence requires `st
 
 Live Run 50 exposed two 4B grounding issues and a custody detail: Qwen v10 produced a correct staff scene naming the Hotel manager as supervisor, while the sole eligible housekeeping option was answered by the engine without a D1 POST. On a later guest choice with two options, Qwen proposed the option reason as a personal belief; the scene and actual System One D1 answer were recorded, but the updated validator now rejects that belief as a current fact. The narrator input intentionally contains no person ID, so the owner fence uses private `owner_person_id` presentation metadata that is not part of the prompt. On v11 Run 51, Qwen 4B again proposed the same current option fact; the real Qwen submission was marked invalid, raw D1 fallback preserved the exact packet, System One answered `meal:standard`, and no belief row was created. This verifies the required failure path with distinct local Qwen and System One submissions.
 
-Prompt construction is now conditional: a guest with no reported evidence receives no report-related instruction, while a staff member receives the direct-supervisor direction sentence. Focused tests inspect both generated prompts, ensure the private owner metadata is absent, and reject a proposed belief that exactly restates an option reason. The v3/sleep/provider-attempt suite passes 98 tests on current local edits; Django checks and migration check pass. Full exact-head CI for these edits remains pending.
+Prompt construction is now conditional: a guest with no reported evidence receives no report-related instruction, while a staff member receives the direct-supervisor direction sentence. Focused tests inspect both generated prompts, ensure the private owner metadata is absent, and reject a proposed belief that exactly restates an option reason. The v3/sleep/provider-attempt suite passes 100 tests on current local edits; Django checks and migration check pass. Full exact-head CI for these edits remains pending.
 
 Current v11 live evidence: owner-isolated MySQL Run 53, guest choice 503, Qwen `qwen3.5:9b` via local Ollama, and System One `d1:3b-v2-32768` via local System One. Qwen returned a grounded second-person scene with an empty belief list, preserving both frozen choices. D1 submitted and selected `meal:standard`; the applied choice persisted owner metadata with no belief rows. This is one successful live scene and is not calibration evidence. Run 51 with Qwen 4B generated a current-option belief and correctly fell back to the unchanged D1 packet. The worktree `.env` was restored to `qwen3.5:4b` after the bounded 9B run, and its worker was stopped.
+The saved-scene recovery test now carries a typed belief through a committed Qwen scene, successor owner recovery and D1 resolution, then applies it once with the original Qwen submission as provenance. Removing the saved narration caused the test to fail because the belief row was absent; the code was restored. New context tests apply typed Qwen-shaped beliefs through a guest meal deferral, daytime nap and staff room-cleaning choice, and assert the expected mechanical outcome and source IDs. Removing the sleep or housekeeper application hook made the respective test fail because no belief row was created; both hooks were restored. These are behavioral test fixtures, not claims that live Qwen proposed beliefs in each context.
+
 ## Stop conditions
 
 - Stop persistence if the belief source cannot be tied to the exact saved owner input and Qwen submission.
