@@ -101,11 +101,11 @@ def create_v3_run(request):
                 "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
         }:
             raise ValueError("settings contain unsupported v3 fields")
-        start = HotelStart(**start_data)
-        preset = resolve_scenario(start.code)
+        preset = resolve_scenario(start_data.get("code"))
         if (preset is None or preset.code != ScenarioName.FIRST_HOTEL
                 or preset.purpose != "product" or "setup" not in preset.audiences):
             raise ValueError("start.code must be a supported v3 product start")
+        start = HotelStart(**start_data)
         settings = HotelSettings(**settings_data)
         run = create_declared_v3_run(start, settings)
         run.provider = provider

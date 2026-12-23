@@ -19,7 +19,7 @@ class ProviderSelectionTests(TestCase):
     def test_new_run_defaults_to_system_one_and_persists_provider(self):
         response = self.client.post(
             reverse("runs:create-v3"), data=json.dumps({
-                "start": {"code": "provider-default", "start_time": 28800,
+                "start": {"code": "first_hotel", "start_time": 28800,
                           "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
                 "settings": {"seed": 4},
             }),
@@ -34,7 +34,7 @@ class ProviderSelectionTests(TestCase):
         response = self.client.post(
             reverse("runs:create-v3"), data=json.dumps({
                 "provider": "invented",
-                "start": {"code": "provider-invalid", "start_time": 28800,
+                "start": {"code": "first_hotel", "start_time": 28800,
                           "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
                 "settings": {"seed": 5},
             }),

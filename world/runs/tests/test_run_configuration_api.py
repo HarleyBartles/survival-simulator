@@ -23,7 +23,7 @@ class RunConfigurationApiTests(TestCase):
 
     def test_v3_create_rejects_unknown_or_tooling_scenario_without_run(self):
         initial_count = Run.objects.count()
-        for code in ("unknown_scenario", "management_coverage_control"):
+        for code in ("unknown_scenario", "management_coverage_control", 9, None, [], {}):
             with self.subTest(code=code):
                 response = self.client.post(
                     reverse("runs:create-v3"),

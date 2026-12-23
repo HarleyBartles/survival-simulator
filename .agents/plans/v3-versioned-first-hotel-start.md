@@ -22,8 +22,8 @@
 
 ## Review Focus
 
-- Unknown and tooling-only start codes must return HTTP 400 before creating a Run; test both and verify no row was created.
-- Two new Runs with different seeds must retain the same scenario code and definition manifest while preserving different effective seed values.
+- Unknown, tooling-only, and malformed start codes must return HTTP 400 before creating a Run; test both and verify no row was created.
+- Two new Runs with different seeds must retain the same scenario code and definition manifest while preserving different effective seed values and otherwise equal effective settings.
 - Old v3 Runs with null manifests must remain readable and unversioned after adding `first_hotel` to the catalog.
 - The setup client must reject malformed or unsupported setup schema versions rather than silently constructing an unpinned Run.
 - The scenario manifest version must not be substituted for `bootstrap_ruleset` or the existing v3 configuration contract.

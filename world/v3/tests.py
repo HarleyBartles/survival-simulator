@@ -1445,6 +1445,29 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(run.people.count(), 9)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
         self.assertEqual(run.v3_guest_room_assignments.count(), 2)
+        self.assertEqual(run.seed, 712)
+        second_response = self.client.post(
+            reverse("runs:create-v3"),
+            data=json.dumps({
+                "start": {
+                    "code": "first_hotel", "start_time": 70000,
+                    "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
+                },
+                "settings": {"seed": 713, "restaurant_tables": 2},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(second_response.status_code, 201, second_response.json())
+        second_run = Run.objects.get(pk=second_response.json()["id"])
+        self.assertEqual(second_run.scenario, run.scenario)
+        self.assertEqual(second_run.scenario_manifest, run.scenario_manifest)
+        self.assertEqual(second_run.seed, 713)
+        self.assertEqual(
+            {key: value for key, value in second_run.v3_configuration["effective_settings"].items()
+             if key != "seed"},
+            {key: value for key, value in run.v3_configuration["effective_settings"].items()
+             if key != "seed"},
+        )
         detail = self.client.get(reverse("runs:detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())
         self.assertEqual(detail.json()["execution_version"], Run.ExecutionVersion.V3)
@@ -1457,14 +1480,15 @@ class V3RunCreationTests(TestCase):
         response = self.client.post(
             reverse("runs:create-v3"),
             data=json.dumps({
-                "start": {"code": "boolean-table-count", "start_time": 70000,
+                "start": {"code": "first_hotel", "start_time": 70000,
                           "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
                 "settings": {"seed": 712, "restaurant_tables": True},
             }),
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(Run.objects.filter(v3_configuration__start__code="boolean-table-count").count(), 0)
+        self.assertIn("restaurant_tables must be an integer", response.json()["message"])
+        self.assertEqual(Run.objects.count(), 0)
 
 
 class V3LifecycleApiTests(TestCase):

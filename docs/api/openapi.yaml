@@ -807,15 +807,28 @@ components:
               additionalProperties: false
           additionalProperties: false
       additionalProperties: false
+    ScenarioManifest:
+      type: object
+      required: [schema_version, scenario_code, definition_version]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        scenario_code: { type: string }
+        definition_version: { type: string, minLength: 1, pattern: '.*\S.*' }
+      additionalProperties: false
     V3Run:
       type: object
-      required: [id, execution_version, scenario, status, simulation_time, clock, seed,
+      required: [id, execution_version, scenario, scenario_manifest, status, simulation_time, clock, seed,
                  bootstrap_ruleset, provider, day, revision, available_person_choice, counts, pending_decisions,
                  people, locations, connections, events, meal_service]
       properties:
         id: { type: integer }
         execution_version: { type: string, const: v3 }
         scenario: { type: string }
+        scenario_manifest:
+          description: Null means this v3 Run has no recorded scenario-definition version.
+          oneOf:
+            - { $ref: '#/components/schemas/ScenarioManifest' }
+            - { type: 'null' }
         status: { type: string }
         simulation_time: { type: integer, minimum: 0 }
         clock: { type: string }
