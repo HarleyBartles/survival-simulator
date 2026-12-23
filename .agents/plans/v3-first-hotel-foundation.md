@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Code base for remaining steps: `09c710ff7423442eea702c551b7f2124cba0484a` (off-shift staff sleep, staff pressure profiles, and recoverable staffroom travel/wake)
+- Code base for remaining steps: `5eb7ad2a0f06c3efb3eff2f316057826d8dc3997` (off-shift staff sleep, staff pressure profiles, and voluntary restaurant meals with durable return and consumption-choice causality)
 
 ## Outcome
 
