@@ -842,6 +842,9 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 order.meal_outcome = "consumed"
                 order.table = None
                 order.save(update_fields=["status", "meal_outcome", "table"])
+                from world.v3.restaurant import allocate_waiters
+
+                allocate_waiters(run, run.simulation_time)
                 from world.v3.events import append_event
 
                 append_event(

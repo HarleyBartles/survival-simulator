@@ -1926,6 +1926,25 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(allocated, [self.waiter.pk])
         self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
 
+    def test_eating_ready_meal_releases_table_to_fifo_waiter(self):
+        from world.v3.choices import apply_ready_meal_choice, freeze_ready_meal_choice
+
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        self.first.status = V3RestaurantOrder.Status.READY
+        self.first.save(update_fields=["status"])
+        choice = freeze_ready_meal_choice(self.run.pk, guest.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"consume:{self.first.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+
+        apply_ready_meal_choice(choice.pk)
+
+        self.waiter.refresh_from_db()
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
+        self.assertIsNotNone(self.waiter.table_id)
+
     def test_preparation_settles_attended_outcome_at_original_due_time(self):
         guest = self.guests[0]
         guest.location = self.run.locations.get(code="restaurant")
