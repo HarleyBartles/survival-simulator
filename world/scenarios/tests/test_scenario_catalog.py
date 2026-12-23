@@ -1,6 +1,6 @@
 from django.test import SimpleTestCase
 
-from world.scenario_catalog import SCENARIO_CATALOG, resolve_scenario
+from world.scenarios.catalog import SCENARIO_CATALOG, resolve_scenario
 from world.scenario_contract import ScenarioName
 
 

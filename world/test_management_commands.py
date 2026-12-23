@@ -9,12 +9,12 @@ from django.test import TestCase
 from world.codex import (HousekeepingDemandEventName, PersonHistoryEventName,
                          StaffWorkEventName, StaffWorkName)
 from world.models import Location, Person, Run, StaffTask, WorldEvent
-from world.scenario import create_storm_hotel_run
+from world.runs.tests.support import create_run
 
 
 class ClearSimulationRunsTests(TestCase):
     def test_command_removes_run_state_without_touching_django_accounts(self):
-        create_storm_hotel_run(person_count=12, seed=20261210, provider="scripted")
+        create_run(person_count=12, seed=20261210, provider="scripted")
         account = get_user_model().objects.create_user(username="operator")
 
         call_command("clear_simulation_runs", yes=True)

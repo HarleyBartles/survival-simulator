@@ -8,7 +8,7 @@ from django.urls import URLPattern, URLResolver, resolve, reverse
 from tools.openapi_contract import load_openapi_document, validate_response
 from world.decision import DecisionError
 from world.models import Run
-from world.scenario import create_storm_hotel_run
+from world.runs.tests.support import create_run
 
 
 class OpenApiRouteInventoryTests(SimpleTestCase):
@@ -181,7 +181,7 @@ class OpenApiResponseContractTests(TestCase):
 
 
     def test_history_query_error_and_as_of_result_match_the_schema(self):
-        run = create_storm_hotel_run(person_count=12, seed=81104, provider="scripted")
+        run = create_run(person_count=12, seed=81104, provider="scripted")
         invalid_history = self.client.get(
             reverse("history:person-history", args=[run.pk, "guest-001", "activities"])
             + "?before_id=2",

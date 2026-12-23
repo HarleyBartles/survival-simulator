@@ -1,6 +1,5 @@
 from django.test import SimpleTestCase
 
-from world import bootstrap
 from world.movement import route_between
 
 
@@ -24,18 +23,6 @@ class RouteBetweenTests(SimpleTestCase):
         }
 
         self.assertEqual(route_between(graph, "origin", "destination"), [
-            {"to": "alpha", "seconds": 1},
-            {"to": "destination", "seconds": 1},
-        ])
-
-    def test_bootstrap_route_uses_the_existing_equal_cost_tie_result(self):
-        graph = {
-            "origin": [("zeta", 1), ("alpha", 1)],
-            "alpha": [("destination", 1)],
-            "zeta": [("destination", 1)],
-        }
-
-        self.assertEqual(bootstrap._route(graph, "origin", "destination"), [
             {"to": "alpha", "seconds": 1},
             {"to": "destination", "seconds": 1},
         ])

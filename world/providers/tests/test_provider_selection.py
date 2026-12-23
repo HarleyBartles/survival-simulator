@@ -12,7 +12,7 @@ from world.provider_attempt_history import (
     ProviderAttemptHistoryError, ProviderAttemptRecorder, reconcile_run_provider_attempts,
 )
 from world.run_runtime_commands import acquire_run_lease
-from world.scenario import create_storm_hotel_run
+from world.runs.tests.support import create_run
 
 
 class ProviderSelectionTests(TestCase):
@@ -45,7 +45,7 @@ class ProviderSelectionTests(TestCase):
         self.assertEqual(response.json()["error"], "invalid_provider")
 
     def test_person_detail_projects_provider_attempts_only_for_the_request_owner(self):
-        run = create_storm_hotel_run(person_count=12, seed=7, provider="scripted")
+        run = create_run(person_count=12, seed=7, provider="scripted")
         owner = run.people.order_by("id").first()
         boundary = Boundary.objects.create(
             run=run, sequence=1, simulation_time=run.simulation_time,
@@ -81,7 +81,11 @@ class ProviderSelectionTests(TestCase):
 
 class HistoricalProviderAttemptTests(TestCase):
     def _legacy_claim(self):
-        run = create_storm_hotel_run(person_count=12, seed=702, provider="system_one")
+        run = create_run(person_count=12, seed=702, provider="system_one")
+        Run.objects.filter(pk=run.pk).update(execution_version=Run.ExecutionVersion.V2,
+                                             provider_attempt_contract_version=1)
+        run.execution_version = Run.ExecutionVersion.V2
+        run.provider_attempt_contract_version = 1
         run.provider_attempt_contract_version = 1
         run.save(update_fields=["provider_attempt_contract_version"])
         person = run.people.order_by("id").first()

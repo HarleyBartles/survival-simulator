@@ -9,20 +9,7 @@ from world.models import (Boundary, DecisionRequest, Evidence, Person,
 from world.knowledge import EvidenceKind
 from world.knowledge.corrections import record_correction
 from world.people.knowledge_reads import _current_evidence_for_people, _knowledge_for_people
-from world.scenario import create_storm_hotel_run
-
-
-def create_run(*args, **kwargs):
-    """Use legacy Runs for direct-service fixtures in this API test module.
-
-    HTTP-created Runs and provider-attempt tests cover the version-1 contract.
-    These fixtures predate runtime ownership and exercise unrelated API/service
-    behavior through direct calls.
-    """
-    run = create_storm_hotel_run(*args, **kwargs)
-    Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
-    run.provider_attempt_contract_version = None
-    return run
+from world.runs.tests.support import create_run
 
 class PersonDetailApiTests(TestCase):
     def test_person_detail_exposes_disputed_current_claim_with_both_sources(self):
@@ -139,10 +126,17 @@ class PersonDetailApiTests(TestCase):
 
     def test_current_claim_batch_is_one_owner_scoped_as_of_query(self):
         run = create_run(person_count=12, seed=20, provider="scripted")
-        expected_people = {"staff-manager", "staff-reception", "staff-reception-2"}
+        expected_people = {"staff-manager", "staff-head-chef", "cook-001"}
         people = list(run.people.filter(code__in=expected_people).order_by("id"))
         self.assertEqual({person.code for person in people}, expected_people)
         self.assertEqual(len(people), 3)
+        Evidence.objects.bulk_create([
+            Evidence(run=run, owner=person, subject_kind="world", subject_code="road",
+                     predicate="status", value="closed", kind=EvidenceKind.REPORTED.value,
+                     source="boundary_report", learned_at=run.simulation_time,
+                     effective_at=run.simulation_time)
+            for person in people
+        ])
 
         with self.assertNumQueries(1):
             claims = _current_evidence_for_people(run, people, run.simulation_time)

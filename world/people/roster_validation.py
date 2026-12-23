@@ -17,6 +17,8 @@ from world.codex import (
 from world.run_schedule import RunSchedule, resolve_run_schedule
 from world.scenario_contract import SECONDS_PER_DAY
 
+LEGACY_V2_POPULATION_LIMIT = 112
+
 
 class StaffRosterEntry(TypedModel):
     code: StrictStr = Field(min_length=1, max_length=80)
@@ -308,8 +310,6 @@ def analyze_staff_roster(roster, schedule=None, staff_room_count=None):
             )
         )
 
-    from world.scenario import MAX_SUPPORTED_PERSON_COUNT
-
     room_count_fits = (type(resolved_staff_room_count) is int
                        and 0 <= resolved_staff_room_count <= 32767
                        and (guest_count + resolved_staff_room_count + 19) // 20 <= 32767)
@@ -333,8 +333,8 @@ def analyze_staff_roster(roster, schedule=None, staff_room_count=None):
             key=lambda gap: (gap.meal_code.value, gap.start_seconds, gap.end_seconds),
         )),
         structural_errors=structural_errors,
-        current_run_person_limit=MAX_SUPPORTED_PERSON_COUNT,
-        within_current_run_person_limit=total_count <= MAX_SUPPORTED_PERSON_COUNT,
+        current_run_person_limit=LEGACY_V2_POPULATION_LIMIT,
+        within_current_run_person_limit=total_count <= LEGACY_V2_POPULATION_LIMIT,
         ratio_run_creation_supported=ratio_supported,
         resolved_staff_room_count=resolved_staff_room_count,
         ratio_run_creation_reason=support_reason,

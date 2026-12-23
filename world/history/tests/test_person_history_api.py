@@ -5,12 +5,12 @@ from django.urls import reverse
 
 from world.codex import ActivityKindName, ActivityStageName, MealServiceEventName
 from world.models import Activity, Boundary, DecisionRequest, Evidence, WorldEvent
-from world.scenario import create_storm_hotel_run
+from world.runs.tests.support import create_run
 
 
 class PersonHistoryApiTests(TestCase):
     def setUp(self):
-        self.run = create_storm_hotel_run(person_count=12, seed=2026121301, provider="scripted")
+        self.run = create_run(person_count=12, seed=2026121301, provider="scripted")
         self.person = self.run.people.get(code="guest-001")
         self.other_person = self.run.people.exclude(pk=self.person.pk).first()
         self.location = self.person.location
@@ -211,7 +211,7 @@ class PersonHistoryApiTests(TestCase):
 
     def test_foreign_person_event_and_invalid_requests_do_not_leak_history(self):
         self.add_actor_events(2)
-        other_run = create_storm_hotel_run(person_count=12, seed=2026121302, provider="scripted")
+        other_run = create_run(person_count=12, seed=2026121302, provider="scripted")
         foreign_person = other_run.people.get(code=self.person.code)
         WorldEvent.objects.create(
             run=other_run,

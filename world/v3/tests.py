@@ -474,9 +474,14 @@ class V3RunCreationTests(TestCase):
         from world.models import (
             ProviderInvocation, ProviderSubmission, V3ChoiceRequest, V3PersonBelief,
         )
-        from world.scenario import create_storm_hotel_run
-
-        run = create_storm_hotel_run(person_count=12, seed=2881, provider="scripted")
+        run = create_run(HotelStart("legacy-run-projection", 64800, 1, 4, 1),
+                         HotelSettings(seed=2881))
+        run.execution_version = Run.ExecutionVersion.V2
+        run.save(update_fields=["execution_version"])
+        for location in run.locations.all():
+            Location.objects.filter(pk=location.pk).update(
+                map_geometry={"x": float(location.x), "y": float(location.y), "width": 80, "height": 55},
+            )
         guest = run.people.get(code="guest-001")
         choice = V3ChoiceRequest.objects.create(
             run=run, person=guest, source_revision=0, packet={"request_id": "legacy-boundary"},
