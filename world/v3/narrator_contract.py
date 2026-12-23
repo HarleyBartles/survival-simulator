@@ -266,6 +266,10 @@ class NarratorOutput(ContractModel):
                     raise ValueError('belief revision must name an active personal belief')
                 if f'belief:{belief.revision_of}' not in belief.source_ids:
                     raise ValueError('belief revision must cite the belief it corrects')
+        revision_targets = [belief.revision_of for belief in self.beliefs
+                            if belief.revision_of is not None]
+        if len(revision_targets) != len(set(revision_targets)):
+            raise ValueError('a personal belief can be revised only once per scene')
         if (len(self.retractions) != len(set(self.retractions))
                 or not set(self.retractions) <= active_beliefs):
             raise ValueError('belief retraction must name a unique active personal belief')

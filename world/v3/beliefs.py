@@ -37,6 +37,7 @@ def persist_applied_scene_beliefs(choice):
         run=choice.run, owner=choice.person, status=V3PersonBelief.Status.ACTIVE,
     )}
     active_claims = {" ".join(item.claim.split()).casefold() for item in active.values()}
+    revised_ids = set()
     for belief_id in narration.get("retractions", []):
         prior = active.get(belief_id)
         if prior:
@@ -51,7 +52,7 @@ def persist_applied_scene_beliefs(choice):
                 or len(set(sources)) != len(sources) or not set(sources) <= valid_sources):
             continue
         prior = active.get(revision_id) if revision_id else None
-        if revision_id and prior is None:
+        if revision_id and (prior is None or revision_id in revised_ids):
             continue
         normalized_claim = " ".join(proposal["claim"].split()).casefold()
         if normalized_claim in active_claims:
@@ -69,6 +70,7 @@ def persist_applied_scene_beliefs(choice):
             prior.status = V3PersonBelief.Status.SUPERSEDED
             prior.save(update_fields=["status"])
             active_claims.discard(" ".join(prior.claim.split()).casefold())
+            revised_ids.add(revision_id)
         belief.save()
         created.append(belief)
         active_claims.add(normalized_claim)

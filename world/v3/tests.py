@@ -138,6 +138,26 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(repeated_render.count(active_belief.claim), 1)
         self.assertNotIn("You currently believe:", repeated_render)
         self.assertNotIn("You believe:", repeated_render)
+        duplicate_correction = NarratorOutput(
+            scene="You are weighing two ways to describe the restaurant.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            beliefs=[
+                ProposedBelief(
+                    claim="You now think the restaurant could be calm.", uncertainty=0.3,
+                    source_ids=["belief:active-4"], revision_of="active-4",
+                ),
+                ProposedBelief(
+                    claim="You now expect the dining room may be quiet.", uncertainty=0.4,
+                    source_ids=["belief:active-4"], revision_of="active-4",
+                ),
+            ],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "a personal belief can be revised only once per scene") as error:
+            duplicate_correction.render_for(facts)
+        from world.v3.presentation import _invalid_reason
+        self.assertEqual(_invalid_reason(error.exception), "duplicate_belief_revision_target")
         unstored_claim = NarratorOutput(
             scene="You are deciding whether to eat. You suspect the restaurant may be crowded.",
             knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
@@ -773,8 +793,12 @@ class V3RunCreationTests(TestCase):
         apply_scene(correction, [f"belief:{original.pk}"], [{
             "claim": "You now suspect the restaurant may be busy.", "uncertainty": 0.7,
             "source_ids": [f"belief:{original.pk}"], "revision_of": str(original.pk),
+        }, {
+            "claim": "You now think the dining room might be crowded.", "uncertainty": 0.6,
+            "source_ids": [f"belief:{original.pk}"], "revision_of": str(original.pk),
         }])
         corrected = V3PersonBelief.objects.get(origin_choice=correction)
+        self.assertEqual(V3PersonBelief.objects.filter(origin_choice=correction).count(), 1)
         original.refresh_from_db()
         self.assertEqual(original.status, V3PersonBelief.Status.SUPERSEDED)
         self.assertEqual((original.claim, original.source_ids, original.source_input_digest),

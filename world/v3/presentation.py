@@ -162,6 +162,7 @@ def _invalid_reason(error):
         'personal beliefs must be kept out of scene prose': 'personal_belief_prose_invalid',
         'narrated report is not present in the owner evidence': 'unsupported_report_claim',
         'staff supervisor direction is reversed': 'staff_reporting_direction_invalid',
+        'a personal belief can be revised only once per scene': 'duplicate_belief_revision_target',
     }
     if message in semantic_reasons:
         return semantic_reasons[message]
