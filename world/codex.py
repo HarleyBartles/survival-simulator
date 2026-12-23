@@ -14,10 +14,11 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 45
+CONTRACT_VERSION = 46
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
+STAFF_MEAL_CONTRACT_VERSION = 46
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -1041,14 +1042,16 @@ PRESSURE_DEFINITIONS = {
 ACTIVITY_DEFINITIONS = {
     ActivityName.ORDER_STANDARD_MEAL: ActivityDefinition(
         pressure=PressureName.HUNGER, duration_seconds=1, effect={},
-        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+                           ActivityContextEligibility(role="staff", settings=[SettingName.DINING])],
         verb="Get a standard meal", local_label="Get a meal at the restaurant",
         remote_label="Get a meal at {location}",
     ),
     ActivityName.CONSUME_STANDARD_MEAL: ActivityDefinition(
         pressure=PressureName.HUNGER, duration_seconds=1,
         effect={PressureName.HUNGER: -0.75},
-        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+                           ActivityContextEligibility(role="staff", settings=[SettingName.DINING])],
         verb="Eat the prepared meal", local_label="Eat the prepared meal",
         remote_label="Eat the prepared meal at {location}",
     ),
@@ -1067,7 +1070,10 @@ ACTIVITY_DEFINITIONS = {
                                          local_label="Eat here", remote_label="Eat at {location}"),
     ActivityName.PRE_SERVICE_MEAL_WAIT: ActivityDefinition(
         pressure=PressureName.HUNGER, duration_seconds=1, effect={},
-        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        eligible_contexts=[
+            ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+            ActivityContextEligibility(role="staff", settings=[SettingName.DINING]),
+        ],
         verb="Wait for meal service", local_label="Travel to the restaurant and wait for opening",
         remote_label="Travel to {location} and wait for meal service",
     ),
@@ -2525,6 +2531,38 @@ class DecisionPacket(TypedModel):
                         or option.target_location_id not in self.person.known_location_codes
                         or option.interrupts_activity != expected_interruption):
                     raise ValueError("pre-service meal wait must match this hungry guest's known upcoming opening")
+                continue
+            if (isinstance(option, DecisionOption)
+                    and option.kind in {"restaurant_meal_choice", "restaurant_consume_choice",
+                                        "restaurant_wait_choice"}
+                    and self.person.role == "staff"):
+                if self.contract_version < STAFF_MEAL_CONTRACT_VERSION:
+                    raise ValueError("staff restaurant choices require the staff meal contract")
+                if option.kind == "restaurant_meal_choice":
+                    activity = self.activity_definitions.get(ActivityName.ORDER_STANDARD_MEAL)
+                    if (self.person.staff_profile is None
+                            or self.person.staff_profile.duty_state not in
+                            (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT)
+                            or self.person.needs.get(PressureName.HUNGER.value, 0)
+                            < self.person.pressure_tolerances.get(
+                                PressureName.HUNGER,
+                                self.pressure_definitions[PressureName.HUNGER].offers_at,
+                            )
+                            or activity is None
+                            or not any(context.role == "staff"
+                                       and SettingName.DINING in context.settings
+                                       for context in activity.eligible_contexts)):
+                        raise ValueError("staff meal choice must match due hunger and an eligible dining window")
+                elif option.kind == "restaurant_consume_choice":
+                    activity = self.activity_definitions.get(ActivityName.CONSUME_STANDARD_MEAL)
+                    if (self.person.location_id != "restaurant" or activity is None
+                            or not any(context.role == "staff"
+                                       and SettingName.DINING in context.settings
+                                       for context in activity.eligible_contexts)):
+                        raise ValueError("staff meal consumption requires a ready meal at the restaurant")
+                elif (self.person.location_id != "restaurant"
+                      or option.target_location_id not in self.person.known_location_codes):
+                    raise ValueError("staff table choice requires a known return location from the restaurant")
                 continue
             if isinstance(option, DecisionOption) and option.kind == "travel_to_water":
                 if (option.intention_code != IntentionName.GET_WATER

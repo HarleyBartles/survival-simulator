@@ -250,7 +250,15 @@ class V3RestaurantOrder(models.Model):
         "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
         related_name="restaurant_wait_orders",
     )
+    consumption_choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="restaurant_consumption_orders",
+    )
     person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_restaurant_orders")
+    return_location = models.ForeignKey(
+        "Location", null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="v3_restaurant_return_orders",
+    )
     arrival_order = models.PositiveBigIntegerField()
     arrived_at = models.PositiveBigIntegerField()
     arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)

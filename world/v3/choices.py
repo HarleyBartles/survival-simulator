@@ -48,6 +48,7 @@ from world.codex import (
     StaffScheduleName,
     TraitName,
     pressure_deferral_review_interval,
+    staff_duty_context,
 )
 from world.decision import DecisionError, provider_for
 from world.models import (
@@ -330,18 +331,20 @@ def next_choice_available(run: Run) -> bool:
 
 
 def staff_personal_choice_due(staff: Person, at: int) -> bool:
-    """Whether an idle staff member has a fatigue choice eligible off shift."""
+    """Whether idle staff has an eligible optional meal or sleep choice."""
     from world.v3.sleep import sleep_choice_due, sleep_route_available
 
-    if staff.role != Person.Role.STAFF or not sleep_choice_due(staff, at):
+    if staff.role != Person.Role.STAFF:
+        return False
+    meal_due = staff_meal_choice_due(staff, at)
+    sleep_due = sleep_choice_due(staff, at) and sleep_route_available(staff)
+    if not (meal_due or sleep_due):
         return False
     if V3SleepEpisode.objects.filter(
             run=staff.run, person=staff,
             status__in=(V3SleepEpisode.Status.TRAVELLING,
                         V3SleepEpisode.Status.SLEEPING),
     ).exists():
-        return False
-    if not sleep_route_available(staff):
         return False
     if V3RestaurantOrder.objects.filter(
             run=staff.run, person=staff,
@@ -365,6 +368,16 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
                     V3HousekeepingVisit.Status.CLEANING,
                     V3HousekeepingVisit.Status.EXITING),
     ).exists()
+
+
+def staff_meal_choice_due(staff: Person, at: int) -> bool:
+    """Whether due staff hunger meets the canonical break/off-shift window."""
+    from world.codex import StaffDutyStateName, staff_duty_context
+
+    if (staff.role != Person.Role.STAFF or not guest_hunger_choice_due(staff, at)):
+        return False
+    _, duty_state, _ = staff_duty_context(staff.staff_schedule_code, at)
+    return duty_state in (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT)
 
 
 def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
@@ -543,7 +556,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
 
 
 def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
-    """Freeze one off-shift staff member's due natural-sleep choice."""
+    """Freeze one idle staff member's due meal and/or sleep pressure choices."""
     from world.codex import staff_duty_context
     from world.v3.sleep import (
         effective_fatigue, grow_fatigue, predicted_wake_at,
@@ -554,10 +567,12 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
     staff = Person.objects.select_related("location", "supervisor").filter(
         pk=staff_id, run=run, role=Person.Role.STAFF,
     ).first()
-    if (staff is None or not staff_personal_choice_due(staff, run.simulation_time)
-            or not sleep_route_available(staff)):
-        raise DecisionError("staff_choice_unavailable", "Staff member has no current rest choice")
-    destination = sleep_location_for(staff)
+    if staff is None or not staff_personal_choice_due(staff, run.simulation_time):
+        raise DecisionError("staff_choice_unavailable", "Staff member has no current personal choice")
+    meal_due = staff_meal_choice_due(staff, run.simulation_time)
+    fatigue_due = (sleep_choice_due(staff, run.simulation_time)
+                   and sleep_route_available(staff))
+    destination = sleep_location_for(staff) if fatigue_due else None
     schedule, duty_state, remaining_shift = staff_duty_context(
         staff.staff_schedule_code, run.simulation_time,
     )
@@ -587,72 +602,118 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
                                                     staff.fatigue_growth_remainder)),
                "recreation": float(staff.recreation),
                "danger": float(staff.perceived_danger)},
-        pressure_tolerances={PressureName.FATIGUE: float(staff.fatigue_tolerance)},
-        pressure_growth_per_hour={PressureName.FATIGUE: float(staff.fatigue_growth_per_hour)},
+        pressure_tolerances={key: float(value) for key, value in (
+            (PressureName.HUNGER, staff.hunger_tolerance),
+            (PressureName.FATIGUE, staff.fatigue_tolerance),
+        ) if value is not None},
+        pressure_growth_per_hour={key: float(value) for key, value in (
+            (PressureName.HUNGER, staff.hunger_growth_per_hour),
+            (PressureName.FATIGUE, staff.fatigue_growth_per_hour),
+        ) if value is not None},
         traits={trait.value: float(staff.traits.get(trait.value, 0.5))
                 for trait in TRAIT_DEFINITIONS
                 if trait != TraitName.COOKING_SKILL or job == StaffJobName.COOK},
         pressure_deferrals=staff.pressure_deferrals,
     )
-    from world.v3.restaurant import _shortest_route
-    _, travel_seconds = _shortest_route(run, staff.location_id, destination.pk)
-    arrival_at = run.simulation_time + travel_seconds
-    fatigue_at_arrival, remainder_at_arrival = grow_fatigue(
-        staff.fatigue, staff.fatigue_growth_remainder,
-        staff.fatigue_growth_per_hour, travel_seconds,
-    )
-    wake_at = predicted_wake_at(
-        arrival_at, effective_fatigue(fatigue_at_arrival, remainder_at_arrival),
-        staff.fatigue_recovery_seconds, "natural",
-    )
-    wake_label = (f"Day {wake_at // 86_400 + 1}, "
-                  f"{wake_at % 86_400 // 3600:02}:{wake_at % 3600 // 60:02}")
-    option = DecisionOption(
-        id="sleep:natural", kind="sleep_choice", target_location_id=destination.code,
-        activity_code=ActivityName.SLEEP.value, intention_code=IntentionName.REST,
-        setting=SettingName.PRIVATE.value,
-        reason=(f"Your fatigue {effective_fatigue(staff.fatigue, staff.fatigue_growth_remainder):.3f} "
-                f"has reached your {staff.fatigue_tolerance:.3f} tolerance. "
-                f"You may be refreshed around {wake_label}."),
-        label="Sleep until refreshed", estimated_duration_seconds=wake_at - run.simulation_time,
-        expected_wake_at=wake_at, expected_wake_label=wake_label,
-        travel_seconds=travel_seconds,
-    )
-    deferred = (staff.pressure_deferrals or {}).get("fatigue", {})
-    # Fatigue deferrals use the codex's fixed hourly review contract. The
-    # escalating policy is currently reserved for hunger deferrals.
-    interval = 3_600
-    defer = PressureDeferralOption(
-        id="defer:fatigue", kind="pressure_deferral", pressure=PressureName.FATIGUE,
-        review_at=run.simulation_time + interval, review_interval_seconds=interval,
-        reason="You can stay where you are and reconsider resting after a short interval.",
-        label="Wait and reconsider resting later",
-    )
-    activity = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].model_copy(update={
-        "duration_seconds": wake_at - arrival_at,
-        "duration_min_seconds": wake_at - arrival_at,
-        "duration_max_seconds": wake_at - arrival_at,
-        "ongoing_effects_per_hour": {
-            PressureName.FATIGUE: float(Decimal(-3600) / Decimal(staff.fatigue_recovery_seconds)),
-        },
-    })
+    options = []
+    activities = {}
+    intentions = {}
+    settings = {}
+    candidate_intentions = {}
+    if meal_due:
+        meal = DecisionOption(
+            id="meal:standard", kind="restaurant_meal_choice",
+            target_location_id="restaurant", activity_code=ActivityName.ORDER_STANDARD_MEAL.value,
+            intention_code=IntentionName.OBTAIN_FOOD, setting=SettingName.DINING.value,
+            reason=(f"Your hunger {effective_hunger(staff.hunger, staff.hunger_growth_remainder):.3f} "
+                    f"has reached your {staff.hunger_tolerance:.3f} tolerance, and your schedule allows a meal."),
+            label="Go to the restaurant for the standard meal", estimated_duration_seconds=0,
+        )
+        hunger_state = (staff.pressure_deferrals or {}).get("hunger", {})
+        hunger_interval = pressure_deferral_review_interval(int(hunger_state.get("repeat_count", 0)))
+        defer_hunger = PressureDeferralOption(
+            id="defer:hunger", kind="pressure_deferral", pressure=PressureName.HUNGER,
+            review_at=run.simulation_time + hunger_interval,
+            review_interval_seconds=hunger_interval,
+            reason="You can stay where you are and reconsider eating after a short interval.",
+            label="Wait and reconsider food later",
+        )
+        options.extend((meal, defer_hunger))
+        activities[ActivityName.ORDER_STANDARD_MEAL] = ACTIVITY_DEFINITIONS[
+            ActivityName.ORDER_STANDARD_MEAL
+        ]
+        settings[SettingName.DINING] = SETTING_DEFINITIONS[SettingName.DINING]
+        intentions[IntentionName.OBTAIN_FOOD] = INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]
+        candidate_intentions[meal.id] = IntentionName.OBTAIN_FOOD.value
+        candidate_intentions[defer_hunger.id] = IntentionName.OBTAIN_FOOD.value
+    if fatigue_due:
+        from world.v3.restaurant import _shortest_route
+        _, travel_seconds = _shortest_route(run, staff.location_id, destination.pk)
+        arrival_at = run.simulation_time + travel_seconds
+        fatigue_at_arrival, remainder_at_arrival = grow_fatigue(
+            staff.fatigue, staff.fatigue_growth_remainder,
+            staff.fatigue_growth_per_hour, travel_seconds,
+        )
+        wake_at = predicted_wake_at(
+            arrival_at, effective_fatigue(fatigue_at_arrival, remainder_at_arrival),
+            staff.fatigue_recovery_seconds, "natural",
+        )
+        wake_label = (f"Day {wake_at // 86_400 + 1}, "
+                      f"{wake_at % 86_400 // 3600:02}:{wake_at % 3600 // 60:02}")
+        sleep = DecisionOption(
+            id="sleep:natural", kind="sleep_choice", target_location_id=destination.code,
+            activity_code=ActivityName.SLEEP.value, intention_code=IntentionName.REST,
+            setting=SettingName.PRIVATE.value,
+            reason=(f"Your fatigue {effective_fatigue(staff.fatigue, staff.fatigue_growth_remainder):.3f} "
+                    f"has reached your {staff.fatigue_tolerance:.3f} tolerance. "
+                    f"You may be refreshed around {wake_label}."),
+            label="Sleep until refreshed", estimated_duration_seconds=wake_at - run.simulation_time,
+            expected_wake_at=wake_at, expected_wake_label=wake_label,
+            travel_seconds=travel_seconds,
+        )
+        fatigue_state = (staff.pressure_deferrals or {}).get("fatigue", {})
+        fatigue_interval = 3_600
+        defer_fatigue = PressureDeferralOption(
+            id="defer:fatigue", kind="pressure_deferral", pressure=PressureName.FATIGUE,
+            review_at=run.simulation_time + fatigue_interval,
+            review_interval_seconds=fatigue_interval,
+            reason="You can stay where you are and reconsider resting after a short interval.",
+            label="Wait and reconsider resting later",
+        )
+        activity = ACTIVITY_DEFINITIONS[ActivityName.SLEEP].model_copy(update={
+            "duration_seconds": wake_at - arrival_at,
+            "duration_min_seconds": wake_at - arrival_at,
+            "duration_max_seconds": wake_at - arrival_at,
+            "ongoing_effects_per_hour": {
+                PressureName.FATIGUE: float(Decimal(-3600) / Decimal(staff.fatigue_recovery_seconds)),
+            },
+        })
+        options.extend((sleep, defer_fatigue))
+        activities[ActivityName.SLEEP] = activity
+        settings[SettingName.PRIVATE] = SETTING_DEFINITIONS[SettingName.PRIVATE]
+        intentions[IntentionName.REST] = INTENTION_DEFINITIONS[IntentionName.REST]
+        candidate_intentions[sleep.id] = IntentionName.REST.value
+        candidate_intentions[defer_fatigue.id] = IntentionName.REST.value
+    competing = meal_due and fatigue_due
+    active_intention = (None if competing else
+                        IntentionName.OBTAIN_FOOD if meal_due else IntentionName.REST)
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
-            phase=DecisionPhaseName.ACTION, active_intention=IntentionName.REST,
-            candidate_ids=[option.id, defer.id],
-            candidate_intentions={option.id: IntentionName.REST.value,
-                                  defer.id: IntentionName.REST.value},
+            phase=(DecisionPhaseName.COMPETING if competing else DecisionPhaseName.ACTION),
+            active_intention=active_intention,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions=candidate_intentions,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
         meal_service_windows={}, pressure_definitions=_pressure_definitions_for_guest(staff),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
-        intention_definitions={IntentionName.REST: INTENTION_DEFINITIONS[IntentionName.REST]},
-        activity_definitions={ActivityName.SLEEP: activity},
-        setting_definitions={SettingName.PRIVATE: SETTING_DEFINITIONS[SettingName.PRIVATE]},
-        known_evidence=[], options=[option, defer],
+        intention_definitions=intentions,
+        activity_definitions=activities,
+        setting_definitions=settings,
+        known_evidence=[], options=options,
     )
     return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"))
 
@@ -868,15 +929,16 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
 
     run = Run.objects.get(pk=run_id)
     order = V3RestaurantOrder.objects.select_related(
-        "person", "person__location", "person__v3_room_assignment",
+        "person", "person__location", "person__v3_room_assignment", "return_location",
     ).filter(pk=order_id, run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE).first()
     if order is None:
         raise DecisionError("restaurant_wait_unavailable", "Diner has no current full-table choice")
-    guest = order.person
-    room = guest.v3_room_assignment.room
-    route, travel_seconds = _shortest_route(run, guest.location_id, room.pk)
+    diner = order.person
+    from world.v3.restaurant import restaurant_return_location
+    return_location = restaurant_return_location(order)
+    route, travel_seconds = _shortest_route(run, diner.location_id, return_location.pk)
     if route is None:
-        raise DecisionError("restaurant_unreachable", "Guest room is not reachable from the restaurant")
+        raise DecisionError("restaurant_unreachable", "Diner return location is not reachable from the restaurant")
     options = [
         DecisionOption(
             id=f"wait:{order.pk}", kind="restaurant_wait_choice",
@@ -889,31 +951,70 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
         ),
         DecisionOption(
             id=f"leave:{order.pk}", kind="restaurant_wait_choice",
-            target_location_id=room.code,
+            target_location_id=return_location.code,
             activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
             intention_code=IntentionName.OBTAIN_FOOD,
             setting=SettingName.DINING.value,
-            reason="You can return to your assigned room instead of waiting for a table.",
-            label="Leave and return to your room", estimated_duration_seconds=travel_seconds,
+            reason="You can return to where you came from instead of waiting for a table.",
+            label="Leave and return", estimated_duration_seconds=travel_seconds,
         ),
     ]
-    state = PersonState(
-        id=guest.code, name=guest.name, role="guest", age=guest.age,
-        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
-        conditions=guest.conditions, location_id=guest.location.code,
-        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
-        personal_room_code=room.code,
-        needs={"hunger": float(guest.hunger), "thirst": float(guest.thirst),
-               "fatigue": float(guest.fatigue), "recreation": float(guest.recreation),
-               "danger": float(guest.perceived_danger)},
-        pressure_tolerances={PressureName.HUNGER: float(guest.hunger_tolerance)}
-        if guest.hunger_tolerance is not None else {},
-        pressure_growth_per_hour={PressureName.HUNGER: float(guest.hunger_growth_per_hour)}
-        if guest.hunger_growth_per_hour is not None else {},
-        traits={trait.value: float(guest.traits.get(trait.value, 0.5))
-                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
-        pressure_deferrals=guest.pressure_deferrals,
-    )
+    if diner.role == Person.Role.GUEST:
+        room = diner.v3_room_assignment.room
+        state = PersonState(
+            id=diner.code, name=diner.name, role="guest", age=diner.age,
+            gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            conditions=diner.conditions, location_id=diner.location.code,
+            known_location_codes=sorted(set(diner.known_location_codes
+                                            + [diner.location.code, return_location.code])),
+            personal_room_code=room.code,
+            needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
+                   "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
+                   "danger": float(diner.perceived_danger)},
+            pressure_tolerances={PressureName.HUNGER: float(diner.hunger_tolerance)}
+            if diner.hunger_tolerance is not None else {},
+            pressure_growth_per_hour={PressureName.HUNGER: float(diner.hunger_growth_per_hour)}
+            if diner.hunger_growth_per_hour is not None else {},
+            traits={trait.value: float(diner.traits.get(trait.value, 0.5))
+                    for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+            pressure_deferrals=diner.pressure_deferrals,
+        )
+    else:
+        schedule, duty_state, remaining_shift = staff_duty_context(
+            diner.staff_schedule_code, run.simulation_time,
+        )
+        job = StaffJobName(diner.job_code)
+        definition = STAFF_JOB_DEFINITIONS[job]
+        profile = StaffProfile(
+            job_code=job, title=definition.title, department=definition.department,
+            reports_to=None, schedule_code=StaffScheduleName(diner.staff_schedule_code),
+            shift_code=schedule.shift, duty_state=duty_state,
+            remaining_shift_seconds=remaining_shift,
+            break_start_seconds=schedule.break_start_seconds,
+            break_end_seconds=schedule.break_end_seconds,
+        )
+        state = PersonState(
+            id=diner.code, name=diner.name, role="staff", staff_profile=profile,
+            age=diner.age, gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            conditions=diner.conditions, location_id=diner.location.code,
+            known_location_codes=sorted(set(diner.known_location_codes
+                                            + [diner.location.code, return_location.code])),
+            needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
+                   "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
+                   "danger": float(diner.perceived_danger)},
+            pressure_tolerances={key: float(value) for key, value in (
+                (PressureName.HUNGER, diner.hunger_tolerance),
+                (PressureName.FATIGUE, diner.fatigue_tolerance),
+            ) if value is not None},
+            pressure_growth_per_hour={key: float(value) for key, value in (
+                (PressureName.HUNGER, diner.hunger_growth_per_hour),
+                (PressureName.FATIGUE, diner.fatigue_growth_per_hour),
+            ) if value is not None},
+            traits={trait.value: float(diner.traits.get(trait.value, 0.5))
+                    for trait in TRAIT_DEFINITIONS
+                    if trait != TraitName.COOKING_SKILL or job == StaffJobName.COOK},
+            pressure_deferrals=diner.pressure_deferrals,
+        )
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
@@ -926,7 +1027,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(guest),
+        pressure_definitions=_pressure_definitions_for_guest(diner),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={IntentionName.OBTAIN_FOOD:
                                INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
@@ -935,43 +1036,79 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
         setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
         known_evidence=[], options=options,
     )
-    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"))
 
 
 def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
-    """Offer a guest their own prepared meal as a choice to eat now."""
+    """Offer a diner their own prepared meal as a choice to eat now."""
     run = Run.objects.get(pk=run_id)
-    guest = Person.objects.select_related("location").filter(
-        pk=guest_id, run=run, role=Person.Role.GUEST,
+    diner = Person.objects.select_related("location", "v3_room_assignment", "supervisor").filter(
+        pk=guest_id, run=run, role__in=(Person.Role.GUEST, Person.Role.STAFF),
         location__code="restaurant",
     ).first()
     order = V3RestaurantOrder.objects.filter(
-        run=run, person=guest, status=V3RestaurantOrder.Status.READY,
-    ).order_by("arrival_order").first() if guest is not None else None
-    if guest is None or order is None:
-        raise DecisionError("ready_meal_unavailable", "Guest has no prepared meal to eat")
-    state = PersonState(
-        id=guest.code, name=guest.name, role="guest", age=guest.age,
-        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
-        conditions=guest.conditions, location_id=guest.location.code,
-        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
-        personal_room_code=guest.v3_room_assignment.room.code,
-        needs={"hunger": float(guest.hunger), "thirst": float(guest.thirst),
-               "fatigue": float(guest.fatigue), "recreation": float(guest.recreation),
-               "danger": float(guest.perceived_danger)},
-        pressure_tolerances={PressureName.HUNGER: float(guest.hunger_tolerance)}
-        if guest.hunger_tolerance is not None else {},
-        pressure_growth_per_hour={PressureName.HUNGER: float(guest.hunger_growth_per_hour)}
-        if guest.hunger_growth_per_hour is not None else {},
-        traits={trait.value: float(guest.traits.get(trait.value, 0.5))
-                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
-        pressure_deferrals=guest.pressure_deferrals,
-    )
+        run=run, person=diner, status=V3RestaurantOrder.Status.READY,
+    ).order_by("arrival_order").first() if diner is not None else None
+    if diner is None or order is None:
+        raise DecisionError("ready_meal_unavailable", "Diner has no prepared meal to eat")
+    if diner.role == Person.Role.GUEST:
+        state = PersonState(
+            id=diner.code, name=diner.name, role="guest", age=diner.age,
+            gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            conditions=diner.conditions, location_id=diner.location.code,
+            known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
+            personal_room_code=diner.v3_room_assignment.room.code,
+            needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
+                   "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
+                   "danger": float(diner.perceived_danger)},
+            pressure_tolerances={PressureName.HUNGER: float(diner.hunger_tolerance)}
+            if diner.hunger_tolerance is not None else {},
+            pressure_growth_per_hour={PressureName.HUNGER: float(diner.hunger_growth_per_hour)}
+            if diner.hunger_growth_per_hour is not None else {},
+            traits={trait.value: float(diner.traits.get(trait.value, 0.5))
+                    for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+            pressure_deferrals=diner.pressure_deferrals,
+        )
+    else:
+        schedule, duty_state, remaining_shift = staff_duty_context(
+            diner.staff_schedule_code, run.simulation_time,
+        )
+        job = StaffJobName(diner.job_code)
+        definition = STAFF_JOB_DEFINITIONS[job]
+        profile = StaffProfile(
+            job_code=job, title=definition.title, department=definition.department,
+            reports_to=None, schedule_code=StaffScheduleName(diner.staff_schedule_code),
+            shift_code=schedule.shift, duty_state=duty_state,
+            remaining_shift_seconds=remaining_shift,
+            break_start_seconds=schedule.break_start_seconds,
+            break_end_seconds=schedule.break_end_seconds,
+        )
+        state = PersonState(
+            id=diner.code, name=diner.name, role="staff", staff_profile=profile,
+            age=diner.age, gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            conditions=diner.conditions, location_id=diner.location.code,
+            known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
+            needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
+                   "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
+                   "danger": float(diner.perceived_danger)},
+            pressure_tolerances={key: float(value) for key, value in (
+                (PressureName.HUNGER, diner.hunger_tolerance),
+                (PressureName.FATIGUE, diner.fatigue_tolerance),
+            ) if value is not None},
+            pressure_growth_per_hour={key: float(value) for key, value in (
+                (PressureName.HUNGER, diner.hunger_growth_per_hour),
+                (PressureName.FATIGUE, diner.fatigue_growth_per_hour),
+            ) if value is not None},
+            traits={trait.value: float(diner.traits.get(trait.value, 0.5))
+                    for trait in TRAIT_DEFINITIONS
+                    if trait != TraitName.COOKING_SKILL or job == StaffJobName.COOK},
+            pressure_deferrals=diner.pressure_deferrals,
+        )
     option = DecisionOption(
         id=f"consume:{order.pk}", kind="restaurant_consume_choice",
         target_location_id="restaurant", activity_code=ActivityName.CONSUME_STANDARD_MEAL.value,
         intention_code=IntentionName.OBTAIN_FOOD, setting=SettingName.DINING.value,
-        reason="The meal the guest ordered is ready at their table.",
+        reason="The meal you ordered is ready at your table.",
         label="Eat the prepared meal", estimated_duration_seconds=0,
     )
     packet = DecisionPacket(
@@ -985,7 +1122,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(guest),
+        pressure_definitions=_pressure_definitions_for_guest(diner),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={IntentionName.OBTAIN_FOOD:
                                INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
@@ -994,7 +1131,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
         known_evidence=[], options=[option],
     )
-    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"))
 
 
 def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
@@ -1031,7 +1168,9 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 from world.v3.sleep import sleep_choice_due, sleep_route_available
                 pressure = (PressureName.HUNGER if selected.id == "defer:hunger"
                             else PressureName.FATIGUE)
-                pressure_is_due = (guest_hunger_choice_due(person, run.simulation_time)
+                pressure_is_due = ((staff_meal_choice_due(person, run.simulation_time)
+                                    if person.role == Person.Role.STAFF else
+                                    guest_hunger_choice_due(person, run.simulation_time))
                                    if pressure == PressureName.HUNGER
                                    else sleep_choice_due(person, run.simulation_time)
                                    and sleep_route_available(person))
@@ -1048,11 +1187,16 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 person.save(update_fields=["pressure_deferrals"])
                 deferred_until = selected.review_at
             elif isinstance(selected, DecisionOption) and selected.id == "meal:standard":
-                guest = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
-                if (guest.hunger_tolerance is None
-                        or effective_hunger(guest.hunger, guest.hunger_growth_remainder)
-                        < guest.hunger_tolerance):
-                    raise DecisionError("guest_choice_unavailable", "Guest hunger is below their tolerance")
+                diner = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
+                hunger_due = (
+                    staff_meal_choice_due(diner, run.simulation_time)
+                    if diner.role == Person.Role.STAFF else
+                    diner.hunger_tolerance is not None
+                    and effective_hunger(diner.hunger, diner.hunger_growth_remainder)
+                    >= diner.hunger_tolerance
+                )
+                if not hunger_due:
+                    raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 meal_choice = "standard"
                 order = begin_restaurant_journey(
                     run.pk, choice.person_id, run.simulation_time,
@@ -1171,14 +1315,28 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 order.status = V3RestaurantOrder.Status.SERVED
                 order.meal_outcome = "consumed"
                 order.table = None
-                order.save(update_fields=["status", "meal_outcome", "table"])
+                order.consumption_choice_request = choice
+                if guest.role == Person.Role.STAFF:
+                    from world.v3.restaurant import _shortest_route, restaurant_return_location
+                    target = restaurant_return_location(order)
+                    route, travel_seconds = _shortest_route(run, guest.location_id, target.pk)
+                    if route is None:
+                        raise DecisionError("restaurant_unreachable",
+                                            "Staff work location is not reachable from the restaurant")
+                    order.status = V3RestaurantOrder.Status.RETURNING
+                    order.arrival_due_at = run.simulation_time + travel_seconds
+                    order.travel_route = route
+                order.save(update_fields=["status", "meal_outcome", "table",
+                                          "consumption_choice_request",
+                                          "arrival_due_at", "travel_route"])
                 from world.v3.events import append_event
 
                 append_event(
                     run, "v3.restaurant.meal_consumed", at=run.simulation_time,
                     person_id=guest.pk, actors=(guest.code,),
                     location_id=guest.location_id,
-                    payload={"order_id": order.pk, "hunger_after": str(guest.hunger)},
+                    payload={"order_id": order.pk, "hunger_after": str(guest.hunger),
+                             "choice_request_id": choice.pk},
                 )
                 from world.v3.restaurant import allocate_waiters
 

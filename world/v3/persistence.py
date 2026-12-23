@@ -26,7 +26,8 @@ from world.v3.boundary import BoundaryOutcome
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.hunger import (
-    effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
+    effective_hunger, grow_hunger, next_guest_hunger_boundary,
+    next_staff_hunger_boundary, profile_for,
 )
 from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
@@ -94,9 +95,12 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
     for person in run.people.order_by("code"):
-        if (person.role == Person.Role.GUEST and person.pk not in active_diner_ids
-                and person.pk not in active_sleepers):
-            due_at = next_guest_hunger_boundary(person, run.simulation_time)
+        if (person.pk not in active_diner_ids and person.pk not in active_sleepers
+                and person.hunger_growth_per_hour is not None):
+            due_at = (next_guest_hunger_boundary(person, run.simulation_time)
+                      if person.role == Person.Role.GUEST
+                      else next_staff_hunger_boundary(person, run.simulation_time)
+                      if person.role == Person.Role.STAFF else None)
             if due_at is not None and due_at > run.simulation_time:
                 hunger_timers.append((person.pk, due_at))
         if person.pk not in active_sleepers and person.fatigue_growth_per_hour is not None:

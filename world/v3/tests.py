@@ -1593,7 +1593,14 @@ class V3RestaurantTests(TestCase):
         run.provider = "scripted"
         run.save(update_fields=["provider"])
         guest = run.people.get(role=Person.Role.GUEST)
-        crossing = next_guest_hunger_boundary(guest, run.simulation_time)
+        from world.v3.hunger import next_staff_hunger_boundary
+        crossing = min(
+            boundary for boundary in (
+                next_guest_hunger_boundary(guest, run.simulation_time),
+                *(next_staff_hunger_boundary(staff, run.simulation_time)
+                  for staff in run.people.filter(role=Person.Role.STAFF)),
+            ) if boundary is not None
+        )
         self.assertIsNotNone(crossing)
         worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
@@ -1606,7 +1613,13 @@ class V3RestaurantTests(TestCase):
             run.refresh_from_db()
             guest.refresh_from_db()
             self.assertEqual(run.simulation_time, crossing)
-            self.assertGreaterEqual(guest.hunger, guest.hunger_tolerance)
+            from world.v3.hunger import staff_hunger_choice_due
+            self.assertTrue(any(
+                (staff_hunger_choice_due(person, run.simulation_time)
+                 if person.role == Person.Role.STAFF
+                 else person.hunger >= person.hunger_tolerance)
+                for person in run.people.filter(role__in=(Person.Role.GUEST, Person.Role.STAFF))
+            ))
             resolve = self.client.post(
                 reverse("runs:resolve", args=[run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-crossing-choice",
@@ -1623,7 +1636,14 @@ class V3RestaurantTests(TestCase):
         run.provider = "scripted"
         run.save(update_fields=["provider"])
         guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
-        crossing = min(next_guest_hunger_boundary(guest, 0) for guest in guests)
+        from world.v3.hunger import next_staff_hunger_boundary
+        crossing = min(
+            boundary for boundary in (
+                *(next_guest_hunger_boundary(guest, 0) for guest in guests),
+                *(next_staff_hunger_boundary(staff, 0)
+                  for staff in run.people.filter(role=Person.Role.STAFF)),
+            ) if boundary is not None
+        )
         advance = self.client.post(
             reverse("runs:advance", args=[run.pk]), data="{}",
             content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-recovery-boundary",
@@ -1637,8 +1657,8 @@ class V3RestaurantTests(TestCase):
 
         run.refresh_from_db()
         durable_hunger = {
-            guest.pk: (guest.hunger, guest.hunger_growth_remainder)
-            for guest in run.people.filter(role=Person.Role.GUEST).order_by("code")
+            person.pk: (person.hunger, person.hunger_growth_remainder)
+            for person in run.people.filter(role__in=(Person.Role.GUEST, Person.Role.STAFF)).order_by("code")
         }
         self.assertEqual(run.simulation_time, crossing)
         replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
@@ -1654,8 +1674,8 @@ class V3RestaurantTests(TestCase):
             replacement.close()
 
         observed_hunger = {
-            guest.pk: (guest.hunger, guest.hunger_growth_remainder)
-            for guest in run.people.filter(role=Person.Role.GUEST).order_by("code")
+            person.pk: (person.hunger, person.hunger_growth_remainder)
+            for person in run.people.filter(role__in=(Person.Role.GUEST, Person.Role.STAFF)).order_by("code")
         }
         self.assertEqual(observed_hunger, durable_hunger)
 

@@ -74,7 +74,8 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0064](0064-defer-generated-v3-belief-persistence.md) | Defer generated v3 belief persistence | Superseded by 0065; supersedes 0063 and amends 0061 |
 | [0065](0065-persist-optional-v3-personal-beliefs.md) | Persist optional owner-private v3 personal beliefs | Superseded by 0066; supersedes 0064 and amends 0061 |
 | [0066](0066-defer-belief-persistence-from-first-hotel.md) | Defer generated belief persistence from first-hotel acceptance | Accepted; supersedes 0065 and amends 0061 |
-| [0067](0067-v3-off-shift-staff-sleep.md) | Support off-shift staff sleep in v3 | Accepted; amends 0062 |
+| [0067](0067-v3-off-shift-staff-sleep.md) | Support off-shift staff sleep in v3 | Accepted; amends 0062; amended by 0068 |
+| [0068](0068-v3-voluntary-staff-meals.md) | Support voluntary staff meals in v3 | Accepted; amends 0067 |
 
 ## Writing and changing decisions
 

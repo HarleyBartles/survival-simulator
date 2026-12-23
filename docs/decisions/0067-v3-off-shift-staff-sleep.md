@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-23
 - Supersedes: None
-- Amends: [ADR-0062](0062-v3-person-chosen-sleep-and-housekeeping-dnd.md)
+- Amends: [ADR-0062](0062-v3-person-chosen-sleep-and-housekeeping-dnd.md); amended by [ADR-0068](0068-v3-voluntary-staff-meals.md)
 
 ## Context
 
@@ -30,4 +30,4 @@ Staff-specific sleep choice semantics use decision packet contract version 45. O
 - Staff sleep uses the existing fenced Run owner, SimPy environment, sleep episodes, person-scoped events, and restart recovery path; no separate staff clock or worker is introduced.
 - The sleep episode records one nullable return location for historical guest rows and a required-at-creation return location for new staff episodes. Wake restores the staff member there.
 - Existing provisional fatigue ranges remain model candidates, not calibrated population values. Representative live-run and recovery evidence is still required before first-hotel acceptance.
-- Voluntary staff meals remain a separate implementation slice. Break availability is not a command to stop work or eat, and this decision does not authorize forced staff meals.
+- Voluntary staff meals are defined separately in ADR-0068. Break availability is not a command to stop work or eat.

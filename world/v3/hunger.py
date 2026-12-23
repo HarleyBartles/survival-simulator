@@ -132,8 +132,46 @@ def next_guest_hunger_boundary(person, at: int) -> int | None:
     return at + seconds if seconds is not None else None
 
 
+def staff_hunger_choice_due(person, at: int) -> bool:
+    """Whether due staff hunger falls in a break or off-shift window."""
+    if not guest_hunger_choice_due(person, at):
+        return False
+    from world.codex import StaffDutyStateName, staff_duty_context
+    _, duty_state, _ = staff_duty_context(person.staff_schedule_code, at)
+    return duty_state in (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT)
+
+
+def next_staff_hunger_boundary(person, at: int) -> int | None:
+    """Find the first hunger review that coincides with an eligible staff window."""
+    from world.codex import (
+        StaffDutyStateName, STAFF_SHIFT_DEFINITIONS, staff_duty_context,
+    )
+
+    if person.hunger_tolerance is None or person.hunger_growth_per_hour is None:
+        return None
+    crossing = next_guest_hunger_boundary(person, at)
+    if crossing is None:
+        if staff_hunger_choice_due(person, at):
+            return None
+        crossing = at
+    schedule, _, _ = staff_duty_context(person.staff_schedule_code, at)
+    shift = STAFF_SHIFT_DEFINITIONS[schedule.shift]
+    day_start = at - at % 86_400
+    boundaries = {crossing}
+    for day_offset in range(4):
+        base = day_start + day_offset * 86_400
+        boundaries.update((base + shift.start_seconds, base + shift.end_seconds,
+                           base + schedule.break_start_seconds,
+                           base + schedule.break_end_seconds))
+    for candidate in sorted(boundary for boundary in boundaries if boundary >= crossing):
+        _, duty_state, _ = staff_duty_context(person.staff_schedule_code, candidate)
+        if duty_state in (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT):
+            return candidate if candidate > at else None
+    return None
+
+
 def sync_person_hunger_timers(runtime, run) -> None:
-    """Project unblocked guest crossings and deferral reviews into the Run env."""
+    """Project eligible guest and staff crossings and deferral reviews into SimPy."""
     from world.models import Person, V3RestaurantOrder
 
     active_order_people = set(run.v3_restaurant_orders.filter(
@@ -149,10 +187,13 @@ def sync_person_hunger_timers(runtime, run) -> None:
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
     timers = {}
-    for guest in run.people.filter(role=Person.Role.GUEST).order_by("code"):
-        if guest.pk in active_order_people or guest.pk in active_sleepers:
+    for person in run.people.exclude(hunger_growth_per_hour__isnull=True).order_by("code"):
+        if person.pk in active_order_people or person.pk in active_sleepers:
             continue
-        due_at = next_guest_hunger_boundary(guest, run.simulation_time)
+        due_at = (next_guest_hunger_boundary(person, run.simulation_time)
+                  if person.role == Person.Role.GUEST
+                  else next_staff_hunger_boundary(person, run.simulation_time)
+                  if person.role == Person.Role.STAFF else None)
         if due_at is not None and due_at > run.simulation_time:
-            timers[guest.pk] = due_at
+            timers[person.pk] = due_at
     runtime.replace_person_hunger_timers(timers)
