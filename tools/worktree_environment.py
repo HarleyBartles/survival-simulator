@@ -774,6 +774,18 @@ def _worktree_python_environment(
 
 
 def setup_worktree(root: Path) -> None:
+    missing_mysql_clients = [
+        executable for executable in ("mysql", "mysqldump")
+        if shutil.which(executable) is None
+    ]
+    if missing_mysql_clients:
+        missing = ", ".join(missing_mysql_clients)
+        raise WorktreeEnvironmentError(
+            f"MySQL client tools are missing from PATH: {missing}. "
+            "Install MySQL 8.4 client tools and add their bin directory to PATH; "
+            "Django needs mysql and mysqldump to clone parallel test databases."
+        )
+
     identity = _identity(root)
     manifest = _load_verified_environment(root)
     cleanup_incomplete_setup = (

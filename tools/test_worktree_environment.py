@@ -31,6 +31,9 @@ def worktree(
         "database_name": "survival_simulator_wt_test1234567890",
         "database_user": "sim_wt_test1234567890",
     }
+    monkeypatch.setattr(
+        lifecycle.shutil, "which", lambda executable: f"/mysql-client/{executable}"
+    )
     monkeypatch.setattr(lifecycle, "_identity", lambda _: identity)
     monkeypatch.setattr(
         lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()}
@@ -45,6 +48,25 @@ def worktree(
         ][:count],
     )
     return root, identity
+
+
+def test_setup_requires_mysql_client_tools_before_touching_worktree_resources(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _identity = worktree
+    compose = Mock(side_effect=AssertionError("must fail before starting Compose"))
+    monkeypatch.setattr(lifecycle.shutil, "which", lambda _executable: None)
+    monkeypatch.setattr(lifecycle, "_compose", compose)
+
+    with pytest.raises(
+        lifecycle.WorktreeEnvironmentError,
+        match="MySQL client tools are missing from PATH: mysql, mysqldump",
+    ):
+        lifecycle.setup_worktree(root)
+
+    compose.assert_not_called()
+    assert not (root / ".env").exists()
+    assert not (root / ".worktree-local.json").exists()
 
 
 def test_new_environment_generates_private_credentials_and_distinct_ports(
