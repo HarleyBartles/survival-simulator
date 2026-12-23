@@ -3049,3 +3049,172 @@ class V3IndependentWorkerConnectionTests(TransactionTestCase):
             ))
         finally:
             owner.close()
+
+    def test_committed_snapshot_rejects_qwen_scene_written_on_an_independent_connection(self):
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(
+            HotelStart("independent-scene-snapshot", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=948),
+        )
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and considering the restaurant.",
+                "knowledge": [item.model_dump(mode="json")
+                              for item in facts.knowledge_references],
+                "beliefs": [],
+                "options": [{"id": item.id, "description": item.label}
+                            for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            snapshot = collect_runtime_snapshot(
+                run.pk, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            )
+            self.assertTrue(runtime_snapshot_is_current(
+                snapshot, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            ))
+            outcomes, errors = [], []
+
+            def write_scene_from_another_connection():
+                close_old_connections()
+                try:
+                    outcomes.append(presentation_for(
+                        choice.pk, owner.owner_id, owner.generation,
+                    ))
+                except Exception as error:
+                    errors.append(error)
+                finally:
+                    close_old_connections()
+
+            with patch("world.v3.presentation.request_scene", return_value=narration) as writer:
+                thread = threading.Thread(target=write_scene_from_another_connection)
+                thread.start()
+                thread.join(15)
+                self.assertFalse(thread.is_alive(), "Qwen scene did not finish on its own connection")
+                self.assertEqual(errors, [])
+                self.assertEqual(len(outcomes), 1)
+                writer.assert_called_once()
+            choice.refresh_from_db()
+            run.refresh_from_db()
+            self.assertEqual(choice.presentation["source"], "qwen")
+            self.assertGreater(run.decision_state_version, snapshot.decision_state_version)
+            self.assertFalse(runtime_snapshot_is_current(
+                snapshot, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            ))
+        finally:
+            owner.close()
+
+    def test_fenced_snapshot_queries_finish_before_independent_scene_writer(self):
+        from world.v3 import persistence as v3_persistence
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(
+            HotelStart("independent-snapshot-lock-order", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=949),
+        )
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and considering the restaurant.",
+                "knowledge": [item.model_dump(mode="json")
+                              for item in facts.knowledge_references],
+                "beliefs": [],
+                "options": [{"id": item.id, "description": item.label}
+                            for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        snapshot_entered, release_snapshot = threading.Event(), threading.Event()
+        writer_started, writer_finished = threading.Event(), threading.Event()
+        snapshots, scene_results, errors = [], [], []
+        actual_hunger_boundary = v3_persistence.next_guest_hunger_boundary
+        snapshot_is_current = None
+
+        def pause_during_snapshot(*args, **kwargs):
+            snapshot_entered.set()
+            if not release_snapshot.wait(10):
+                raise RuntimeError("snapshot was not released")
+            return actual_hunger_boundary(*args, **kwargs)
+
+        def collect_on_independent_connection():
+            close_old_connections()
+            try:
+                snapshots.append(collect_runtime_snapshot(
+                    run.pk, owner_id=owner.owner_id,
+                    fencing_generation=owner.generation,
+                ))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        def write_scene_on_independent_connection():
+            close_old_connections()
+            writer_started.set()
+            try:
+                scene_results.append(presentation_for(
+                    choice.pk, owner.owner_id, owner.generation,
+                ))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                writer_finished.set()
+                close_old_connections()
+
+        try:
+            with patch.object(v3_persistence, "next_guest_hunger_boundary",
+                              side_effect=pause_during_snapshot), \
+                    patch("world.v3.presentation.request_scene", return_value=narration) as writer:
+                snapshot_thread = threading.Thread(target=collect_on_independent_connection)
+                snapshot_thread.start()
+                self.assertTrue(snapshot_entered.wait(10), "snapshot did not reach its locked projection")
+                scene_thread = threading.Thread(target=write_scene_on_independent_connection)
+                scene_thread.start()
+                self.assertTrue(writer_started.wait(10), "independent scene writer did not start")
+                self.assertFalse(
+                    writer_finished.wait(0.2),
+                    "provider state changed while the snapshot held its Run lock",
+                )
+                release_snapshot.set()
+                snapshot_thread.join(10)
+                scene_thread.join(10)
+                self.assertFalse(snapshot_thread.is_alive(), "snapshot collection did not finish")
+                self.assertFalse(scene_thread.is_alive(), "scene writer did not finish after snapshot")
+                self.assertEqual(errors, [])
+                self.assertEqual(len(snapshots), 1)
+                self.assertEqual(len(scene_results), 1)
+                writer.assert_called_once()
+            current = Run.objects.get(pk=run.pk)
+            self.assertGreater(current.decision_state_version,
+                               snapshots[0].decision_state_version)
+            snapshot_is_current = runtime_snapshot_is_current(
+                snapshots[0], owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            )
+        finally:
+            release_snapshot.set()
+            owner.close()
+
+        self.assertFalse(snapshot_is_current)
