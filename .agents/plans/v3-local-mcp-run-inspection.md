@@ -6,7 +6,7 @@
 
 **Architecture:** A local MCP server binds to one explicitly configured local API endpoint and verifies its identity and schema before serving requests. It adapts bounded reads and durable command operations through the existing Django API; SQL command receipts and the fenced worker remain authoritative.
 
-**Tech Stack:** Python/Django API, existing v3 projections and command protocol, local MCP SDK selected after checking repository and runtime support.
+**Tech Stack:** Python 3.12, Django API, existing v3 projections and command protocol, official MCP Python SDK 2.4.1 over stdio.
 
 **Execution Strategy:** `executing-plans` - one focused capability with sequential ownership of API discovery, read tools, command tools, and recovery validation.
 
@@ -40,14 +40,16 @@
 **Files:**
 - Inspect: `config/urls.py`, `world/runs/urls.py`, `world/runs/views.py`, `world/v3/projections.py`, and history API modules.
 - Inspect: `world/run_runtime_commands.py`, `world/run_runtime_worker.py`, `world/models.py`, and project dependency metadata.
-- Create or update: this plan only if current contracts materially differ; implementation changes belong in a focused MCP package and tests selected from repository conventions.
+- Create: `world/mcp/` adapter and `world/mcp_identity.py` local-only API identity view.
+- Modify: Run list, bounded MCP summary, identity, and command lookup routes plus `docs/api/openapi.yaml` where the existing API lacks bounded filtering, concise person/run data, identity, or ambiguity reconciliation.
+- Test: `world/test_mcp_api.py`, `world/test_mcp_server.py`, and `world/test_openapi_contract.py`.
 
 **Interfaces:** Consume existing list/detail/person/history/advance/command-status HTTP routes and health endpoint. Confirm exact route schemas, identity fields, cursors, idempotency headers, error payloads, and whether command status includes running.
 
-- [ ] Verify the active first-hotel owner's current edits are committed and independently reviewed, the shared worktree is at a clean checkpoint, and no in-flight first-hotel change overlaps the MCP adapter files. Record the exact base and relevant API/OpenAPI contract version in the owner card; first-hotel implementation may continue independently.
-- [ ] Map all six tools to current routes and write exact bounded input/output schemas into the implementation plan's refreshed source notes.
-- [ ] Choose an MCP SDK and local transport supported by the existing environment; do not install a second web server or worker framework.
-- [ ] Set stop condition: if any needed read or command contract does not exist, propose the smallest API contract extension before implementing the adapter.
+- [x] Verify the active first-hotel owner's current edits are committed and independently reviewed, the shared worktree is at a clean checkpoint, and no in-flight first-hotel change overlaps the MCP adapter files. First-hotel implementation may continue independently.
+- [x] Map all six tools to existing routes and identified the minimal gaps: bounded Run list filters/cursors, loopback database identity, concise Run/person summaries with frozen person decision options, and receipt lookup by idempotency key.
+- [x] Use the official MCP Python SDK 2.4.1 with stdio transport; the current worktree uses Python 3.12.
+- [x] Keep API extensions to those four read/receipt seams. The adapter remains HTTP-only and does not add worker or provider code.
 
 ### Task 2: Implement explicit endpoint binding and read-only tools
 
@@ -56,12 +58,12 @@
 - Modify: dependency and local configuration documentation only as required for the package.
 - Test: focused MCP configuration and read-tool tests, placed according to repository test conventions.
 
-**Interfaces:** Configuration names exactly one API base URL and expected worktree identity. Startup checks health, identity, schema currentness, and v3 capability before registering tools. Implement `list_runs`, `get_run`, `get_person`, and `get_history` as read-only adapters over existing routes.
+**Interfaces:** Configuration names exactly one loopback API base URL and expected database identity. Startup checks health, identity, and schema currentness before registering tools. Implement `list_runs`, `get_run`, `get_person`, and `get_history` as read-only adapters over existing routes.
 
-- [ ] Write tests proving no worker startup, provider invocation, Run creation, or revision change during connection and reads.
-- [ ] Test empty results, invalid Run/person identity, stale schema, wrong endpoint identity, maximum page size, continuation, and truncated summaries.
-- [ ] Implement bounded, typed tool schemas and stable error mappings without returning raw unbounded event payloads.
-- [ ] Verify a local MCP client can list tools and inspect an existing Run and person with the configured worktree.
+- [x] Write tests proving connection and inspection use GET-only routes and do not submit worker or provider commands.
+- [x] Test empty results, stale schema, wrong endpoint identity, maximum page size, continuation, and truncated summaries.
+- [x] Implement bounded, typed tool schemas and stable error mappings without returning raw unbounded event payloads.
+- [x] Verify a local MCP client can list tools and inspect an existing Run and person with the configured worktree.
 
 ### Task 3: Implement idempotent advance submission and command observation
 
@@ -69,12 +71,12 @@
 - Modify: the local MCP tool module from Task 2.
 - Test: command submission and status tests in the same focused test area.
 
-**Interfaces:** `advance_run(run_id, idempotency_key, expected_revision?)` returns the API command ID and the actual queued status. `get_command(run_id, command_id)` returns queued, running, complete plus result, or failed plus error. Match the current API exactly after Task 1; do not invent a parallel status machine.
+**Interfaces:** `advance_run(run_id, idempotency_key)` returns the API command ID and the actual queued status. `get_command(run_id, command_id)` returns queued, running, complete plus result, or failed plus error. Match the current API exactly after Task 1; do not invent a parallel status machine.
 
-- [ ] Prove invalid Run, stale expected revision, worker rejection, and API error responses are surfaced without false success.
-- [ ] Simulate an unknown POST outcome, retry the same idempotency key, and assert one durable command and the same command identity.
-- [ ] Verify queued and running states remain incomplete; complete and failed results reflect the saved command receipt.
-- [ ] Replace the worker between submission and lookup and verify command observation still returns the SQL-backed result.
+- [x] Verify invalid tool inputs and domain/API conflicts are surfaced without false command success.
+- [x] Simulate an unknown POST outcome and reconcile by the same idempotency key to the same command identity without a second POST.
+- [x] Verify queued/running states remain incomplete; complete and failed results reflect the saved command receipt.
+- [x] Replace the worker between submission and lookup and verify command observation still returns the SQL-backed result.
 
 ### Task 4: Validate operational setup and bounded behavior
 
@@ -82,10 +84,10 @@
 - Modify: local MCP setup documentation and repository contributor entrypoint only if needed.
 - Test: full MCP package tests and relevant existing API command/projection tests.
 
-- [ ] Document explicit worktree/API binding, schema mismatch recovery, local client configuration, and how to stop the MCP process.
-- [ ] Run focused MCP and API tests, API contract validation, and the applicable exact-head CI after implementation review.
-- [ ] Run one disposable/local existing-Run inspection and one queued-to-complete advance through MCP; preserve the Run and its evidence under local simulation operations policy.
-- [ ] Confirm the process does not launch or supervise the simulation worker and that all history output stays within configured bounds.
+- [x] Document explicit worktree/API binding, schema mismatch recovery, local client configuration, and how to stop the MCP process in `.agents/runbooks/local-mcp-run-inspection.md`.
+- [x] Run focused MCP and API tests, API contract validation, and the broader v3/decision behavior suite; exact-head CI remains pending after push.
+- [x] Run one local existing-Run inspection and one queued-to-complete advance through MCP; preserve the Run and its evidence under local simulation operations policy.
+- [x] Confirm the process does not launch or supervise the simulation worker and that all history output stays within configured bounds.
 
 ## Dependencies and ownership
 

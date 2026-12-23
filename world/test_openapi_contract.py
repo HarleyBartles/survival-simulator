@@ -3,6 +3,7 @@
 import json
 import re
 
+from django.db import connection
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import URLPattern, URLResolver, resolve, reverse
 from tools.openapi_contract import load_openapi_document, validate_response
@@ -126,6 +127,10 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(body["guest_count_options"], [1, 4, 12])
         self.assertEqual(body["settings"]["room_cleaning_seconds"]["default"], 600)
 
+        identity = self.client.get(reverse("mcp-identity"))
+        identity_body = self.assert_json_contract(identity, "/api/mcp/identity/", "get", 200)
+        self.assertEqual(identity_body["database_name"], connection.settings_dict["NAME"])
+
     def test_invalid_roster_request_matches_the_json_error_contract(self):
         response = self.client.post(reverse("people-roster:validate"), data="{}",
                                     content_type="application/json")
@@ -166,16 +171,24 @@ class OpenApiResponseContractTests(TestCase):
         listed = self.client.get(reverse("runs:list"))
         listed_body = self.assert_json_contract(listed, "/api/runs/", "get", 200)
         self.assertTrue(any(item["id"] == run_id for item in listed_body["runs"]))
+        self.assertEqual(listed_body["limit"], 50)
 
         detail = self.client.get(reverse("runs:detail", args=[run_id]))
         detail_body = self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
         self.assertEqual(detail_body["execution_version"], "v3")
+
+        run_summary = self.client.get(reverse("runs:mcp-summary", args=[run_id]))
+        self.assert_json_contract(run_summary, "/api/runs/{run_id}/mcp-summary/", "get", 200)
 
         event_page = self.client.get(reverse("history:run-event-history", args=[run_id]))
         self.assert_json_contract(event_page, "/api/runs/{run_id}/events/", "get", 200)
         person_code = "guest-001"
         person = self.client.get(reverse("people:detail", args=[run_id, person_code]) + "?history=bounded")
         self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
+        person_summary = self.client.get(reverse("people:mcp-summary", args=[run_id, person_code]))
+        self.assert_json_contract(
+            person_summary, "/api/runs/{run_id}/people/{person_code}/mcp-summary/", "get", 200,
+        )
 
 
 

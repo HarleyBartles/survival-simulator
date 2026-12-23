@@ -15,7 +15,58 @@ from world.v3.persistence import create_run as create_declared_v3_run
 @csrf_exempt
 @require_http_methods(["GET"])
 def run_list(request):
-    return JsonResponse({"runs": run_list_summaries()})
+    allowed = {"limit", "before_id", "status", "execution_version", "provider", "scenario_prefix"}
+    if any(name not in allowed for name in request.GET):
+        return JsonResponse({"error": "invalid_request", "message": "Unknown run-list filter"}, status=400)
+    try:
+        limit = _query_integer(request, "limit", default=50, minimum=1, maximum=50)
+        before_id = _query_integer(request, "before_id", minimum=1)
+        status = _query_single(request, "status")
+        execution_version = _query_single(request, "execution_version")
+        provider = _query_single(request, "provider")
+        scenario_prefix = _query_single(request, "scenario_prefix")
+        if status is not None and status not in Run.Status.values:
+            raise ValueError("status is not a supported Run status")
+        if execution_version is not None and execution_version not in Run.ExecutionVersion.values:
+            raise ValueError("execution_version is not supported")
+        if provider is not None and provider not in {item.value for item in DECISION_PROVIDER_CATALOG}:
+            raise ValueError("provider is not supported")
+        if scenario_prefix is not None and not 1 <= len(scenario_prefix) <= 100:
+            raise ValueError("scenario_prefix must contain 1 to 100 characters")
+    except ValueError as error:
+        return JsonResponse({"error": "invalid_request", "message": str(error)}, status=400)
+    return JsonResponse(run_list_summaries(
+        limit=limit,
+        before_id=before_id,
+        status=status,
+        execution_version=execution_version,
+        provider=provider,
+        scenario_prefix=scenario_prefix,
+    ))
+
+
+def _query_single(request, name):
+    values = request.GET.getlist(name)
+    if len(values) > 1:
+        raise ValueError(f"{name} must be supplied once")
+    return values[0] if values else None
+
+
+def _query_integer(request, name, *, default=None, minimum, maximum=None):
+    values = request.GET.getlist(name)
+    if len(values) > 1:
+        raise ValueError(f"{name} must be supplied once")
+    if not values:
+        return default
+    raw = values[0]
+    if not raw.isascii() or not raw.isdigit():
+        raise ValueError(f"{name} must be a positive integer")
+    value = int(raw)
+    if value < minimum or (maximum is not None and value > maximum):
+        if maximum is None:
+            raise ValueError(f"{name} must be at least {minimum}")
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
 
 
 @csrf_exempt

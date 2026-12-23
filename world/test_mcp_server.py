@@ -1,0 +1,260 @@
+"""MCP protocol adapter behavior and ambiguous-command recovery."""
+
+import httpx
+from django.test import SimpleTestCase
+from mcp.server.mcpserver.exceptions import ToolError
+from world.mcp.api import McpApiError, SimulationApi
+from world.mcp.server import create_server
+
+
+def json_response(request, body, status=200):
+    return httpx.Response(status, json=body, request=request)
+
+
+class SimulationApiIdentityTests(SimpleTestCase):
+    def test_endpoint_must_be_loopback_and_explicitly_bound_to_a_database(self):
+        with self.assertRaises(McpApiError):
+            SimulationApi("http://0.0.0.0:8000", "survival_simulator_wt_test")
+        with self.assertRaises(McpApiError):
+            SimulationApi("http://127.0.0.1:8000", "")
+
+    async def test_identity_checks_api_schema_and_expected_worktree_database_without_posts(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            if request.url.path == "/api/health/":
+                return json_response(request, {"status": "ok", "engine": "simpy", "schema": "current"})
+            return json_response(request, {
+                "service": "survival-simulator",
+                "database_name": "survival_simulator_wt_expected",
+                "engine": "simpy",
+                "schema": "current",
+            })
+
+        api = SimulationApi(
+            "http://127.0.0.1:8123", "survival_simulator_wt_expected",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            identity = await api.verify()
+        finally:
+            await api.close()
+
+        self.assertEqual(identity["database_name"], "survival_simulator_wt_expected")
+        self.assertEqual([request.method for request in requests], ["GET", "GET"])
+
+    async def test_wrong_worktree_database_identity_is_rejected(self):
+        def handler(request):
+            if request.url.path == "/api/health/":
+                return json_response(request, {"status": "ok", "engine": "simpy", "schema": "current"})
+            return json_response(request, {
+                "service": "survival-simulator", "database_name": "another_worktree",
+                "engine": "simpy", "schema": "current",
+            })
+
+        api = SimulationApi("http://127.0.0.1:8123", "expected_worktree",
+                            transport=httpx.MockTransport(handler))
+        try:
+            with self.assertRaises(McpApiError) as raised:
+                await api.verify()
+        finally:
+            await api.close()
+
+        self.assertEqual(raised.exception.code, "api_identity_mismatch")
+
+    async def test_stale_schema_stops_startup_before_identity_or_tool_calls(self):
+        seen_paths = []
+
+        def handler(request):
+            seen_paths.append(request.url.path)
+            return json_response(request, {
+                "status": "unavailable", "engine": "simpy", "schema": "migrations_pending",
+            }, status=503)
+
+        api = SimulationApi("http://127.0.0.1:8123", "expected_worktree",
+                            transport=httpx.MockTransport(handler))
+        try:
+            with self.assertRaises(McpApiError) as raised:
+                await api.verify()
+        finally:
+            await api.close()
+
+        self.assertEqual(raised.exception.code, "schema_unavailable")
+        self.assertEqual(seen_paths, ["/api/health/"])
+
+
+class McpServerToolTests(SimpleTestCase):
+    async def test_inspection_tools_use_only_bounded_get_routes(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            if request.url.path.endswith("/mcp-summary/") and "/people/" in request.url.path:
+                return json_response(request, {
+                    "run_id": 7, "revision": 2, "run_choice_boundary_available": False,
+                    "id": "guest-001", "name": "Guest 1", "role": "guest",
+                    "location": "Room 1", "conditions": {}, "intention": None,
+                    "intention_label": None, "needs": {"hunger": 0.3}, "activities": [],
+                    "available_decisions": [], "decision_options_status": "frozen",
+                    "active_sleep": None,
+                })
+            return json_response(request, {
+                "id": 7, "execution_version": "v3", "scenario": "hotel", "status": "ready",
+                "simulation_time": 90, "clock": "00:01:30", "revision": 2,
+                "available_person_choice": False, "pending_decisions": [],
+                "pending_decisions_truncated": False,
+                "counts": {"people": 1, "events": 0, "activities": 0, "evidence": 0},
+                "people_preview": [{"code": "guest-001", "role": "guest",
+                                    "location": "Room 1", "intention": None}],
+                "recent_events": [],
+            })
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        server = create_server(api)
+        try:
+            run = await server.call_tool("get_run", {"run_id": 7})
+            person = await server.call_tool("get_person", {
+                "run_id": 7, "person_code": "guest-001",
+            })
+        finally:
+            await api.close()
+
+        self.assertEqual(run.structured_content["revision"], 2)
+        self.assertEqual(person.structured_content["needs"]["hunger"], 0.3)
+        self.assertEqual(person.structured_content["revision"], 2)
+        self.assertIsNone(person.structured_content["active_sleep"])
+        self.assertEqual(person.structured_content["decision_options_status"], "frozen")
+        self.assertEqual([request.method for request in requests], ["GET", "GET"])
+        self.assertTrue(all("/mcp-summary/" in request.url.path for request in requests))
+
+    async def test_empty_run_list_is_a_valid_empty_page(self):
+        def handler(request):
+            return json_response(request, {
+                "runs": [], "has_older": False, "next_before_id": None, "limit": 20,
+            })
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api).call_tool("list_runs", {})
+        finally:
+            await api.close()
+
+        self.assertEqual(result.structured_content["runs"], [])
+        self.assertFalse(result.structured_content["has_older"])
+
+    async def test_run_list_drops_unbounded_configuration_summaries(self):
+        def handler(request):
+            return json_response(request, {"runs": [{
+                "id": 7, "execution_version": "v3", "scenario": "hotel",
+                "status": "ready", "simulation_time": 90, "clock": "00:01:30",
+                "revision": 2, "provider": "scripted", "seed": 7,
+                "schedule": {"large": "not needed by the concise MCP summary" * 1000},
+            }], "has_older": False, "next_before_id": None, "limit": 1})
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api).call_tool("list_runs", {"limit": 1})
+        finally:
+            await api.close()
+
+        self.assertEqual(result.structured_content["runs"][0]["id"], 7)
+        self.assertNotIn("schedule", result.structured_content["runs"][0])
+
+    async def test_server_exposes_only_the_six_bounded_tools_and_queued_stays_queued(self):
+        def handler(request):
+            if request.method == "POST" and request.url.path.endswith("/advance/"):
+                return json_response(request, {
+                    "command_id": "00000000-0000-0000-0000-000000000001",
+                    "status": "queued", "created": True,
+                }, status=202)
+            return json_response(request, {"error": "not_found"}, status=404)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        server = create_server(api)
+        try:
+            tools = await server.list_tools()
+            names = {tool.name for tool in tools}
+            result = await server.call_tool("advance_run", {
+                "run_id": 7, "idempotency_key": "mcp-advance-7-1",
+            })
+        finally:
+            await api.close()
+
+        self.assertEqual(names, {
+            "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
+        })
+        self.assertEqual(result.structured_content["status"], "queued")
+        self.assertEqual(result.structured_content["run_id"], 7)
+        self.assertFalse(result.structured_content["complete"])
+
+    async def test_advance_domain_conflict_is_not_reported_as_a_command_receipt(self):
+        def handler(request):
+            return json_response(request, {
+                "error": "person_choice_due",
+                "message": "Resolve the available v3 person choice before advancing",
+            }, status=409)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            with self.assertRaisesRegex(ToolError, "person_choice_due"):
+                await create_server(api).call_tool("advance_run", {
+                    "run_id": 7, "idempotency_key": "mcp-conflict-1",
+                })
+        finally:
+            await api.close()
+
+    async def test_timeout_reconciles_by_the_same_key_without_a_second_post(self):
+        seen_posts = []
+
+        def handler(request):
+            if request.method == "POST":
+                seen_posts.append(request)
+                raise httpx.ReadTimeout("response lost", request=request)
+            if request.url.path.endswith("by-idempotency-key/"):
+                self.assertEqual(request.url.params["idempotency_key"], "mcp-recover-1")
+                return json_response(request, {
+                    "command_id": "00000000-0000-0000-0000-000000000002",
+                    "status": "running", "result": None, "error_code": None,
+                })
+            return json_response(request, {"error": "not_found"}, status=404)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await api.advance_run(7, "mcp-recover-1")
+        finally:
+            await api.close()
+
+        self.assertEqual(result["status"], "running")
+        self.assertTrue(result["reconciled"])
+        self.assertEqual(len(seen_posts), 1)
+
+    async def test_timeout_and_missing_receipt_report_unknown_without_reposting(self):
+        post_count = 0
+
+        def handler(request):
+            nonlocal post_count
+            if request.method == "POST":
+                post_count += 1
+                raise httpx.ReadTimeout("response lost", request=request)
+            return json_response(request, {"error": "not_found"}, status=404)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await api.advance_run(7, "mcp-recover-unknown")
+        finally:
+            await api.close()
+
+        self.assertEqual(result, {
+            "status": "unknown",
+            "idempotency_key": "mcp-recover-unknown",
+            "error": "submission_outcome_unknown",
+        })
+        self.assertEqual(post_count, 1)

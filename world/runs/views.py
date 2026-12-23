@@ -1,4 +1,5 @@
 from django.http import JsonResponse
+from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from pydantic import ValidationError
@@ -21,6 +22,25 @@ def run_detail(request, run_id):
 
         return JsonResponse(serialize_v3_run(run))
     return JsonResponse(serialize_run(run))
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+@transaction.atomic
+def run_mcp_summary(request, run_id):
+    from world.mcp_identity import is_loopback_request
+
+    if not is_loopback_request(request):
+        return JsonResponse({"error": "not_found"}, status=404)
+    run = Run.objects.select_for_update().filter(pk=run_id).first()
+    if run is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    from world.runs.mcp_projection import mcp_run_summary
+
+    try:
+        return JsonResponse(mcp_run_summary(run))
+    except ValueError as error:
+        return JsonResponse({"error": "historical_run_read_only", "message": str(error)}, status=409)
 
 
 @csrf_exempt
@@ -204,6 +224,26 @@ def _require_resumeable(run, payload):
 @require_http_methods(["GET"])
 def run_command_status(request, run_id, command_id):
     command = RunCommand.objects.filter(run_id=run_id, command_id=command_id).first()
+    if command is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    return JsonResponse({"command_id": str(command.command_id), "status": command.status,
+                         "result": command.result, "error_code": command.error_code or None})
+
+
+@require_http_methods(["GET"])
+def run_command_by_key(request, run_id):
+    from world.mcp_identity import is_loopback_request
+
+    if not is_loopback_request(request):
+        return JsonResponse({"error": "not_found"}, status=404)
+    values = request.GET.getlist("idempotency_key")
+    if len(values) != 1 or not 1 <= len(values[0]) <= 128:
+        return JsonResponse({"error": "invalid_request",
+                             "message": "idempotency_key must contain 1 to 128 characters"},
+                            status=400)
+    command = RunCommand.objects.filter(
+        run_id=run_id, idempotency_key=values[0],
+    ).first()
     if command is None:
         return JsonResponse({"error": "not_found"}, status=404)
     return JsonResponse({"command_id": str(command.command_id), "status": command.status,

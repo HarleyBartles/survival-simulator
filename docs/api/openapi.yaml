@@ -11,6 +11,21 @@ servers:
     description: Same-origin API, normally proxied to the local Django server by Vite.
 security: []
 paths:
+  /api/mcp/identity/:
+    get:
+      operationId: getLocalMcpIdentity
+      summary: Verify the local API and database identity for an MCP client
+      description: This identity is available only to loopback callers.
+      x-local-only: true
+      x-authentication: none
+      responses:
+        '200':
+          description: Bound application database identity and current engine/schema.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/McpIdentity' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/health/:
     get:
       operationId: getHealth
@@ -96,21 +111,34 @@ paths:
   /api/runs/:
     get:
       operationId: listRuns
-      summary: List the 50 newest Runs
+      summary: List a bounded page of Runs
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+        - name: before_id
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: execution_version
+          in: query
+          schema: { type: string, enum: [v2, v3] }
+        - name: provider
+          in: query
+          schema: { type: string, enum: [scripted, system_one, jev] }
+        - name: scenario_prefix
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 100 }
       x-csrf-exempt: true
       responses:
         '200':
-          description: Newest Runs, capped at 50.
+          description: Newest matching Runs and an optional cursor for the next older page.
           content:
             application/json:
-              schema:
-                type: object
-                required: [runs]
-                properties:
-                  runs:
-                    type: array
-                    maxItems: 50
-                    items: { $ref: '#/components/schemas/RunListItem' }
+              schema: { $ref: '#/components/schemas/RunListPage' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/v3/setup/:
     get:
@@ -162,6 +190,24 @@ paths:
                   - { $ref: '#/components/schemas/V3Run' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/mcp-summary/:
+    description: Loopback-only concise projection for the configured local MCP adapter.
+    x-local-only: true
+    x-authentication: none
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+    get:
+      operationId: getMcpRunSummary
+      summary: Read a bounded v3 Run summary for the local MCP adapter
+      responses:
+        '200':
+          description: Concise Run state without full history or map projections.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/McpRunSummary' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DomainConflict' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/events/:
     parameters:
       - $ref: '#/components/parameters/RunId'
@@ -212,6 +258,27 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PersonDetail' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/people/{person_code}/mcp-summary/:
+    description: Loopback-only concise person projection for the configured local MCP adapter.
+    x-local-only: true
+    x-authentication: none
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+      - name: person_code
+        in: path
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 64 }
+    get:
+      operationId: getMcpPersonSummary
+      summary: Read bounded current person state and frozen options for the local MCP adapter
+      responses:
+        '200':
+          description: Current situation with at most 10 open activities.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/McpPersonSummary' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/people/{person_code}/history/{stream}/:
@@ -419,6 +486,28 @@ paths:
               schema: { $ref: '#/components/schemas/RunCommandStatus' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/commands/by-idempotency-key/:
+    description: Loopback-only durable command lookup for ambiguous local MCP submissions.
+    x-local-only: true
+    x-authentication: none
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+      - name: idempotency_key
+        in: query
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 128 }
+    get:
+      operationId: getRunCommandByIdempotencyKey
+      summary: Reconcile a command after an ambiguous submission response
+      responses:
+        '200':
+          description: Current command receipt for the supplied stable key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunCommandStatus' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
 components:
   parameters:
     RunId:
@@ -463,6 +552,98 @@ components:
         text/html:
           schema: { type: string }
   schemas:
+    McpIdentity:
+      type: object
+      required: [service, database_name, engine, schema]
+      properties:
+        service: { type: string, const: survival-simulator }
+        database_name: { type: string, minLength: 1 }
+        engine: { type: string, const: simpy }
+        schema: { type: string, const: current }
+      additionalProperties: false
+    McpRunSummary:
+      type: object
+      required: [id, execution_version, scenario, status, simulation_time, clock, revision,
+                 available_person_choice, pending_decisions, pending_decisions_truncated,
+                 counts, people_preview, recent_events]
+      properties:
+        id: { type: integer, minimum: 1 }
+        execution_version: { type: string, const: v3 }
+        scenario: { type: string }
+        status: { type: string }
+        simulation_time: { type: integer, minimum: 0 }
+        clock: { type: string }
+        revision: { type: integer, minimum: 0 }
+        available_person_choice: { type: boolean }
+        pending_decisions:
+          type: array
+          maxItems: 10
+          items: { type: object, required: [person_code, options], properties: { person_code: { type: string }, options: { type: array, items: { $ref: '#/components/schemas/McpDecisionOption' } } }, additionalProperties: false }
+        pending_decisions_truncated: { type: boolean }
+        counts: { type: object, required: [people, events, activities, evidence], properties: { people: { type: integer, minimum: 0 }, events: { type: integer, minimum: 0 }, activities: { type: integer, minimum: 0 }, evidence: { type: integer, minimum: 0 } }, additionalProperties: false }
+        people_preview:
+          type: array
+          maxItems: 20
+          items: { type: object, required: [code, role, location, intention], properties: { code: { type: string }, role: { type: string }, location: { type: string }, intention: { type: [string, 'null'] } }, additionalProperties: false }
+        recent_events:
+          type: array
+          maxItems: 5
+          items: { type: object, required: [sequence, time, kind, actors], properties: { sequence: { type: integer }, time: { type: integer }, kind: { type: string }, actors: { type: array, items: { type: string } } }, additionalProperties: false }
+      additionalProperties: false
+    McpPersonSummary:
+      type: object
+      required: [run_id, revision, run_choice_boundary_available, id, name, role, location,
+                 conditions, intention, intention_label, needs, activities, available_decisions,
+                 decision_options_status, active_sleep]
+      properties:
+        run_id: { type: integer, minimum: 1 }
+        revision: { type: integer, minimum: 0 }
+        run_choice_boundary_available: { type: boolean }
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+        location: { type: string }
+        conditions: { type: object, additionalProperties: true }
+        intention: { type: [string, 'null'] }
+        intention_label: { type: [string, 'null'] }
+        needs: { type: object, additionalProperties: { type: number } }
+        activities: { type: array, maxItems: 10, items: { type: object, additionalProperties: true } }
+        available_decisions: { type: array, items: { $ref: '#/components/schemas/AvailableDecision' } }
+        decision_options_status: { type: string, enum: [frozen, none_frozen] }
+        active_sleep:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [kind, status, selected_at, wake_due_at, wake_at, wake_reason]
+              properties:
+                kind: { type: string, enum: [natural, nap] }
+                status: { type: string, enum: [travelling, sleeping] }
+                selected_at: { type: integer, minimum: 0 }
+                wake_due_at: { type: integer, minimum: 0 }
+                wake_at: { type: [integer, 'null'], minimum: 0 }
+                wake_reason: { type: string }
+      additionalProperties: false
+    McpDecisionOption:
+      type: object
+      required: [id, kind, label]
+      properties:
+        id: { type: string }
+        kind: { type: [string, 'null'] }
+        label: { type: [string, 'null'] }
+      additionalProperties: false
+    RunListPage:
+      type: object
+      required: [runs, has_older, next_before_id, limit]
+      properties:
+        runs:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/RunListItem' }
+        has_older: { type: boolean }
+        next_before_id: { type: [integer, 'null'], minimum: 1 }
+        limit: { type: integer, minimum: 1, maximum: 50 }
+      additionalProperties: false
     RunCommandSubmission:
       type: object
       required: [command_id, status, created]
@@ -516,12 +697,14 @@ components:
       additionalProperties: false
     RunListItem:
       type: object
-      required: [id, scenario, status, simulation_time, clock, provider, seed, guest_room_cleaning_seconds]
+      required: [id, execution_version, scenario, status, simulation_time, revision, clock, provider, seed, guest_room_cleaning_seconds]
       properties:
         id: { type: integer }
+        execution_version: { type: string, enum: [v2, v3] }
         scenario: { type: string }
         status: { type: string }
         simulation_time: { type: integer }
+        revision: { type: integer, minimum: 0 }
         clock: { type: string }
         provider: { type: string }
         seed: { type: [integer, string] }
@@ -765,10 +948,22 @@ components:
         decision_history: { type: array, items: { type: object, additionalProperties: true } }
         activities: { type: array, items: { type: object, additionalProperties: true } }
         events: { type: array, items: { type: object, additionalProperties: true } }
+        available_decisions:
+          type: array
+          items: { $ref: '#/components/schemas/AvailableDecision' }
         room_visits: { type: array, items: { type: object, additionalProperties: true } }
         history_has_older: { type: object, additionalProperties: { type: boolean } }
         meal_seat_wait: { oneOf: [{ type: 'null' }, { type: object, additionalProperties: true }] }
       additionalProperties: true
+    AvailableDecision:
+      type: object
+      required: [id, kind, label, reason]
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        label: { type: [string, 'null'] }
+        reason: { type: [string, 'null'] }
+      additionalProperties: false
     EventHistoryPage:
       type: object
       required: [events, has_older, next_before_sequence, limit]
