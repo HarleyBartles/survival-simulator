@@ -1,4 +1,4 @@
-from django.db import close_old_connections
+from django.db import close_old_connections, transaction
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from uuid import uuid4
@@ -2726,6 +2726,90 @@ class V3HousekeepingTests(TestCase):
 
 
 class V3IndependentWorkerConnectionTests(TransactionTestCase):
+    def test_independent_choice_writer_invalidates_speculative_advance_before_commit(self):
+        run = create_run(
+            HotelStart("independent-commit-choice-race", 0, 2, 4, 1),
+            HotelSettings(seed=948),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        timer_guest, guest = guests
+        for person in guests:
+            person.fatigue = Decimal("0")
+            person.hunger = Decimal("0")
+            person.save(update_fields=["fatigue", "hunger"])
+        timer_guest.hunger = max(
+            Decimal("0"), timer_guest.hunger_tolerance - Decimal("0.1"),
+        )
+        timer_guest.location = run.locations.get(code="restaurant")
+        timer_guest.save(update_fields=["hunger"])
+        order = arrive(run.pk, timer_guest.pk, run.simulation_time, 600)
+        from world.v3.hotel import cook_is_available
+        cook = next(
+            person for person in run.people.filter(job_code="cook").order_by("code")
+            if cook_is_available(person.staff_schedule_code, run.simulation_time)
+        )
+        start_preparation(order.pk, cook.pk, run.simulation_time, 15)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="independent-commit-choice-race",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        writer_errors = []
+        commit_started = threading.Event()
+        from world.v3 import worker as v3_worker
+        from world.v3.persistence import commit_preparation_boundary as actual_commit
+
+        def commit_after_concurrent_choice(*args, **kwargs):
+            commit_started.set()
+
+            def create_choice_from_independent_connection():
+                close_old_connections()
+                try:
+                    with transaction.atomic():
+                        locked_run = Run.objects.select_for_update().get(pk=run.pk)
+                        locked_guest = Person.objects.select_for_update().get(pk=guest.pk)
+                        locked_guest.hunger = locked_guest.hunger_tolerance
+                        locked_guest.save(update_fields=["hunger"])
+                        freeze_guest_choice(locked_run.pk, locked_guest.pk)
+                except Exception as error:
+                    writer_errors.append(error)
+                finally:
+                    close_old_connections()
+
+            writer = threading.Thread(target=create_choice_from_independent_connection)
+            writer.start()
+            writer.join(10)
+            if writer.is_alive():
+                raise AssertionError("independent choice writer did not finish")
+            if writer_errors:
+                raise writer_errors[0]
+            return actual_commit(*args, **kwargs)
+
+        with patch.object(v3_worker, "commit_preparation_boundary",
+                          side_effect=commit_after_concurrent_choice):
+            with self.assertRaises(RunRuntimeOwnershipError):
+                worker.run_once()
+        self.assertTrue(commit_started.is_set(), "advance did not reach its commit boundary")
+        worker.close()
+
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+        finally:
+            replacement.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        guest.refresh_from_db()
+        self.assertEqual(run.simulation_time, 0)
+        self.assertEqual(guest.hunger, guest.hunger_tolerance)
+        self.assertEqual(V3ChoiceRequest.objects.get(run=run, person=guest).status,
+                         V3ChoiceRequest.Status.FROZEN)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "person_choice_due")
+
     def test_independent_worker_rechecks_choice_after_advance_was_queued_and_restart_keeps_time(self):
         run = create_run(
             HotelStart("independent-advance-choice-race", 8 * 3600, 1, 4, 1),
