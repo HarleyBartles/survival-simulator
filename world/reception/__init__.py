@@ -1,1 +1,1 @@
-"""Reception operation boundaries."""
+"""Historical reception read projections."""

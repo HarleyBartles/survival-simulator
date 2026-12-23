@@ -1,1 +1,0 @@
-"""Hydration-domain behavior tests."""

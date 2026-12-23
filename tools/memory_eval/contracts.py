@@ -214,7 +214,7 @@ def validate_score_case(case: dict[str, Any]):
         raise CaseError("Score cases require frozen_packet and complete owner_ledger")
     from world.codex import DecisionPacket
     from world.knowledge import EvidenceRecord, KnownEvidence
-    from world.rules import project_knowledge
+    from world.knowledge.projections import project_knowledge
 
     packet = DecisionPacket.model_validate(packet_data)
     if str(packet.person.id) != str(case["owner_id"]):
