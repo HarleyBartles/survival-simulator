@@ -1,0 +1,596 @@
+"""Durable v3 boundary commit operations."""
+
+from dataclasses import dataclass
+from uuid import UUID
+from itertools import combinations
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from world.codex import PressureName, StaffJobName, StaffScheduleName
+from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
+from world.models import (
+    RunCommand,
+    V3HousekeepingObligation,
+    V3HousekeepingVisit,
+    V3RestaurantOrder,
+    V3SleepEpisode,
+)
+from world.run_runtime_commands import (
+    RunRuntimeOwnershipError,
+    assert_run_lease_locked,
+    complete_run_command_locked,
+)
+from world.v3.boundary import BoundaryOutcome
+from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
+from world.v3.runtime import RunIdentity, RunRuntime
+from world.v3.hunger import (
+    effective_hunger, grow_hunger, next_guest_hunger_boundary,
+    next_staff_hunger_boundary, profile_for,
+)
+from world.v3.sleep import (
+    next_person_fatigue_boundary, profile_for as fatigue_profile_for,
+)
+
+
+@dataclass(frozen=True)
+class RuntimeSnapshot:
+    """One committed projection used to reconstruct a Run environment."""
+
+    run_id: int
+    revision: int
+    decision_state_version: int
+    simulation_time: int
+    restaurant_timers: tuple[tuple[int, int], ...]
+    housekeeping_timers: tuple[tuple[int, str, int], ...]
+    hunger_timers: tuple[tuple[int, int], ...]
+    fatigue_timers: tuple[tuple[int, int], ...]
+    sleep_timers: tuple[tuple[int, int], ...]
+
+
+@transaction.atomic
+def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
+                             fencing_generation: int) -> RuntimeSnapshot:
+    """Collect timer state while holding the Run lock used by every v3 writer.
+
+    The configured MySQL isolation is READ COMMITTED. The Run row lock makes
+    these multi-query reads coherent because active v3 writers lock that row
+    before changing Run-owned domain or decision state.
+    """
+    run = Run.objects.select_for_update().get(pk=run_id)
+    assert_run_lease_locked(run_id, owner_id, fencing_generation)
+    if run.execution_version != Run.ExecutionVersion.V3:
+        raise ValueError("runtime snapshots require a v3 Run")
+    restaurant_timers = []
+    for order_id, status, arrival_due_at, preparation_due_at, patience_deadline in run.v3_restaurant_orders.filter(
+            status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                        V3RestaurantOrder.Status.RETURNING,
+                        V3RestaurantOrder.Status.WAITING,
+                        V3RestaurantOrder.Status.PREPARING),
+    ).values_list("pk", "status", "arrival_due_at", "preparation_due_at",
+                   "patience_deadline"):
+        if status in (V3RestaurantOrder.Status.TRAVELLING,
+                      V3RestaurantOrder.Status.RETURNING):
+            due_at = arrival_due_at
+        elif status == V3RestaurantOrder.Status.WAITING:
+            due_at = patience_deadline
+        else:
+            due_at = preparation_due_at
+        if due_at is None:
+            raise ValueError("active restaurant work is missing its durable deadline")
+        restaurant_timers.append((order_id, due_at))
+    active_diner_ids = set(run.v3_restaurant_orders.filter(
+        status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                    V3RestaurantOrder.Status.RETURNING,
+                    V3RestaurantOrder.Status.WAIT_CHOICE,
+                    V3RestaurantOrder.Status.WAITING,
+                    V3RestaurantOrder.Status.SEATED,
+                    V3RestaurantOrder.Status.PREPARING,
+                    V3RestaurantOrder.Status.READY),
+    ).values_list("person_id", flat=True))
+    hunger_timers = []
+    fatigue_timers = []
+    active_sleepers = set(run.v3_sleep_episodes.filter(
+        status__in=("travelling", "sleeping"),
+    ).values_list("person_id", flat=True))
+    for person in run.people.order_by("code"):
+        if (person.pk not in active_diner_ids and person.pk not in active_sleepers
+                and person.hunger_growth_per_hour is not None):
+            due_at = (next_guest_hunger_boundary(person, run.simulation_time)
+                      if person.role == Person.Role.GUEST
+                      else next_staff_hunger_boundary(person, run.simulation_time)
+                      if person.role == Person.Role.STAFF else None)
+            if due_at is not None and due_at > run.simulation_time:
+                hunger_timers.append((person.pk, due_at))
+        if person.pk not in active_sleepers and person.fatigue_growth_per_hour is not None:
+            due_at = next_person_fatigue_boundary(person, run.simulation_time)
+            if due_at is not None and due_at > run.simulation_time:
+                fatigue_timers.append((person.pk, due_at))
+    sleep_timers = []
+    for episode_id, status, arrival_due_at, wake_due_at in run.v3_sleep_episodes.filter(
+            status__in=("travelling", "sleeping"),
+    ).values_list("pk", "status", "arrival_due_at", "wake_due_at"):
+        due_at = arrival_due_at if status == "travelling" else wake_due_at
+        if due_at is None:
+            raise ValueError("active sleep episode is missing its durable deadline")
+        sleep_timers.append((episode_id, due_at))
+    housekeeping_timers = []
+    for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at, exit_due_at in (
+            run.v3_housekeeping_visits.filter(
+                status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                            V3HousekeepingVisit.Status.ACCESS_PENDING,
+                            V3HousekeepingVisit.Status.CLEANING,
+                            V3HousekeepingVisit.Status.EXITING),
+            ).values_list("pk", "status", "arrived_at", "access_deadline_at",
+                          "cleaning_due_at", "exit_due_at")):
+        if status == V3HousekeepingVisit.Status.TRAVELLING:
+            phase, due_at = "arrive", arrived_at
+        elif status == V3HousekeepingVisit.Status.ACCESS_PENDING:
+            phase, due_at = "expire_access", access_deadline_at
+        elif status == V3HousekeepingVisit.Status.EXITING:
+            phase, due_at = "exit_room", exit_due_at
+        else:
+            phase, due_at = "complete_cleaning", cleaning_due_at
+        if due_at is None:
+            raise ValueError("active housekeeping work is missing its durable deadline")
+        housekeeping_timers.append((visit_id, phase, due_at))
+    return RuntimeSnapshot(
+        run_id=run.pk, revision=run.revision,
+        decision_state_version=run.decision_state_version,
+        simulation_time=run.simulation_time,
+        restaurant_timers=tuple(sorted(restaurant_timers)),
+        housekeeping_timers=tuple(sorted(housekeeping_timers)),
+        hunger_timers=tuple(sorted(hunger_timers)),
+        fatigue_timers=tuple(sorted(fatigue_timers)),
+        sleep_timers=tuple(sorted(sleep_timers)),
+    )
+
+
+@transaction.atomic
+def runtime_snapshot_is_current(snapshot: RuntimeSnapshot, *, owner_id: UUID,
+                                fencing_generation: int) -> bool:
+    """Recheck owner and both change tokens before a snapshot is published."""
+    run = Run.objects.select_for_update().get(pk=snapshot.run_id)
+    assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    return (run.execution_version == Run.ExecutionVersion.V3
+            and run.revision == snapshot.revision
+            and run.decision_state_version == snapshot.decision_state_version)
+
+
+def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
+                              fencing_generation: int) -> RunRuntime:
+    """Build outside SQL locks, then reject any snapshot changed during build."""
+    snapshot = collect_runtime_snapshot(
+        run_id, owner_id=owner_id, fencing_generation=fencing_generation,
+    )
+    runtime = RunRuntime(
+        RunIdentity(snapshot.run_id, snapshot.revision, str(owner_id),
+                    fencing_generation, snapshot.decision_state_version),
+        snapshot.simulation_time,
+    )
+    runtime.replace_order_timers(dict(snapshot.restaurant_timers))
+    for visit_id, phase, due_at in snapshot.housekeeping_timers:
+        runtime.schedule_housekeeping(visit_id, phase, due_at)
+    for person_id, due_at in snapshot.hunger_timers:
+        runtime.schedule_person_hunger(person_id, due_at)
+    for person_id, due_at in snapshot.fatigue_timers:
+        runtime.schedule_person_fatigue(person_id, due_at)
+    runtime.replace_sleep_timers(dict(snapshot.sleep_timers))
+    if not runtime_snapshot_is_current(
+            snapshot, owner_id=owner_id, fencing_generation=fencing_generation):
+        runtime.invalidate()
+        raise RunRuntimeOwnershipError("Run changed while its runtime snapshot was being built")
+    return runtime
+
+
+@transaction.atomic
+def create_run(start: HotelStart, settings: HotelSettings) -> Run:
+    """Persist a declared v3 start without invoking v2 bootstrap policy."""
+    run = Run.objects.create(
+        execution_version=Run.ExecutionVersion.V3,
+        provider_attempt_contract_version=2,
+        scenario=start.code,
+        v3_configuration={
+            "contract": "v3.declared_hotel.v1",
+            "start": {
+                "start_time": start.start_time,
+                "guest_count": start.guest_count,
+                "cook_count": start.cook_count,
+                "housekeeper_count": start.housekeeper_count,
+            },
+            "effective_settings": {
+                "meal_preparation_seconds": settings.meal_preparation_seconds,
+                "room_cleaning_seconds": settings.room_cleaning_seconds,
+                "restaurant_tables": settings.restaurant_tables,
+                "seed": settings.seed,
+            },
+        },
+        simulation_time=start.start_time,
+        seed=settings.seed,
+        bootstrap_ruleset="v3.declared_hotel.v1",
+    )
+    locations = {
+        "lobby": Location.objects.create(
+            run=run, code="lobby", name="Lobby", x=0, y=0,
+            activities=["rest"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+        ),
+        "restaurant": Location.objects.create(
+            run=run, code="restaurant", name="Restaurant", x=100, y=0,
+            activities=["eat"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+        ),
+        "kitchen": Location.objects.create(
+            run=run, code="kitchen", name="Kitchen", x=200, y=0,
+            activities=["prepare_meal"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+        ),
+        "staffroom": Location.objects.create(
+            run=run, code="staffroom", name="Staffroom", x=0, y=100,
+            activities=["sleep"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+        ),
+    }
+    for index in range(1, start.guest_count + 1):
+        code = f"room-{index:03d}"
+        locations[code] = Location.objects.create(
+            run=run, code=code, name=f"Guest room {index}", x=index * 10, y=200,
+            activities=["sleep"], capacities={}, access_roles=["guest", "staff"],
+            known_to_roles=["guest", "staff"],
+        )
+    for origin, destination in combinations(locations.values(), 2):
+        Connection.objects.bulk_create([
+            Connection(run=run, origin=origin, destination=destination, travel_seconds=60),
+            Connection(run=run, origin=destination, destination=origin, travel_seconds=60),
+        ])
+    manager = Person.objects.create(
+        run=run, code="staff-manager", name="Hotel manager", role=Person.Role.STAFF,
+        job_code=StaffJobName.HOTEL_MANAGER.value,
+        staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
+        age=40, gender="unspecified", location=locations["lobby"],
+        **_staff_pressure_fields(settings.seed, "staff-manager"),
+    )
+    head_chef = Person.objects.create(
+        run=run, code="staff-head-chef", name="Head chef", role=Person.Role.STAFF,
+        job_code=StaffJobName.HEAD_CHEF.value,
+        staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
+        supervisor=manager, age=40, gender="unspecified", location=locations["kitchen"],
+        **_staff_pressure_fields(settings.seed, "staff-head-chef"),
+    )
+    for index in range(1, start.guest_count + 1):
+        room = locations[f"room-{index:03d}"]
+        guest_code = f"guest-{index:03d}"
+        hunger_profile = profile_for(settings.seed, guest_code)
+        fatigue_profile = fatigue_profile_for(settings.seed, guest_code)
+        guest = Person.objects.create(
+            run=run, code=guest_code, name=f"Guest {index}",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=room,
+            hunger=0, hunger_growth_per_hour=hunger_profile.growth_per_hour,
+            hunger_tolerance=hunger_profile.tolerance, hunger_growth_remainder=0,
+            fatigue_growth_per_hour=fatigue_profile.growth_per_hour,
+            fatigue_tolerance=fatigue_profile.tolerance,
+            fatigue_recovery_seconds=fatigue_profile.recovery_seconds,
+            fatigue_growth_remainder=0,
+        )
+        V3GuestRoomAssignment.objects.create(
+            run=run, person=guest, room=room, assigned_at=start.start_time,
+        )
+        V3HousekeepingObligation.objects.create(
+            run=run, room=room, due_at=start.start_time,
+        )
+    for index in range(1, start.housekeeper_count + 1):
+        Person.objects.create(
+            run=run, code=f"housekeeper-{index:03d}", name=f"Housekeeper {index}",
+            role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
+            staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
+            supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+            **_staff_pressure_fields(settings.seed, f"housekeeper-{index:03d}"),
+        )
+    cook_schedules = list(COOK_ROTA)
+    assigned_cook_schedules = [
+        cook_schedules[(index - 1) % len(cook_schedules)]
+        for index in range(1, start.cook_count + 1)
+    ]
+    validate_cook_coverage(assigned_cook_schedules)
+    for index in range(1, start.cook_count + 1):
+        schedule = assigned_cook_schedules[index - 1]
+        Person.objects.create(
+            run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
+            role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
+            staff_schedule_code=schedule.value,
+            supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
+            **_staff_pressure_fields(settings.seed, f"cook-{index:03d}"),
+        )
+    for index in range(1, settings.restaurant_tables + 1):
+        RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
+    return run
+
+
+def _staff_pressure_fields(seed: int, person_code: str) -> dict:
+    """Return stable staff pressure profiles on a draw stream separate from guests."""
+    hunger_profile = profile_for(seed, person_code, occurrence="initial-staff")
+    fatigue_profile = fatigue_profile_for(seed, person_code, occurrence="initial-staff")
+    return {
+        "hunger_growth_per_hour": hunger_profile.growth_per_hour,
+        "hunger_tolerance": hunger_profile.tolerance,
+        "hunger_growth_remainder": 0,
+        "fatigue_growth_per_hour": fatigue_profile.growth_per_hour,
+        "fatigue_tolerance": fatigue_profile.tolerance,
+        "fatigue_recovery_seconds": fatigue_profile.recovery_seconds,
+        "fatigue_growth_remainder": 0,
+    }
+
+
+def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
+                    fencing_generation: int, command_id: int) -> dict:
+    """Commit the v3 clock and receipt under the current Run fence.
+
+    Callers must have completed speculative SimPy work before entering this
+    transaction. A failed commit makes the caller's runtime disposable.
+    """
+    with transaction.atomic():
+        run = Run.objects.select_for_update().get(pk=run_id)
+        assert_run_lease_locked(run_id, owner_id, fencing_generation)
+        if run.execution_version != Run.ExecutionVersion.V3:
+            raise ValueError("v3 boundary cannot mutate a v2 Run")
+        if run.revision != outcome.source_revision:
+            raise RunRuntimeOwnershipError("Run changed since the v3 boundary was prepared")
+        if outcome.simulation_time < run.simulation_time:
+            raise ValueError("v3 boundary cannot move simulation time backwards")
+        _grow_person_hunger(run, outcome.simulation_time - run.simulation_time,
+                           outcome.simulation_time)
+        run.simulation_time = outcome.simulation_time
+        run.revision += 1
+        run.save(update_fields=["simulation_time", "revision"])
+        result = {
+            "id": run.pk,
+            "execution_version": run.execution_version,
+            "revision": run.revision,
+            "simulation_time": run.simulation_time,
+            "boundary": outcome.receipt,
+        }
+        complete_run_command_locked(
+            run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
+        )
+        return result
+
+
+def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID,
+                                fencing_generation: int, command_id: int,
+                                attended_order_ids=()) -> dict:
+    """Commit all due kitchen and housekeeping phases under the Run fence."""
+    due_ids = runtime.take_due_orders(at)
+    due_housekeeping = runtime.take_due_housekeeping(at)
+    due_hunger = runtime.take_due_person_hunger(at)
+    due_fatigue = runtime.take_due_person_fatigue(at)
+    due_sleep = runtime.take_due_sleep(at)
+    attended = set(attended_order_ids)
+    try:
+        with transaction.atomic():
+            run = Run.objects.select_for_update().get(pk=run_id)
+            assert_run_lease_locked(run_id, owner_id, fencing_generation)
+            if run.execution_version != Run.ExecutionVersion.V3:
+                raise ValueError("v3 boundary cannot mutate a v2 Run")
+            if run.revision != runtime.identity.revision:
+                raise RunRuntimeOwnershipError("Run changed since runtime reconstruction")
+            if run.decision_state_version != runtime.identity.decision_state_version:
+                raise RunRuntimeOwnershipError("Run decision state changed since runtime reconstruction")
+            from world.v3.choices import next_choice_available
+            if next_choice_available(run):
+                from world.decision import DecisionError
+
+                raise DecisionError(
+                    "person_choice_due",
+                    "Resolve the available v3 person choice before advancing",
+                )
+            if at < run.simulation_time:
+                raise ValueError("v3 boundary cannot move simulation time backwards")
+            _grow_person_hunger(run, at - run.simulation_time, at)
+            _grow_person_fatigue(run, at - run.simulation_time, at)
+            orders = list(V3RestaurantOrder.objects.select_for_update().filter(
+                run=run, pk__in=due_ids,
+            ).filter(
+                Q(status=V3RestaurantOrder.Status.PREPARING, preparation_due_at=at)
+                | Q(status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                               V3RestaurantOrder.Status.RETURNING), arrival_due_at=at)
+                | Q(status=V3RestaurantOrder.Status.WAITING, patience_deadline=at),
+            ).order_by("arrival_order", "person_id"))
+            # Release tables from due preparation outcomes before arrivals at
+            # the same clock boundary choose seating versus waiting.
+            orders.sort(key=lambda order: (
+                0 if order.status == V3RestaurantOrder.Status.PREPARING else
+                1 if order.status in (V3RestaurantOrder.Status.TRAVELLING,
+                                      V3RestaurantOrder.Status.RETURNING) else 2,
+                order.arrival_order, order.person_id,
+            ))
+            arrived_orders = []
+            settled_orders = []
+            wait_deadline_due = False
+            for order in orders:
+                if order.status == V3RestaurantOrder.Status.WAITING:
+                    wait_deadline_due = True
+                    continue
+                if order.status in (V3RestaurantOrder.Status.TRAVELLING,
+                                    V3RestaurantOrder.Status.RETURNING):
+                    from world.v3.restaurant import arrive_from_travel
+
+                    moved = arrive_from_travel(order.pk, at)
+                    arrived_orders.append(moved.pk)
+                    continue
+                cook_attending = (
+                    order.pk in attended and order.cook_id is not None
+                    and order.cook.location.code == "kitchen"
+                )
+                diner_present = order.person.location.code == "restaurant"
+                if not cook_attending:
+                    order.status = V3RestaurantOrder.Status.BURNED
+                    order.meal_outcome = "burned"
+                elif diner_present:
+                    order.status = V3RestaurantOrder.Status.READY
+                    order.meal_outcome = "ready"
+                else:
+                    order.status = V3RestaurantOrder.Status.DISCARDED
+                    order.meal_outcome = "unclaimed"
+                order.save(update_fields=["status", "meal_outcome"])
+                from world.v3.events import append_event
+
+                append_event(
+                    run, "v3.kitchen.preparation_settled", at=at,
+                    person_id=order.person_id,
+                    actors=tuple(code for code in (
+                        order.person.code, order.cook.code if order.cook_id else None,
+                    ) if code), location_id=order.person.location_id,
+                    payload={"order_id": order.pk, "outcome": order.meal_outcome,
+                             "responsible_cook_code": (
+                                 order.cook.code if order.cook_id else None
+                             ), "diner_present": diner_present,
+                             "cook_attended": cook_attending},
+                )
+                settled_orders.append(order.pk)
+            if wait_deadline_due:
+                from world.v3.restaurant import allocate_waiters
+
+                allocate_waiters(run, at)
+            from world.v3.housekeeping import (
+                arrive_at_room,
+                complete_cleaning,
+                expire_visit_access,
+                finish_housekeeper_exit,
+            )
+
+            settled_housekeeping = []
+            for visit_id, phase, due_at in due_housekeeping:
+                visit_state = V3HousekeepingVisit.objects.filter(pk=visit_id).values_list(
+                    "status", flat=True,
+                ).first()
+                expected_status = {
+                    "arrive": V3HousekeepingVisit.Status.TRAVELLING,
+                    "expire_access": V3HousekeepingVisit.Status.ACCESS_PENDING,
+                    "complete_cleaning": V3HousekeepingVisit.Status.CLEANING,
+                    "exit_room": V3HousekeepingVisit.Status.EXITING,
+                }.get(phase)
+                if expected_status is None:
+                    raise ValueError(f"unsupported housekeeping phase {phase!r}")
+                if visit_state != expected_status:
+                    continue
+                if due_at != at:
+                    raise ValueError("active housekeeping work was advanced past its durable due time")
+                if phase == "arrive":
+                    visit = arrive_at_room(visit_id, at)
+                elif phase == "expire_access":
+                    visit = expire_visit_access(visit_id, at)
+                elif phase == "complete_cleaning":
+                    visit = complete_cleaning(visit_id, at)
+                elif phase == "exit_room":
+                    visit = finish_housekeeper_exit(visit_id, at)
+                settled_housekeeping.append({"visit_id": visit.pk, "phase": phase,
+                                             "status": visit.status})
+            # Sleep boundary helpers verify the committed time. This update is
+            # still inside the command transaction and rolls back with effects.
+            run.simulation_time = at
+            run.save(update_fields=["simulation_time"])
+            settled_sleep = []
+            for episode_id in due_sleep:
+                episode = V3SleepEpisode.objects.filter(pk=episode_id).first()
+                if episode is None or episode.status not in ("travelling", "sleeping"):
+                    continue
+                if episode.status == "travelling":
+                    from world.v3.sleep import arrive_for_sleep_boundary
+                    episode = arrive_for_sleep_boundary(episode_id, at=at)
+                else:
+                    from world.v3.sleep import settle_sleep_boundary
+                    episode = settle_sleep_boundary(episode_id, at=at)
+                settled_sleep.append({"episode_id": episode.pk, "status": episode.status,
+                                      "wake_due_at": episode.wake_due_at})
+            run.revision += 1
+            run.save(update_fields=["revision"])
+            result = {
+                "id": run.pk,
+                "revision": run.revision,
+                "decision_state_version": run.decision_state_version,
+                "simulation_time": at,
+                "arrived_orders": arrived_orders,
+                "settled_orders": settled_orders,
+                "settled_housekeeping": settled_housekeeping,
+                "hunger_boundaries": sorted(due_hunger),
+                "fatigue_boundaries": sorted(due_fatigue),
+                "settled_sleep": settled_sleep,
+            }
+            complete_run_command_locked(
+                run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
+            )
+        runtime.identity = type(runtime.identity)(
+            run_id=run_id, revision=runtime.identity.revision + 1,
+            owner_id=runtime.identity.owner_id,
+            fencing_generation=runtime.identity.fencing_generation,
+            decision_state_version=runtime.identity.decision_state_version,
+        )
+        from world.v3.housekeeping import sync_housekeeping_timers
+        from world.v3.hunger import sync_person_hunger_timers
+        from world.v3.restaurant_runtime import sync_restaurant_timers
+        from world.v3.sleep import sync_person_fatigue_timers
+        from world.v3.sleep import sync_sleep_timers
+
+        sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
+        sync_housekeeping_timers(runtime, run)
+        sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
+        sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
+        sync_sleep_timers(runtime, Run.objects.get(pk=run_id))
+        return result
+    except Exception:
+        runtime.invalidate()
+        raise
+
+
+def _grow_person_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
+    """Apply each persisted person's hunger growth once at the durable boundary."""
+    if elapsed_seconds <= 0:
+        return
+    people = Person.objects.select_for_update().filter(
+        run=run, hunger_growth_per_hour__isnull=False,
+    )
+    for person in people.iterator():
+        if person.hunger_growth_per_hour is None:
+            raise ValueError("v3 guest is missing its persisted hunger growth rate")
+        person.hunger, person.hunger_growth_remainder = grow_hunger(
+            person.hunger, person.hunger_growth_remainder,
+            person.hunger_growth_per_hour, elapsed_seconds,
+        )
+        fields = ["hunger", "hunger_growth_remainder"]
+        state = dict(person.pressure_deferrals or {})
+        deferral = state.get(PressureName.HUNGER.value)
+        if (deferral is not None and deferral.get("review_at") is not None
+                and deferral["review_at"] <= boundary_at):
+            state[PressureName.HUNGER.value] = {
+                "review_at": None,
+                "repeat_count": int(deferral.get("repeat_count", 0)),
+            }
+            person.pressure_deferrals = state
+            fields.append("pressure_deferrals")
+        person.save(update_fields=fields)
+
+
+def _grow_person_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> None:
+    """Apply each awake profiled person's fatigue growth at the committed clock."""
+    if elapsed_seconds <= 0:
+        return
+    sleeping_ids = set(run.v3_sleep_episodes.filter(status="sleeping")
+                       .values_list("person_id", flat=True))
+    people = Person.objects.select_for_update().filter(
+        run=run, fatigue_growth_per_hour__isnull=False,
+    )
+    for person in people.iterator():
+        if person.pk in sleeping_ids:
+            continue
+        from world.v3.sleep import grow_fatigue
+        person.fatigue, person.fatigue_growth_remainder = grow_fatigue(
+            person.fatigue, person.fatigue_growth_remainder,
+            person.fatigue_growth_per_hour, elapsed_seconds,
+        )
+        fields = ["fatigue", "fatigue_growth_remainder"]
+        state = dict(person.pressure_deferrals or {})
+        deferral = state.get("fatigue")
+        if (deferral is not None and deferral.get("review_at") is not None
+                and deferral["review_at"] <= boundary_at):
+            state["fatigue"] = {"review_at": None,
+                                "repeat_count": int(deferral.get("repeat_count", 0))}
+            person.pressure_deferrals = state
+            fields.append("pressure_deferrals")
+        person.save(update_fields=fields)

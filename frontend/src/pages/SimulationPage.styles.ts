@@ -159,6 +159,10 @@ const SimulationPageFrame = styled.section`
 .person-panel h2 { margin-top: 4px; font-size: 20px; }
 .work-task-card { display: grid; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5ecee; }
 .work-task-card > span { color: #71838b; font-size: 11px; }
+.room-visit-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
+.room-visit-actions > span { flex-basis: 100%; color: #526b72; font-size: 12px; }
+.room-visit-actions button { border: 1px solid #b8c9cd; border-radius: 8px; padding: 6px 10px; background: #f7fbfb; color: #264951; cursor: pointer; }
+.room-visit-actions button:disabled { cursor: wait; opacity: .55; }
 .offered-task-card { padding: 9px; border: 1px solid #c9dce4; border-radius: 6px; background: #f1f8fb; }
 .meal-seat-wait-card { padding: 9px; border: 1px solid #ead6b6; border-radius: 6px; background: #fffaf1; }
 .meal-seat-wait-card .eyebrow { color: #927044; }

@@ -1,19 +1,28 @@
 import json
+from uuid import uuid4
 from unittest.mock import patch
 
 import httpx
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
-from world.models import Run
-from world.services import create_run
-from world.test_runtime_fixtures import resolve_decisions_with_owner
+from world.models import Boundary, DecisionRequest, ProviderInvocation, ProviderSubmission, Run
+from world.provider_attempt_history import (
+    ProviderAttemptHistoryError, ProviderAttemptRecorder, reconcile_run_provider_attempts,
+)
+from world.run_runtime_commands import acquire_run_lease
+from world.runs.tests.support import create_run
 
 
 class ProviderSelectionTests(TestCase):
     def test_new_run_defaults_to_system_one_and_persists_provider(self):
         response = self.client.post(
-            reverse("runs:list"), data=json.dumps({"person_count": 12, "seed": 4}),
+            reverse("runs:create-v3"), data=json.dumps({
+                "start": {"code": "provider-default", "start_time": 28800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 4},
+            }),
             content_type="application/json",
         )
 
@@ -23,37 +32,29 @@ class ProviderSelectionTests(TestCase):
 
     def test_unknown_provider_is_rejected_from_typed_catalog(self):
         response = self.client.post(
-            reverse("runs:list"), data=json.dumps({"provider": "invented", "person_count": 12}),
+            reverse("runs:create-v3"), data=json.dumps({
+                "provider": "invented",
+                "start": {"code": "provider-invalid", "start_time": 28800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 5},
+            }),
             content_type="application/json",
         )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["error"], "invalid_provider")
 
-    def test_resolve_body_cannot_override_the_run_provider(self):
-        run = create_run(person_count=12, seed=5, provider="scripted")
-        with patch("world.services.provider_for") as provider_for:
-            response = self.client.post(
-                reverse("runs:resolve", args=[run.pk]),
-                data=json.dumps({"provider": "jev"}), content_type="application/json",
-            )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "provider_fixed_to_run")
-        provider_for.assert_not_called()
-
-    def test_resolution_uses_provider_persisted_on_run(self):
-        run = create_run(person_count=12, seed=6, provider="scripted")
-        from world.decision import ScriptedProvider
-
-        with patch("world.services.provider_for", return_value=ScriptedProvider()) as provider_for:
-            resolve_decisions_with_owner(run)
-
-        provider_for.assert_called_once_with("scripted")
-
     def test_person_detail_projects_provider_attempts_only_for_the_request_owner(self):
         run = create_run(person_count=12, seed=7, provider="scripted")
-        decision = run.boundaries.get(status="frozen").decisions.order_by("id").first()
+        owner = run.people.order_by("id").first()
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.APPLIED, base_revision=run.revision,
+        )
+        decision = DecisionRequest.objects.create(
+            boundary=boundary, person=owner, status=DecisionRequest.Status.APPLIED,
+            packet={"person": {"id": owner.code}, "options": []},
+        )
         decision.provider_evidence = {
             "requested_provider": "system_one",
             "attempts": [
@@ -76,6 +77,75 @@ class ProviderSelectionTests(TestCase):
         self.assertEqual([item["provider"] for item in own_decision["provider_evidence"]["attempts"]],
                          ["system_one", "jev"])
         self.assertNotIn("jev-test", str(other_view))
+
+
+class HistoricalProviderAttemptTests(TestCase):
+    def _legacy_claim(self):
+        run = create_run(person_count=12, seed=702, provider="system_one")
+        Run.objects.filter(pk=run.pk).update(execution_version=Run.ExecutionVersion.V2,
+                                             provider_attempt_contract_version=1)
+        run.execution_version = Run.ExecutionVersion.V2
+        run.provider_attempt_contract_version = 1
+        run.provider_attempt_contract_version = 1
+        run.save(update_fields=["provider_attempt_contract_version"])
+        person = run.people.order_by("id").first()
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.FROZEN, base_revision=run.revision,
+        )
+        token = str(uuid4())
+        decision = DecisionRequest.objects.create(
+            boundary=boundary, person=person, status=DecisionRequest.Status.CLAIMED,
+            packet={"person": {"id": person.code}, "options": []},
+            attempt_count=1, claim_token=token, claimed_at=timezone.now(),
+        )
+        owner_id = uuid4()
+        generation = acquire_run_lease(run.pk, owner_id)
+        invocation = ProviderInvocation.objects.create(
+            run=run, decision_request=decision, source_revision=run.revision,
+            ordinal=1, owner_generation=generation, claim_token=token,
+            requested_provider=run.provider,
+        )
+        return run, decision, owner_id, generation, invocation
+
+    def test_retired_v2_writer_cannot_append_a_provider_submission(self):
+        _run, _decision, owner_id, generation, invocation = self._legacy_claim()
+        recorder = ProviderAttemptRecorder(invocation, owner_id, generation)
+
+        with self.assertRaises(ProviderAttemptHistoryError):
+            recorder.start_submission(
+                task=ProviderSubmission.Task.PERSON_DECISION,
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model_code="system_one_verified_v1",
+            )
+
+        self.assertFalse(ProviderSubmission.objects.filter(invocation=invocation).exists())
+
+    def test_persisted_v2_provider_attempt_remains_readable(self):
+        run, decision, _owner_id, generation, invocation = self._legacy_claim()
+        decision.status = DecisionRequest.Status.APPLIED
+        decision.answer = {"option_id": "continue"}
+        decision.save(update_fields=["status", "answer"])
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_DECISION,
+            provider=ProviderSubmission.Provider.SYSTEM_ONE,
+            owner_generation=generation, model_code="system_one_verified_v1",
+            status=ProviderSubmission.Status.ANSWERED,
+        )
+        submission.completed_at = timezone.now()
+        submission.save(update_fields=["completed_at"])
+        invocation.status = ProviderInvocation.Status.COMPLETED
+        invocation.answer_persisted = True
+        invocation.completed_at = timezone.now()
+        invocation.save(update_fields=["status", "answer_persisted", "completed_at"])
+
+        evidence = reconcile_run_provider_attempts(run.pk)
+
+        self.assertEqual(evidence["coverage_status"], "verified")
+        self.assertEqual(evidence["invocation_count"], 1)
+        self.assertEqual(evidence["submission_count"], 1)
+        self.assertEqual(evidence["submissions_by_provider"], {"system_one": 1})
 
 
 class ProviderReadinessApiTests(TestCase):

@@ -1,6 +1,6 @@
 # ADR-0053: Reuse a fenced SimPy runtime within each Run
 
-- Status: Accepted
+- Status: Superseded for v3 Runs by [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md); retained as historical v2 decision
 - Date: 2026-12-17
 - Supersedes: None
 - Amends: [ADR-0001](0001-use-a-django-react-and-mysql-stack.md), [ADR-0029](0029-durable-demand-backed-meal-service.md), and [ADR-0013](0013-use-exclusively-owned-run-state.md)

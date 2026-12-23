@@ -8,7 +8,7 @@ from django.urls import reverse
 from world.codex import ActivityEventName, MealServiceEventName, PersonHistoryEventName
 from world.models import Location, Person, PhysicalExposureCandidate, Run, WorldEvent
 from world.history.views import reduce_person_state_events
-from world.services import serialize_run
+from world.runs.projections import serialize_run
 
 
 class RunEventHistoryApiTests(TestCase):

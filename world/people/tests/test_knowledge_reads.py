@@ -3,17 +3,19 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
 from world.codex import NoticeEventName
-from world.models import Evidence, Person, WorldEvent
-from world.scenario import create_storm_hotel_run
+from world.models import Evidence, Location, Person, WorldEvent
+from world.runs.tests.support import create_run
 from world.people.knowledge_reads import _notice_interpretations_for_people
-from world.services import freeze_decisions
 
 
 class NoticeInterpretationProjectionTests(TestCase):
     def setUp(self):
-        self.run = create_storm_hotel_run(person_count=20, seed=2300, provider="scripted")
+        self.run = create_run(person_count=20, seed=2300, provider="scripted")
         self.guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("id"))
-        self.reception = self.run.locations.get(code="reception")
+        self.reception = Location.objects.create(
+            run=self.run, code="reception", name="Reception", x=0, y=0,
+            activities=[], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+        )
         self.board = WorldEvent.objects.create(
             run=self.run, sequence=self.run.events.order_by("-sequence").first().sequence + 1,
             simulation_time=self.run.simulation_time, kind=NoticeEventName.POSTED.value,
@@ -141,14 +143,3 @@ class NoticeInterpretationProjectionTests(TestCase):
         )[owner.code]
 
         self.assertEqual(projection.beliefs, [])
-
-    def test_staff_freeze_receives_empty_notice_projection(self):
-        run = create_storm_hotel_run(person_count=12, seed=2302, provider="scripted")
-        staff = run.people.get(code="staff-manager")
-
-        boundary = freeze_decisions(run, person_codes=[staff.code])
-
-        packet = boundary.decisions.get(person=staff).packet
-        self.assertEqual(packet["notice_interpretations"], {
-            "beliefs": [], "has_older_interpretations": False,
-        })

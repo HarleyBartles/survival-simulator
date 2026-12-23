@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getScenarioConfiguration,
-  advanceRun, listDecisionProviders, listRuns, requestJson, updateRunReceptionCapacity } from './simulationApi'
+import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getV3RunSetup,
+  advanceRun, createRun, listDecisionProviders, listRuns, requestJson,
+  respondToHousekeeping } from './simulationApi'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -23,6 +24,23 @@ test('advance waits for its durable Run command receipt before resolving', async
     method: 'POST', headers: expect.objectContaining({ 'Idempotency-Key': 'idempotency-1' }),
   }))
   expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/runs/17/commands/c-1/', expect.any(Object))
+})
+
+test('housekeeping response is sent as an idempotent fenced resolve command', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'h-1', status: 'queued', created: true }))
+    .mockResolvedValueOnce(jsonResponse({ command_id: 'h-1', status: 'complete',
+      result: { visit_status: 'cleaning' }, error_code: null }))
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('crypto', { randomUUID: () => 'housekeeping-idempotency' })
+
+  await expect(respondToHousekeeping(51, 19, 71, 'allow')).resolves.toEqual({ visit_status: 'cleaning' })
+
+  expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs/51/resolve/', expect.objectContaining({
+    method: 'POST',
+    body: JSON.stringify({ action: 'housekeeping_consent', visit_id: 19, person_id: 71, response: 'allow' }),
+    headers: expect.objectContaining({ 'Idempotency-Key': 'housekeeping-idempotency' }),
+  }))
 })
 
 test('advance surfaces a failed durable Run command instead of reporting success', async () => {
@@ -120,32 +138,15 @@ const djangoProviderCatalog = {
   ],
 }
 
-const djangoScenarioConfiguration = {
-  scenarios: [
-    { code: 'storm_hotel', label: 'Storm hotel', default: true, person_count: null,
-      guest_count: null, staff_count: 11, experimental: false },
-    { code: 'management_coverage_control', label: 'Management coverage - control', default: false,
-      person_count: 112, guest_count: 100, staff_count: 12, staff_room_count_options: [0, 6],
-      staff_room_time_sharing_supported: true, default_staff_room_time_sharing_enabled: false,
-      experimental: false, schedule: 'Manager 06:00-18:00; deputy 18:00-06:00' },
-    { code: 'management_coverage_experimental', label: 'Management coverage - experimental shifts', default: false,
-      person_count: 112, guest_count: 100, staff_count: 12, staff_room_count_options: [0, 6],
-      staff_room_time_sharing_supported: true, default_staff_room_time_sharing_enabled: false,
-      experimental: true, schedule: 'Manager 08:00-20:00; deputy 20:00-08:00' },
-    { code: 'ratio_staffed_hotel', label: 'Ratio-scaled roster', default: false,
-      person_count: null, guest_count: null, staff_count: null, staff_room_count_default: 'ceil(staff_count/3)',
-      staff_room_count_override_supported: true, staff_room_time_sharing_supported: false, experimental: true },
-    { code: 'locked_restaurant_entrance', label: 'Restaurant entrance secured and reopened', default: false,
-      person_count: null, guest_count: null, staff_count: 11, experimental: true },
-    { code: 'locked_reception_door', label: 'Reception corridor secured and reopened', default: false,
-      person_count: null, guest_count: null, staff_count: 11, experimental: true },
-  ],
-  profiler_scenarios: [],
-  meal_slot_capacity_values: [1, 2, 3, 4, 6], default_meal_slot_capacity: 4,
-  meal_preparation_duration_seconds: [600, 900, 1200], default_meal_preparation_seconds: 900,
-  guest_room_cleaning_duration_seconds: [300, 600, 900], default_guest_room_cleaning_seconds: 600,
-  reception_service_capacity_values: [1, 2], default_reception_service_capacity: 1,
-  population_guidance: 'person_count is total people.',
+const v3RunSetup = {
+  schema_version: 1,
+  start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
+  guest_count_options: [1, 4, 12],
+  settings: {
+    meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
+    room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
+    restaurant_tables: { default: 8 },
+  },
 }
 
 test('run list parsing accepts a valid response and rejects a malformed nested run summary', async () => {
@@ -154,6 +155,35 @@ test('run list parsing accepts a valid response and rejects a malformed nested r
 
   await expect(listRuns()).resolves.toEqual([{ id: 8, clock: '18:00', status: 'ready' }])
   await expect(listRuns()).rejects.toThrow('invalid response')
+})
+
+test('new simulations use the declared v3 first-hotel contract', async () => {
+  const run = {
+    id: 73, execution_version: 'v3', status: 'ready', scenario: 'first_hotel', seed: 42,
+    bootstrap_ruleset: 'v3.declared_hotel.v1', provider: 'scripted', meal_slot_capacity: 4,
+    meal_preparation_seconds: 600, guest_room_cleaning_seconds: 900, clock: '18:00', day: 1,
+    simulation_time: 64_800, revision: 1,
+    counts: { people: 7, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
+    people: [], locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  }
+  const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(run))
+  vi.stubGlobal('fetch', fetchMock)
+
+  await expect(createRun({ provider: 'scripted',
+    start: { code: 'first-hotel-42', start_time: 64_800, guest_count: 4, cook_count: 4, housekeeper_count: 2 },
+    settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900, restaurant_tables: 2, seed: 42 },
+  })).resolves.toEqual(run)
+
+  expect(fetchMock).toHaveBeenCalledWith('/api/runs/v3/', expect.objectContaining({
+    method: 'POST',
+    body: JSON.stringify({
+      provider: 'scripted',
+      start: { code: 'first-hotel-42', start_time: 64_800, guest_count: 4,
+        cook_count: 4, housekeeper_count: 2 },
+      settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900,
+        restaurant_tables: 2, seed: 42 },
+    }),
+  }))
 })
 
 test('run parsing rejects invalid people before view code can read their needs', async () => {
@@ -193,6 +223,21 @@ test('person detail parsing rejects malformed meal history records', async () =>
   await expect(getPersonDetail(1, 4)).rejects.toThrow('invalid response')
 })
 
+test('person detail parsing preserves the owner’s v3 sleep forecast and fatigue profile', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 'guest-001', meal_history: [], reception_service_history: [], known_understanding: [],
+    known_evidence: [], pressure_deferrals: {}, decision_history: [], activities: [], events: [],
+    room_visits: [], fatigue_profile: { growth_per_hour: 0.05, tolerance: 0.88, recovery_seconds: 28800 },
+    sleep: { kind: 'nap', status: 'sleeping', selected_at: 50000, predicted_wake_at: 55400,
+      wake_at: null, wake_reason: 'nap_cap', door_dnd: true },
+  })))
+
+  await expect(getPersonDetail(1, 'guest-001')).resolves.toMatchObject({
+    sleep: { predicted_wake_at: 55400, door_dnd: true },
+    fatigue_profile: { tolerance: 0.88 },
+  })
+})
+
 test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
   const run = {
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
@@ -211,18 +256,15 @@ test('run parsing rejects malformed optional staff task and decision signal fiel
   await expect(getRun(1)).rejects.toThrow('invalid response')
 })
 
-test('provider and scenario parsing validates declared optional catalog fields', async () => {
+test('provider parser rejects malformed provider fields and v3 setup parser rejects malformed settings', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ default_provider: 'local', providers: [{
     code: 'local', id: 'local', label: 'Local', readiness: 'ready', supported: true, status: 'ready', fallback_ready: 'yes',
-  }] })).mockResolvedValueOnce(jsonResponse({
-    scenarios: [{ code: 'hotel', staff_room_count_options: [1, 'two'] }],
-    default_meal_slot_capacity: 4, default_meal_preparation_seconds: 60,
-    meal_slot_capacity_values: [4], meal_preparation_duration_seconds: [60],
-    default_guest_room_cleaning_seconds: 600, guest_room_cleaning_duration_seconds: [300, 600, 900],
+  }] })).mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
+    settings: { ...v3RunSetup.settings, room_cleaning_seconds: { default: '600', options: [300, 600] } },
   })))
 
   await expect(listDecisionProviders()).rejects.toThrow('invalid response')
-  await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
+  await expect(getV3RunSetup()).rejects.toThrow('invalid response')
 })
 
 test('provider parser accepts the current Django endpoint contract', async () => {
@@ -238,59 +280,25 @@ test('provider parser accepts the current Django endpoint contract', async () =>
   })
 })
 
-test('scenario parser accepts current Django nullable counts and setup choices', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(djangoScenarioConfiguration)))
+test('v3 setup parser accepts the current Django first-hotel contract', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(v3RunSetup)))
 
-  const configuration = await getScenarioConfiguration()
-  expect(configuration.scenarios.find(({ code }) => code === 'storm_hotel'))
-    .toMatchObject({ guest_count: null, staff_count: 11 })
-  expect(configuration.scenarios.find(({ code }) => code === 'ratio_staffed_hotel'))
-    .toMatchObject({ person_count: null, guest_count: null, staff_count: null })
-  expect(configuration).toMatchObject({
-    meal_slot_capacity_values: [1, 2, 3, 4, 6],
-    meal_preparation_duration_seconds: [600, 900, 1200],
-    default_reception_service_capacity: 1,
-    reception_service_capacity_values: [1, 2],
-  })
+  await expect(getV3RunSetup()).resolves.toEqual(v3RunSetup)
 })
 
-test('provider and scenario parsers keep malformed fields rejected', async () => {
+test('provider and v3 setup parsers keep malformed fields rejected', async () => {
   const malformedProviders = {
     ...djangoProviderCatalog,
     providers: djangoProviderCatalog.providers.map((provider) => provider.code === 'system_one'
       ? { ...provider, expected_context_tokens: '32768' }
       : provider),
   }
-  const malformedScenarios = {
-    ...djangoScenarioConfiguration,
-    scenarios: djangoScenarioConfiguration.scenarios.map((scenario) => scenario.code === 'management_coverage_control'
-      ? { ...scenario, guest_count: '100' }
-      : scenario),
-  }
+  const malformedSetup = { ...v3RunSetup, guest_count_options: [1, 'four'] }
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(malformedProviders))
-    .mockResolvedValueOnce(jsonResponse(malformedScenarios)))
+    .mockResolvedValueOnce(jsonResponse(malformedSetup)))
 
   await expect(listDecisionProviders()).rejects.toThrow('invalid response')
-  await expect(getScenarioConfiguration()).rejects.toThrow('invalid response')
-})
-
-test('reception capacity editor sends only the Run-owned partial setting', async () => {
-  const run = {
-    id: 1, status: 'ready', scenario: 'storm_hotel', seed: 1, bootstrap_ruleset: 'v1', provider: 'scripted',
-    meal_slot_capacity: 4, meal_preparation_seconds: 900, guest_room_cleaning_seconds: 600,
-    clock: '18:00', day: 1, simulation_time: 0, revision: 1,
-    counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
-    locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
-    reception_service: { queued: 0, in_service: 0, capacity: 2, service_seconds: 300,
-      requests: { queued: 0, in_service: 0, delivered: 0, abandoned: 0, timed_out: 0 } },
-  }
-  const fetchMock = vi.fn().mockResolvedValue(jsonResponse(run))
-  vi.stubGlobal('fetch', fetchMock)
-
-  await expect(updateRunReceptionCapacity(1, 2)).resolves.toMatchObject({
-    reception_service: { capacity: 2 },
-  })
-  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ reception_service_capacity: 2 })
+  await expect(getV3RunSetup()).rejects.toThrow('invalid response')
 })
 
 test('run parsing rejects malformed optional pending-decision fields', async () => {

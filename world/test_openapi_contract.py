@@ -3,14 +3,13 @@
 import json
 import re
 
+from django.db import connection
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import URLPattern, URLResolver, resolve, reverse
 from tools.openapi_contract import load_openapi_document, validate_response
 from world.decision import DecisionError
-from world.scenarios.tests.fixtures import capacity_study_roster
 from world.models import Run
-from world.scenario import create_storm_hotel_run
-from world.services import freeze_decisions
+from world.runs.tests.support import create_run
 
 
 class OpenApiRouteInventoryTests(SimpleTestCase):
@@ -115,7 +114,7 @@ class OpenApiResponseContractTests(TestCase):
         validate_response(body, schema, self.document)
         return body
 
-    def test_health_and_scenario_configuration_success_bodies_match_the_schema(self):
+    def test_health_and_v3_setup_success_bodies_match_the_schema(self):
         with override_settings(DEBUG=False):
             response = self.client.get(reverse("health:status"))
             self.assert_json_contract(response, "/api/health/", "get", 200)
@@ -123,14 +122,14 @@ class OpenApiResponseContractTests(TestCase):
         codex = self.client.get(reverse("catalog:codex"))
         self.assert_json_contract(codex, "/api/codex/", "get", 200)
 
-        response = self.client.get(reverse("scenarios:configuration"))
-        body = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 200)
-        self.assertEqual(body["default_reception_service_capacity"], 1)
-        self.assertEqual(body["reception_service_capacity_values"], [1, 2])
+        response = self.client.get(reverse("runs:setup-v3"))
+        body = self.assert_json_contract(response, "/api/runs/v3/setup/", "get", 200)
+        self.assertEqual(body["guest_count_options"], [1, 4, 12])
+        self.assertEqual(body["settings"]["room_cleaning_seconds"]["default"], 600)
 
-        response = self.client.get(reverse("scenarios:configuration"), {"audience": "unknown"})
-        error = self.assert_json_contract(response, "/api/scenario-configuration/", "get", 400)
-        self.assertEqual(error["error"], "invalid_request")
+        identity = self.client.get(reverse("mcp-identity"))
+        identity_body = self.assert_json_contract(identity, "/api/mcp/identity/", "get", 200)
+        self.assertEqual(identity_body["database_name"], connection.settings_dict["NAME"])
 
     def test_invalid_roster_request_matches_the_json_error_contract(self):
         response = self.client.post(reverse("people-roster:validate"), data="{}",
@@ -139,10 +138,15 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(body["error"], "invalid_request")
         self.assertIsInstance(body["message"], str)
 
-    def test_invalid_run_creation_and_missing_run_errors_match_the_schema(self):
-        invalid = self.client.post(reverse("runs:list"), data=json.dumps({"provider": "invalid"}),
+    def test_invalid_v3_run_creation_and_missing_run_errors_match_the_schema(self):
+        invalid = self.client.post(reverse("runs:create-v3"), data=json.dumps({
+            "provider": "invalid",
+            "start": {"code": "bad-provider", "start_time": 64800,
+                      "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+            "settings": {},
+        }),
                                    content_type="application/json")
-        body = self.assert_json_contract(invalid, "/api/runs/", "post", 400)
+        body = self.assert_json_contract(invalid, "/api/runs/v3/", "post", 400)
         self.assertEqual(body["error"], "invalid_provider")
         self.assertIsInstance(body["message"], str)
 
@@ -150,158 +154,47 @@ class OpenApiResponseContractTests(TestCase):
         body = self.assert_json_contract(missing, "/api/runs/{run_id}/", "get", 404)
         self.assertEqual(body, {"error": "not_found"})
 
-    def test_created_run_list_detail_event_and_person_responses_match_the_schema(self):
+    def test_v3_run_create_list_detail_event_and_person_reads_match_the_schema(self):
         response = self.client.post(
-            reverse("runs:list"),
-            data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
-                             "person_count": 12, "seed": 81103,
-                             "guest_room_cleaning_seconds": 300}),
+            reverse("runs:create-v3"),
+            data=json.dumps({"provider": "scripted", "start": {
+                "code": "openapi-first-hotel", "start_time": 64800,
+                "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
+            }, "settings": {"seed": 81103, "room_cleaning_seconds": 300}}),
             content_type="application/json",
         )
-        created = self.assert_json_contract(response, "/api/runs/", "post", 201)
-        self.assertEqual(created["guest_room_cleaning_seconds"], 300)
-        self.assertEqual(created["scenario_manifest"], {
-            "schema_version": 1,
-            "scenario_code": "storm_hotel",
-            "definition_version": "1",
-        })
+        created = self.assert_json_contract(response, "/api/runs/v3/", "post", 201)
+        self.assertEqual(created["execution_version"], "v3")
+        self.assertEqual(created["configuration"]["effective_settings"]["room_cleaning_seconds"], 300)
         run_id = created["id"]
-        run = Run.objects.get(pk=run_id)
 
         listed = self.client.get(reverse("runs:list"))
         listed_body = self.assert_json_contract(listed, "/api/runs/", "get", 200)
-        listed_run = next(item for item in listed_body["runs"] if item["id"] == run_id)
-        self.assertEqual(listed_run["guest_room_cleaning_seconds"], 300)
+        self.assertTrue(any(item["id"] == run_id for item in listed_body["runs"]))
+        self.assertEqual(listed_body["limit"], 50)
 
         detail = self.client.get(reverse("runs:detail", args=[run_id]))
         detail_body = self.assert_json_contract(detail, "/api/runs/{run_id}/", "get", 200)
-        self.assertEqual(detail_body["scenario_manifest"], created["scenario_manifest"])
-        released_preparation = dict(detail_body)
-        released_preparation["meal_service"] = dict(detail_body["meal_service"])
-        released_preparation["meal_service"]["active_preparations"] = [{
-            "code": "prep-underway", "status": "preparing", "location": "Restaurant",
-            "task_status": "available", "cook_name": None, "cook_person_id": None,
-            "slot_number": None, "remaining_seconds": 240,
-        }]
-        detail_operation = self.document["paths"]["/api/runs/{run_id}/"]["get"]["responses"]["200"]
-        if "$ref" in detail_operation:
-            detail_operation = self.document["components"]["responses"][
-                detail_operation["$ref"].rsplit("/", 1)[1]
-            ]
-        detail_schema = detail_operation["content"]["application/json"]["schema"]
-        validate_response(released_preparation, detail_schema, self.document)
+        self.assertEqual(detail_body["execution_version"], "v3")
+
+        run_summary = self.client.get(reverse("runs:mcp-summary", args=[run_id]))
+        self.assert_json_contract(run_summary, "/api/runs/{run_id}/mcp-summary/", "get", 200)
 
         event_page = self.client.get(reverse("history:run-event-history", args=[run_id]))
         self.assert_json_contract(event_page, "/api/runs/{run_id}/events/", "get", 200)
-
-        person_code = run.people.order_by("id").first().code
+        person_code = "guest-001"
         person = self.client.get(reverse("people:detail", args=[run_id, person_code]) + "?history=bounded")
         self.assert_json_contract(person, "/api/runs/{run_id}/people/{person_code}/", "get", 200)
+        person_summary = self.client.get(reverse("people:mcp-summary", args=[run_id, person_code]))
+        self.assert_json_contract(
+            person_summary, "/api/runs/{run_id}/people/{person_code}/mcp-summary/", "get", 200,
+        )
 
-    def test_reception_capacity_create_and_partial_update_responses_match_openapi(self):
-        created = self.client.post(
-            reverse("runs:list"),
-            data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
-                             "person_count": 12, "seed": 81112,
-                             "reception_service_capacity": 2}),
-            content_type="application/json",
-        )
-        created_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
-        self.assertEqual(created_body["reception_service"]["capacity"], 2)
-        self.assertEqual(created_body["reception_service"]["requests"]["queued"], 0)
 
-        updated = self.client.post(
-            reverse("runs:sandbox-settings", args=[created_body["id"]]),
-            data=json.dumps({"reception_service_capacity": 1}),
-            content_type="application/json",
-        )
-        updated_body = self.assert_json_contract(
-            updated, "/api/runs/{run_id}/sandbox-settings/", "post", 200,
-        )
-        self.assertEqual(updated_body["reception_service"]["capacity"], 1)
-        self.assertEqual(updated_body["guest_room_cleaning_seconds"],
-                         created_body["guest_room_cleaning_seconds"])
 
-    def test_capacity_study_configuration_create_detail_and_invalid_error_match_openapi(self):
-        configuration = self.client.get(reverse("scenarios:configuration"))
-        body = self.assert_json_contract(
-            configuration, "/api/scenario-configuration/", "get", 200,
-        )
-        study = body["profiler_scenarios"][0]
-        self.assertEqual(study["code"], "capacity_study")
-        self.assertEqual(study["guest_count_values"], [60, 80])
-
-        request_body = {
-            "provider": "scripted",
-            "scenario": "capacity_study",
-            "guest_count": 60,
-            "staff_roster": capacity_study_roster(),
-            "schedule": {},
-            "seed": 81109,
-        }
-        created = self.client.post(
-            reverse("runs:list"), data=json.dumps(request_body),
-            content_type="application/json",
-        )
-        created_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
-        self.assertEqual(created_body["selected_guest_count"], 60)
-        detail = self.client.get(reverse("runs:detail", args=[created_body["id"]]))
-        detail_body = self.assert_json_contract(
-            detail, "/api/runs/{run_id}/", "get", 200,
-        )
-        self.assertEqual(detail_body["guest_count"], 60)
-        self.assertEqual(detail_body["staff_counts_by_job_schedule"],
-                         created_body["staff_counts_by_job_schedule"])
-
-        invalid_request = self.client.post(
-            reverse("runs:list"), data=json.dumps({**request_body, "person_count": 69}),
-            content_type="application/json",
-        )
-        invalid_body = self.assert_json_contract(
-            invalid_request, "/api/runs/", "post", 400,
-        )
-        self.assertEqual(invalid_body["error"], "invalid_request")
-
-    def test_sandbox_settings_post_updates_and_returns_the_run_contract(self):
-        request_schema = self.document["components"]["schemas"]["RunSandboxSettingsRequest"]
-        self.assertNotIn("required", request_schema)
-        self.assertEqual(request_schema["minProperties"], 1)
-        self.assertEqual(
-            request_schema["properties"]["guest_room_cleaning_seconds"]["enum"],
-            [300, 600, 900],
-        )
-        self.assertEqual(request_schema["properties"]["reception_service_capacity"]["enum"], [1, 2])
-
-        created = self.client.post(
-            reverse("runs:list"),
-            data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
-                             "person_count": 12, "seed": 81107,
-                             "guest_room_cleaning_seconds": 300}),
-            content_type="application/json",
-        )
-        created_payload = json.loads(created.content)
-        self.assertEqual(created_payload.get("guest_room_cleaning_seconds"), 300)
-        run_body = self.assert_json_contract(created, "/api/runs/", "post", 201)
-        run_id = run_body["id"]
-        self.assertEqual(run_body["guest_room_cleaning_seconds"], 300)
-
-        response = self.client.post(
-            reverse("runs:sandbox-settings", args=[run_id]),
-            data=json.dumps({"guest_room_cleaning_seconds": 900}),
-            content_type="application/json",
-        )
-        updated = self.assert_json_contract(
-            response, "/api/runs/{run_id}/sandbox-settings/", "post", 200,
-        )
-        self.assertEqual(updated["id"], run_id)
-        self.assertEqual(updated["guest_room_cleaning_seconds"], 900)
-        self.assertEqual(
-            Run.objects.get(pk=run_id).guest_room_cleaning_seconds,
-            900,
-        )
 
     def test_history_query_error_and_as_of_result_match_the_schema(self):
-        run = create_storm_hotel_run(person_count=12, seed=81104, provider="scripted")
+        run = create_run(person_count=12, seed=81104, provider="scripted")
         invalid_history = self.client.get(
             reverse("history:person-history", args=[run.pk, "guest-001", "activities"])
             + "?before_id=2",
@@ -327,9 +220,16 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(state_body["person"], "guest-001")
 
     def test_run_command_submission_and_status_bodies_match_documented_contracts(self):
-        run = create_storm_hotel_run(person_count=12, seed=81105, provider="scripted")
-        boundary = freeze_decisions(run)
-        self.assertTrue(boundary.decisions.exists())
+        from world.v3.hotel import HotelSettings, HotelStart
+        from world.v3.persistence import create_run
+
+        run = create_run(
+            HotelStart("openapi-command-run", 64800, 1, 4, 1),
+            HotelSettings(seed=81105),
+        )
+        guest = run.people.get(role="guest")
+        guest.hunger = 0.9
+        guest.save(update_fields=["hunger"])
         response = self.client.post(
             reverse("runs:resolve", args=[run.pk]), data="{}",
             content_type="application/json", HTTP_IDEMPOTENCY_KEY="contract-resolve-1",
@@ -358,23 +258,30 @@ class OpenApiResponseContractTests(TestCase):
                 {"$ref": "#/components/parameters/IdempotencyKey"}, parameters,
             )
 
-        with self.mock_create_conflict():
-            conflict = self.client.post(
-                reverse("runs:list"),
-                data=json.dumps({"provider": "scripted", "scenario": "storm_hotel",
-                                 "person_count": 12, "seed": 81106}),
-                content_type="application/json",
-            )
-        conflict_body = self.assert_json_contract(conflict, "/api/runs/", "post", 409)
-        self.assertEqual(conflict_body["error"], "test_conflict")
+    def test_v3_resolve_rejects_unknown_action_before_queuing_a_command(self):
+        from world.models import RunCommand
+        from world.v3.hotel import HotelSettings, HotelStart
+        from world.v3.persistence import create_run
 
-    @staticmethod
-    def mock_create_conflict():
-        from unittest.mock import patch
-        return patch(
-            "world.runs.setup.views.create_run",
-            side_effect=DecisionError("test_conflict", "conflict"),
+        run = create_run(
+            HotelStart("unknown-resolve-action", 64800, 1, 4, 1),
+            HotelSettings(seed=81106),
         )
+        guest = run.people.get(role="guest")
+        guest.hunger = 0.9
+        guest.save(update_fields=["hunger"])
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]),
+            data=json.dumps({"action": "typo"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="unknown-resolve-action-1",
+        )
+
+        body = self.assert_json_contract(response, "/api/runs/{run_id}/resolve/", "post", 400)
+        self.assertEqual(body["error"], "invalid_request")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+
 
 
 class OpenApiOperationalResponseTests(SimpleTestCase):

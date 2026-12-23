@@ -11,6 +11,21 @@ servers:
     description: Same-origin API, normally proxied to the local Django server by Vite.
 security: []
 paths:
+  /api/mcp/identity/:
+    get:
+      operationId: getLocalMcpIdentity
+      summary: Verify the local API and database identity for an MCP client
+      description: This identity is available only to loopback callers.
+      x-local-only: true
+      x-authentication: none
+      responses:
+        '200':
+          description: Bound application database identity and current engine/schema.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/McpIdentity' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/health/:
     get:
       operationId: getHealth
@@ -93,61 +108,66 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ProviderCatalog' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
-  /api/scenario-configuration/:
-    get:
-      operationId: getScenarioConfiguration
-      summary: Read scenarios and supported setup values
-      parameters:
-        - name: audience
-          in: query
-          description: Scenario projection for setup (default) or internal tooling.
-          required: false
-          schema:
-            type: string
-            enum: [setup, tooling]
-            default: setup
-      responses:
-        '200':
-          description: Scenario definitions and setup defaults/options.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ScenarioConfiguration' }
-        '400': { $ref: '#/components/responses/InvalidRequest' }
-        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/:
     get:
       operationId: listRuns
-      summary: List the 50 newest Runs
+      summary: List a bounded page of Runs
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+        - name: before_id
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: execution_version
+          in: query
+          schema: { type: string, enum: [v2, v3] }
+        - name: provider
+          in: query
+          schema: { type: string, enum: [scripted, system_one, jev] }
+        - name: scenario_prefix
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 100 }
       x-csrf-exempt: true
       responses:
         '200':
-          description: Newest Runs, capped at 50.
+          description: Newest matching Runs and an optional cursor for the next older page.
           content:
             application/json:
-              schema:
-                type: object
-                required: [runs]
-                properties:
-                  runs:
-                    type: array
-                    maxItems: 50
-                    items: { $ref: '#/components/schemas/RunListItem' }
+              schema: { $ref: '#/components/schemas/RunListPage' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/v3/setup/:
+    get:
+      operationId: getV3RunSetup
+      summary: Read the declared first-hotel start and settings
+      x-csrf-exempt: true
+      responses:
+        '200':
+          description: V3 first-hotel inputs and effective sandbox defaults.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/V3RunSetup' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/v3/:
     post:
-      operationId: createRun
-      summary: Create a Run from setup options
+      operationId: createV3Run
+      summary: Create a declared first-hotel Run
       x-csrf-exempt: true
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/RunCreateRequest' }
+            schema: { $ref: '#/components/schemas/V3RunCreateRequest' }
       responses:
         '201':
-          description: Created Run and initial serialized state.
+          description: Created v3 Run and initial serialized state.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SimulationRun' }
+              schema: { $ref: '#/components/schemas/V3Run' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '409': { $ref: '#/components/responses/DomainConflict' }
         '502': { $ref: '#/components/responses/ProviderFailure' }
@@ -164,29 +184,27 @@ paths:
           description: Serialized Run state.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SimulationRun' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/SimulationRun' }
+                  - { $ref: '#/components/schemas/V3Run' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
-  /api/runs/{run_id}/sandbox-settings/:
+  /api/runs/{run_id}/mcp-summary/:
+    description: Loopback-only concise projection for the configured local MCP adapter.
+    x-local-only: true
+    x-authentication: none
     parameters:
       - $ref: '#/components/parameters/RunId'
-    post:
-      operationId: updateRunSandboxSettings
-      summary: Update sandbox settings on a READY Run
-      description: One or both supported settings may be changed while READY. Both freeze when the Run starts.
-      x-csrf-exempt: true
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RunSandboxSettingsRequest' }
+    get:
+      operationId: getMcpRunSummary
+      summary: Read a bounded v3 Run summary for the local MCP adapter
       responses:
         '200':
-          description: Updated serialized Run state.
+          description: Concise Run state without full history or map projections.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SimulationRun' }
-        '400': { $ref: '#/components/responses/InvalidRequest' }
+              schema: { $ref: '#/components/schemas/McpRunSummary' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/DomainConflict' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -240,6 +258,27 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PersonDetail' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/people/{person_code}/mcp-summary/:
+    description: Loopback-only concise person projection for the configured local MCP adapter.
+    x-local-only: true
+    x-authentication: none
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+      - name: person_code
+        in: path
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 64 }
+    get:
+      operationId: getMcpPersonSummary
+      summary: Read bounded current person state and frozen options for the local MCP adapter
+      responses:
+        '200':
+          description: Current situation with at most 10 open activities.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/McpPersonSummary' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/{run_id}/people/{person_code}/history/{stream}/:
@@ -327,7 +366,32 @@ paths:
         required: false
         content:
           application/json:
-            schema: { type: object, additionalProperties: false }
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                - type: object
+                  additionalProperties: false
+                  required: [action, visit_id, person_id, response]
+                  properties:
+                    action: { type: string, const: housekeeping_consent }
+                    visit_id: { type: integer, minimum: 1 }
+                    person_id: { type: integer, minimum: 1 }
+                    response: { type: string, enum: [allow, refuse, ignore] }
+                - type: object
+                  additionalProperties: false
+                  required: [action, order_id, person_id]
+                  properties:
+                    action: { type: string, const: restaurant_departure }
+                    order_id: { type: integer, minimum: 1 }
+                    person_id: { type: integer, minimum: 1 }
+                - type: object
+                  additionalProperties: false
+                  required: [action, visit_id, person_id]
+                  properties:
+                    action: { type: string, const: housekeeping_stop }
+                    visit_id: { type: integer, minimum: 1 }
+                    person_id: { type: integer, minimum: 1 }
       responses:
         '202':
           description: Durable resolve command receipt.
@@ -422,6 +486,28 @@ paths:
               schema: { $ref: '#/components/schemas/RunCommandStatus' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/{run_id}/commands/by-idempotency-key/:
+    description: Loopback-only durable command lookup for ambiguous local MCP submissions.
+    x-local-only: true
+    x-authentication: none
+    parameters:
+      - $ref: '#/components/parameters/RunId'
+      - name: idempotency_key
+        in: query
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 128 }
+    get:
+      operationId: getRunCommandByIdempotencyKey
+      summary: Reconcile a command after an ambiguous submission response
+      responses:
+        '200':
+          description: Current command receipt for the supplied stable key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunCommandStatus' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
 components:
   parameters:
     RunId:
@@ -466,6 +552,98 @@ components:
         text/html:
           schema: { type: string }
   schemas:
+    McpIdentity:
+      type: object
+      required: [service, database_name, engine, schema]
+      properties:
+        service: { type: string, const: survival-simulator }
+        database_name: { type: string, minLength: 1 }
+        engine: { type: string, const: simpy }
+        schema: { type: string, const: current }
+      additionalProperties: false
+    McpRunSummary:
+      type: object
+      required: [id, execution_version, scenario, status, simulation_time, clock, revision,
+                 available_person_choice, pending_decisions, pending_decisions_truncated,
+                 counts, people_preview, recent_events]
+      properties:
+        id: { type: integer, minimum: 1 }
+        execution_version: { type: string, const: v3 }
+        scenario: { type: string }
+        status: { type: string }
+        simulation_time: { type: integer, minimum: 0 }
+        clock: { type: string }
+        revision: { type: integer, minimum: 0 }
+        available_person_choice: { type: boolean }
+        pending_decisions:
+          type: array
+          maxItems: 10
+          items: { type: object, required: [person_code, options], properties: { person_code: { type: string }, options: { type: array, items: { $ref: '#/components/schemas/McpDecisionOption' } } }, additionalProperties: false }
+        pending_decisions_truncated: { type: boolean }
+        counts: { type: object, required: [people, events, activities, evidence], properties: { people: { type: integer, minimum: 0 }, events: { type: integer, minimum: 0 }, activities: { type: integer, minimum: 0 }, evidence: { type: integer, minimum: 0 } }, additionalProperties: false }
+        people_preview:
+          type: array
+          maxItems: 20
+          items: { type: object, required: [code, role, location, intention], properties: { code: { type: string }, role: { type: string }, location: { type: string }, intention: { type: [string, 'null'] } }, additionalProperties: false }
+        recent_events:
+          type: array
+          maxItems: 5
+          items: { type: object, required: [sequence, time, kind, actors], properties: { sequence: { type: integer }, time: { type: integer }, kind: { type: string }, actors: { type: array, items: { type: string } } }, additionalProperties: false }
+      additionalProperties: false
+    McpPersonSummary:
+      type: object
+      required: [run_id, revision, run_choice_boundary_available, id, name, role, location,
+                 conditions, intention, intention_label, needs, activities, available_decisions,
+                 decision_options_status, active_sleep]
+      properties:
+        run_id: { type: integer, minimum: 1 }
+        revision: { type: integer, minimum: 0 }
+        run_choice_boundary_available: { type: boolean }
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+        location: { type: string }
+        conditions: { type: object, additionalProperties: true }
+        intention: { type: [string, 'null'] }
+        intention_label: { type: [string, 'null'] }
+        needs: { type: object, additionalProperties: { type: number } }
+        activities: { type: array, maxItems: 10, items: { type: object, additionalProperties: true } }
+        available_decisions: { type: array, items: { $ref: '#/components/schemas/AvailableDecision' } }
+        decision_options_status: { type: string, enum: [frozen, none_frozen] }
+        active_sleep:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [kind, status, selected_at, wake_due_at, wake_at, wake_reason]
+              properties:
+                kind: { type: string, enum: [natural, nap] }
+                status: { type: string, enum: [travelling, sleeping] }
+                selected_at: { type: integer, minimum: 0 }
+                wake_due_at: { type: integer, minimum: 0 }
+                wake_at: { type: [integer, 'null'], minimum: 0 }
+                wake_reason: { type: string }
+      additionalProperties: false
+    McpDecisionOption:
+      type: object
+      required: [id, kind, label]
+      properties:
+        id: { type: string }
+        kind: { type: [string, 'null'] }
+        label: { type: [string, 'null'] }
+      additionalProperties: false
+    RunListPage:
+      type: object
+      required: [runs, has_older, next_before_id, limit]
+      properties:
+        runs:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/RunListItem' }
+        has_older: { type: boolean }
+        next_before_id: { type: [integer, 'null'], minimum: 1 }
+        limit: { type: integer, minimum: 1, maximum: 50 }
+      additionalProperties: false
     RunCommandSubmission:
       type: object
       required: [command_id, status, created]
@@ -519,12 +697,14 @@ components:
       additionalProperties: false
     RunListItem:
       type: object
-      required: [id, scenario, status, simulation_time, clock, provider, seed, guest_room_cleaning_seconds]
+      required: [id, execution_version, scenario, status, simulation_time, revision, clock, provider, seed, guest_room_cleaning_seconds]
       properties:
         id: { type: integer }
+        execution_version: { type: string, enum: [v2, v3] }
         scenario: { type: string }
         status: { type: string }
         simulation_time: { type: integer }
+        revision: { type: integer, minimum: 0 }
         clock: { type: string }
         provider: { type: string }
         seed: { type: [integer, string] }
@@ -540,47 +720,108 @@ components:
           type: array
           items: { type: integer }
       additionalProperties: true
-    RunCreateRequest:
+    V3RunCreateRequest:
       type: object
+      required: [start, settings]
       properties:
         provider: { type: string }
-        scenario: { type: string }
-        person_count: { type: integer }
-        seed: { type: integer, minimum: 0, maximum: 2147483647 }
-        meal_slot_capacity: { type: integer }
-        meal_preparation_seconds: { type: integer }
-        guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
-        reception_service_capacity: { type: integer, enum: [1, 2] }
-        staff_room_offer_response_seconds: { type: integer, minimum: 1 }
-        staff_room_count: { type: integer, minimum: 0 }
-        staff_room_time_sharing_enabled: { type: boolean }
-        restaurant_table_capacities:
-          type: array
-          items: { type: integer, minimum: 1 }
-        schedule: { type: object, additionalProperties: true }
-        observation_end_seconds: { type: integer, minimum: 0 }
-        guest_count: { type: integer, enum: [60, 80] }
-        staff_roster:
-          type: array
-          items: { $ref: '#/components/schemas/StaffRosterEntry' }
-      allOf:
-        - if:
-            required: [scenario]
-            properties:
-              scenario: { const: capacity_study }
-          then:
-            required: [guest_count, staff_roster, schedule, seed]
-            not: { required: [person_count] }
-          else:
-            not: { required: [guest_count] }
-      additionalProperties: true
-    RunSandboxSettingsRequest:
-      type: object
-      minProperties: 1
-      properties:
-        guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
-        reception_service_capacity: { type: integer, enum: [1, 2] }
+        start:
+          type: object
+          required: [code, start_time, guest_count, cook_count, housekeeper_count]
+          properties:
+            code: { type: string, minLength: 1 }
+            start_time: { type: integer, minimum: 0 }
+            guest_count: { type: integer, minimum: 1 }
+            cook_count: { type: integer, minimum: 1 }
+            housekeeper_count: { type: integer, minimum: 1 }
+          additionalProperties: false
+        settings:
+          type: object
+          properties:
+            meal_preparation_seconds: { type: integer, minimum: 1 }
+            room_cleaning_seconds: { type: integer, minimum: 1 }
+            restaurant_tables: { type: integer, minimum: 1 }
+            seed: { type: integer, minimum: 0, maximum: 2147483647 }
+          additionalProperties: false
       additionalProperties: false
+    V3RunSetup:
+      type: object
+      required: [schema_version, start, guest_count_options, settings]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        start:
+          type: object
+          required: [start_time, cook_count, housekeeper_count]
+          properties:
+            start_time: { type: integer, const: 64800 }
+            cook_count: { type: integer, const: 4 }
+            housekeeper_count: { type: integer, const: 2 }
+          additionalProperties: false
+        guest_count_options:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: { type: integer, enum: [1, 4, 12] }
+        settings:
+          type: object
+          required: [meal_preparation_seconds, room_cleaning_seconds, restaurant_tables]
+          properties:
+            meal_preparation_seconds:
+              type: object
+              required: [default, options]
+              properties:
+                default: { type: integer, const: 900 }
+                options:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: integer, enum: [600, 900, 1200] }
+              additionalProperties: false
+            room_cleaning_seconds:
+              type: object
+              required: [default, options]
+              properties:
+                default: { type: integer, const: 600 }
+                options:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: integer, enum: [300, 600, 900] }
+              additionalProperties: false
+            restaurant_tables:
+              type: object
+              required: [default]
+              properties:
+                default: { type: integer, const: 8 }
+              additionalProperties: false
+          additionalProperties: false
+      additionalProperties: false
+    V3Run:
+      type: object
+      required: [id, execution_version, scenario, status, simulation_time, clock, seed,
+                 bootstrap_ruleset, provider, day, revision, available_person_choice, counts, pending_decisions,
+                 people, locations, connections, events, meal_service]
+      properties:
+        id: { type: integer }
+        execution_version: { type: string, const: v3 }
+        scenario: { type: string }
+        status: { type: string }
+        simulation_time: { type: integer, minimum: 0 }
+        clock: { type: string }
+        seed: { type: [integer, string] }
+        bootstrap_ruleset: { type: string }
+        provider: { type: string }
+        day: { type: integer, minimum: 1 }
+        revision: { type: integer, minimum: 0 }
+        available_person_choice: { type: boolean }
+        counts: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+        pending_decisions: { type: array, items: { type: object, additionalProperties: true } }
+        people: { type: array, items: { type: object, additionalProperties: true } }
+        locations: { type: array, items: { type: object, additionalProperties: true } }
+        connections: { type: array, items: { type: object, additionalProperties: true } }
+        events: { type: array, items: { type: object, additionalProperties: true } }
+        meal_service: { type: object, additionalProperties: true }
+      additionalProperties: true
     SimulationRun:
       type: object
       required: [id, scenario, scenario_manifest, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds, reception_service]
@@ -707,10 +948,22 @@ components:
         decision_history: { type: array, items: { type: object, additionalProperties: true } }
         activities: { type: array, items: { type: object, additionalProperties: true } }
         events: { type: array, items: { type: object, additionalProperties: true } }
+        available_decisions:
+          type: array
+          items: { $ref: '#/components/schemas/AvailableDecision' }
         room_visits: { type: array, items: { type: object, additionalProperties: true } }
         history_has_older: { type: object, additionalProperties: { type: boolean } }
         meal_seat_wait: { oneOf: [{ type: 'null' }, { type: object, additionalProperties: true }] }
       additionalProperties: true
+    AvailableDecision:
+      type: object
+      required: [id, kind, label, reason]
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        label: { type: [string, 'null'] }
+        reason: { type: [string, 'null'] }
+      additionalProperties: false
     EventHistoryPage:
       type: object
       required: [events, has_older, next_before_sequence, limit]
@@ -771,77 +1024,6 @@ components:
               loaded_context_tokens: { type: integer }
             additionalProperties: true
       additionalProperties: false
-    ScenarioConfiguration:
-      type: object
-      required: [scenarios, profiler_scenarios, meal_slot_capacity_values, meal_preparation_duration_seconds, default_meal_slot_capacity, default_meal_preparation_seconds, guest_room_cleaning_duration_seconds, default_guest_room_cleaning_seconds, reception_service_capacity_values, default_reception_service_capacity]
-      properties:
-        population_guidance: { type: string }
-        scenarios:
-          type: array
-          items:
-            type: object
-            required: [code, default]
-            properties:
-              code: { type: string }
-              label: { type: string }
-              default: { type: boolean }
-              person_count: { type: [integer, 'null'] }
-              guest_count: { type: [integer, 'null'] }
-              staff_count: { type: [integer, 'null'] }
-              experimental: { type: boolean }
-              schedule: { type: string }
-              staff_room_count_options: { type: array, items: { type: integer } }
-              staff_room_time_sharing_supported: { type: boolean }
-            additionalProperties: true
-        profiler_scenarios:
-          type: array
-          items: { $ref: '#/components/schemas/CapacityStudyScenario' }
-        meal_slot_capacity_values: { type: array, items: { type: integer } }
-        meal_preparation_duration_seconds: { type: array, items: { type: integer } }
-        guest_room_cleaning_duration_seconds:
-          type: array
-          items: { type: integer, enum: [300, 600, 900] }
-        default_guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
-        reception_service_capacity_values:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { type: integer, enum: [1, 2] }
-        default_reception_service_capacity: { type: integer, const: 1 }
-        default_meal_slot_capacity: { type: integer }
-        default_meal_preparation_seconds: { type: integer }
-        default_staff_room_offer_response_seconds: { type: integer }
-        default_staff_room_count: { type: integer }
-        default_staff_room_time_sharing_enabled: { type: boolean }
-        default_restaurant_table_capacities: { type: array, items: { type: integer } }
-      additionalProperties: false
-    CapacityStudyScenario:
-      type: object
-      required: [code, label, guest_count_values, technical_population_limit, population_formula, guest_count_derived_from_staff, typed_staff_roster_required, required_staff_by_schedule, variable_staff_by_schedule, cook_roster_shapes]
-      properties:
-        code: { type: string, const: capacity_study }
-        label: { type: string }
-        guest_count_values:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { type: integer, enum: [60, 80] }
-        technical_population_limit: { type: integer, const: 112 }
-        population_formula: { type: string, const: 'guest_count + staff_count' }
-        guest_count_derived_from_staff: { type: boolean, const: false }
-        typed_staff_roster_required: { type: boolean, const: true }
-        required_staff_by_schedule:
-          type: array
-          items: { $ref: '#/components/schemas/CapacityStudyStaffCount' }
-        variable_staff_by_schedule:
-          type: array
-          items: { $ref: '#/components/schemas/CapacityStudyVariableStaff' }
-        cook_roster_shapes:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { $ref: '#/components/schemas/CapacityStudyCookShape' }
-      additionalProperties: false
     CapacityStudyStaffCount:
       type: object
       required: [job_code, schedule_code, count]
@@ -853,32 +1035,6 @@ components:
           type: string
           enum: [day_manager, day_receptionist, overnight_receptionist, day_security, overnight_security, day_housekeeper, day_head_chef, day_cook_early, day_cook_late, overnight_cook_early, overnight_cook_late]
         count: { type: integer, minimum: 1 }
-      additionalProperties: false
-    CapacityStudyVariableStaff:
-      type: object
-      required: [job_code, schedule_code, baseline_count, count_values]
-      properties:
-        job_code: { type: string, enum: [receptionist, housekeeper] }
-        schedule_code:
-          type: string
-          enum: [day_receptionist, overnight_receptionist, day_housekeeper]
-        baseline_count: { type: integer, const: 1 }
-        count_values:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { type: integer, enum: [1, 2] }
-      additionalProperties: false
-    CapacityStudyCookShape:
-      type: object
-      required: [code, staff_by_schedule]
-      properties:
-        code: { type: string, enum: [one_cook_per_shift, two_cooks_per_shift] }
-        staff_by_schedule:
-          type: array
-          minItems: 2
-          maxItems: 4
-          items: { $ref: '#/components/schemas/CapacityStudyStaffCount' }
       additionalProperties: false
     Codex:
       type: object

@@ -684,6 +684,7 @@ def install_dependencies(root: Path) -> None:
 
 def bootstrap_worktree(root: Path) -> None:
     """Provision dependencies and the isolated local environment in the safe order."""
+    _require_mysql_client_tools()
     install_dependencies(root)
     setup_worktree(root)
 
@@ -773,7 +774,22 @@ def _worktree_python_environment(
     return child
 
 
+def _require_mysql_client_tools() -> None:
+    missing_mysql_clients = [
+        executable for executable in ("mysql", "mysqldump")
+        if shutil.which(executable) is None
+    ]
+    if missing_mysql_clients:
+        missing = ", ".join(missing_mysql_clients)
+        raise WorktreeEnvironmentError(
+            f"MySQL client tools are missing from PATH: {missing}. "
+            "Install MySQL 8.4 client tools and add their bin directory to PATH; "
+            "Django needs mysql and mysqldump to clone parallel test databases."
+        )
+
+
 def setup_worktree(root: Path) -> None:
+    _require_mysql_client_tools()
     identity = _identity(root)
     manifest = _load_verified_environment(root)
     cleanup_incomplete_setup = (

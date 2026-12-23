@@ -16,7 +16,7 @@ def project_packet(base_packet: dict[str, Any], *, owner_id: str, as_of: int,
     selected raw ledger subset passed through production `project_knowledge`;
     `known_understanding` always comes from the full eligible owner ledger.
     """
-    from world.rules import project_knowledge, project_understanding
+    from world.knowledge.projections import project_knowledge, project_understanding
 
     by_key = {source_key(record): record for record in full_ledger}
     if len(by_key) != len(full_ledger):

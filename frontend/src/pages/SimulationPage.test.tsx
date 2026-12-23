@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -7,6 +7,7 @@ import type { PersonDetail, SimulationRun } from '../app/simulationTypes'
 import SimulationPage from './SimulationPage'
 
 afterEach(() => {
+  cleanup()
   vi.unstubAllGlobals()
 })
 
@@ -70,20 +71,16 @@ const run = {
 const pageProps = {
   run,
   createRun: vi.fn(async () => {}),
-  cleaningDurationOptions: [600],
-  updateCleaningSetting: vi.fn(async () => {}),
-  receptionServiceCapacityOptions: [1],
-  updateReceptionServiceCapacity: vi.fn(async () => {}),
   busy: false,
   provider: 'scripted',
   providerBlocked: false,
   runProviderDefinition: undefined,
   playing: false,
   setPlaying: vi.fn(),
-  togglePause: vi.fn(async () => {}),
   pendingCount: 0,
   resolve: vi.fn(async () => {}),
   advance: vi.fn(async () => {}),
+  respondToRoomVisit: vi.fn(async () => {}),
   error: '',
   setError: vi.fn(),
   freshClaimedDecisions: [],
@@ -116,6 +113,87 @@ function PersonDetailHarness(props: typeof pageProps) {
   const [currentDetail, setCurrentDetail] = useState<PersonDetail | null>(detail)
   return <SimulationPage {...props} selectedPersonDetail={currentDetail} updatePersonDetail={setCurrentDetail} />
 }
+
+test('a v3 person choice is resolved before the next SimPy boundary', async () => {
+  const user = userEvent.setup()
+  const resolve = vi.fn(async () => {})
+  const advance = vi.fn(async () => {})
+  const v3Run = { ...run, execution_version: 'v3', available_person_choice: true } as SimulationRun
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={v3Run} resolve={resolve} advance={advance} />
+  </QueryClientProvider>)
+
+  await user.click(screen.getByRole('button', { name: 'Resolve next person choice' }))
+
+  expect(resolve).toHaveBeenCalledOnce()
+  expect(advance).not.toHaveBeenCalled()
+})
+
+test('historical run snapshots keep the simulation controls read only', () => {
+  const v2Person = {
+    ...person,
+    room_visit: {
+      id: '19', visit_id: 19, person_id: 71, room: 'Guest room 1',
+      status: 'access_pending', role: 'occupant', response: 'pending',
+      requested_at: 110, deadline_at: 410, requester_name: 'Housekeeper 1',
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={{ ...run, execution_version: 'v2' }}
+      selectedPerson={v2Person} />
+  </QueryClientProvider>)
+
+  expect(screen.getByRole('button', { name: /Auto-advance simulation/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Next boundary →' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Allow entry' })).not.toBeInTheDocument()
+  expect(screen.getByText('This historical housekeeping request is read only.')).toBeVisible()
+})
+
+test('an occupant can answer the visible v3 housekeeping request from the person panel', async () => {
+  const user = userEvent.setup()
+  const respondToRoomVisit = vi.fn(async () => {})
+  const v3Person = {
+    ...person,
+    room_visit: {
+      id: '19', visit_id: 19, person_id: 71, room: 'Guest room 1',
+      status: 'access_pending', role: 'occupant', response: 'pending',
+      requested_at: 110, deadline_at: 410, requester_name: 'Housekeeper 1',
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={{ ...run, execution_version: 'v3' }} selectedPerson={v3Person}
+      respondToRoomVisit={respondToRoomVisit} />
+  </QueryClientProvider>)
+
+  await user.click(screen.getByRole('button', { name: 'Allow entry' }))
+
+  expect(respondToRoomVisit).toHaveBeenCalledWith(19, 71, 'allow')
+  queryClient.clear()
+})
+
+test('a guest sees the D1 response path while a cleaner is in the room', async () => {
+  const v3Person = {
+    ...person,
+    room_visit: {
+      id: '19', visit_id: 19, person_id: 71, room: 'Guest room 1',
+      status: 'cleaning', role: 'occupant', response: 'cleaning',
+      requested_at: 110, deadline_at: 140, requester_name: 'Housekeeper 1',
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} selectedPerson={v3Person} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText(/Your guest's next person choice can ask the housekeeper to leave or let them finish/)).toBeVisible()
+  expect(screen.getByText(/Use Resolve next person choice to apply it/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Ask housekeeper to leave' })).not.toBeInTheDocument()
+  queryClient.clear()
+})
 
 test('person history renders understanding and appends older decisions through the existing page-owned request', async () => {
   const user = userEvent.setup()

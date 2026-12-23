@@ -8,7 +8,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from world.decision import DecisionError
-from world.models import Run, RunCommand
+from world.models import Run, RunCommand, V3RestaurantOrder
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     acquire_run_lease,
@@ -18,7 +18,6 @@ from world.run_runtime_commands import (
     release_run_lease,
     renew_run_lease,
 )
-from world.services import advance_run, continue_run, create_run_runtime, resolve_decisions
 
 
 class RunRuntimeWorker:
@@ -94,57 +93,77 @@ class RunRuntimeWorker:
 
     def _execute(self, command):
         run = Run.objects.get(pk=self.run_id)
-        if command.kind == RunCommand.Kind.ADVANCE:
-            if self.runtime is None:
-                self.runtime = create_run_runtime(
-                    run, owner_id=self.owner_id, fencing_generation=self.generation,
-                )
-            result = advance_run(
-                run, runtime=self.runtime, owner_id=self.owner_id,
-                fencing_generation=self.generation, command_id=command.pk,
-            )
-            return result
-        if command.kind == RunCommand.Kind.RESOLVE:
-            result = resolve_decisions(
-                run, runtime_owner_id=self.owner_id, fencing_generation=self.generation,
-                command_id=command.pk,
-            )
-            if self.runtime is not None:
-                self.runtime.invalidate()
-                self.runtime = None
-            return result
-        if command.kind == RunCommand.Kind.PAUSE:
-            from django.db import transaction
-            from world.run_runtime_commands import assert_run_lease_locked
+        if run.execution_version == Run.ExecutionVersion.V3:
+            if command.kind == RunCommand.Kind.ADVANCE:
+                from world.v3.worker import advance_one
 
-            with transaction.atomic():
-                current_run = Run.objects.select_for_update().get(pk=self.run_id)
-                assert_run_lease_locked(self.run_id, self.owner_id, self.generation)
-                current_run.status = Run.Status.PAUSED
-                current_run.save(update_fields=["status"])
-                result = {"id": current_run.pk, "status": current_run.status}
-                from world.run_runtime_commands import complete_run_command_locked
-                complete_run_command_locked(
-                    current_run, command.pk, self.owner_id, self.generation, result,
+                self.runtime, result = advance_one(
+                    run, runtime=self.runtime, owner_id=self.owner_id,
+                    fencing_generation=self.generation, command_id=command.pk,
                 )
-            if self.runtime is not None:
-                self.runtime.invalidate()
-                self.runtime = None
-            return result
-        if command.kind == RunCommand.Kind.RESUME:
-            result = continue_run(
-                run, runtime_owner_id=self.owner_id,
-                fencing_generation=self.generation,
-                command_id=command.pk,
-                **command.payload,
+                return result
+            if command.kind == RunCommand.Kind.RESOLVE:
+                if command.payload.get("action") == "housekeeping_consent":
+                    from world.v3.worker import housekeeping_command_one
+
+                    self.runtime, result = housekeeping_command_one(
+                        run, runtime=self.runtime, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                        payload=command.payload,
+                    )
+                    return result
+                if command.payload.get("action") == "restaurant_departure":
+                    from world.v3.worker import depart_restaurant_one
+
+                    self.runtime, result = depart_restaurant_one(
+                        run, runtime=self.runtime, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                        order_id=command.payload["order_id"],
+                        person_id=command.payload["person_id"],
+                    )
+                    return result
+                if not command.payload:
+                    from world.v3.worker import resolve_guest_one
+
+                    guest_result = resolve_guest_one(
+                        run, runtime=self.runtime, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                    )
+                    if guest_result is not None:
+                        self.runtime, result = guest_result
+                        return result
+                    if V3RestaurantOrder.objects.filter(
+                            run=run, status=V3RestaurantOrder.Status.SEATED,
+                            person__location__code="restaurant").exists():
+                        from world.v3.worker import resolve_cook_one
+
+                        self.runtime, result = resolve_cook_one(
+                            run, runtime=self.runtime, owner_id=self.owner_id,
+                            fencing_generation=self.generation, command_id=command.pk,
+                        )
+                    else:
+                        from world.v3.worker import resolve_housekeeper_one
+
+                        self.runtime, result = resolve_housekeeper_one(
+                            run, runtime=self.runtime, owner_id=self.owner_id,
+                            fencing_generation=self.generation, command_id=command.pk,
+                        )
+                    return result
+                from world.v3.worker import resolve_cook_one
+
+                self.runtime, result = resolve_cook_one(
+                    run, runtime=self.runtime, owner_id=self.owner_id,
+                    fencing_generation=self.generation, command_id=command.pk,
+                )
+                return result
+            raise DecisionError(
+                "execution_version_unavailable",
+                "This v3 command is not implemented yet",
             )
-            if self.runtime is not None:
-                self.runtime.invalidate()
-                self.runtime = None
-            return {"id": result.pk, "status": result.status,
-                    "simulation_time": result.simulation_time,
-                    "observation_end_seconds": result.observation_end_seconds}
-        raise ValueError("Unknown Run command")
+        raise DecisionError(
+            "historical_run_read_only",
+            "V2 Runs retain historical reads and no longer enter an execution worker.",
+        )
 
     def close(self):
         self._stop_heartbeat.set()

@@ -20,11 +20,11 @@ from django.urls import include, path
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/health/', include('world.health.urls', namespace='health')),
+    path('api/mcp/identity/', include('world.mcp_identity_urls')),
     path('api/manager-dashboard/', include('world.management.urls', namespace='management')),
     path('api/codex/', include('world.catalog.urls', namespace='catalog')),
     path('api/staff-roster/', include('world.people.roster_urls', namespace='people-roster')),
     path('api/decision-providers/', include('world.providers.urls', namespace='providers')),
-    path('api/scenario-configuration/', include('world.scenarios.urls', namespace='scenarios')),
     path('api/runs/', include('world.runs.urls', namespace='runs')),
     path('api/runs/<int:run_id>/people/', include('world.people.urls', namespace='people')),
     path('api/runs/<int:run_id>/', include('world.history.urls', namespace='history')),

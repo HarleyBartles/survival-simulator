@@ -16,35 +16,35 @@ export interface ProviderDefinition {
 }
 
 export interface ProviderCatalog { default_provider: ProviderDefinition['code']; providers: ProviderDefinition[] }
-export interface ScenarioConfiguration {
-  scenarios: Array<{
+export interface V3RunSetup {
+  schema_version: 1
+  start: { start_time: number; cook_count: number; housekeeper_count: number }
+  guest_count_options: number[]
+  settings: {
+    meal_preparation_seconds: { default: number; options: number[] }
+    room_cleaning_seconds: { default: number; options: number[] }
+    restaurant_tables: { default: number }
+  }
+}
+
+export interface V3RunCreateRequest {
+  provider: ProviderDefinition['code']
+  start: {
     code: string
-    label: string
-    default: boolean
-    guest_count: number | null
-    staff_count: number | null
-    schedule?: string
-    experimental: boolean
-    person_count: number | null
-    staff_room_count_options?: number[]
-    staff_room_time_sharing_supported?: boolean
-    default_staff_room_time_sharing_enabled?: boolean
-    staff_room_count_default?: string
-    staff_room_count_override_supported?: boolean
-  }>
-  default_meal_slot_capacity: number
-  default_meal_preparation_seconds: number
-  meal_slot_capacity_values: number[]
-  meal_preparation_duration_seconds: number[]
-  default_guest_room_cleaning_seconds: number
-  guest_room_cleaning_duration_seconds: number[]
-  default_reception_service_capacity: number
-  reception_service_capacity_values: number[]
-  population_guidance?: string
+    start_time: number
+    guest_count: number
+    cook_count: number
+    housekeeper_count: number
+  }
+  settings: {
+    meal_preparation_seconds: number
+    room_cleaning_seconds: number
+    restaurant_tables: number
+    seed: number
+  }
 }
 
 export type PersonHistoryStream = 'decisions' | 'activities' | 'events'
-export type SimulationAction = 'pause' | 'resume'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -93,18 +93,6 @@ function isProvider(value: unknown): value is ProviderDefinition {
 
 function isStringOrNull(value: unknown): value is string | null { return value === null || isString(value) }
 
-function isScenario(value: unknown): value is ScenarioConfiguration['scenarios'][number] {
-  return hasFields(value, (item) => isString(item.code) && isString(item.label)
-    && typeof item.default === 'boolean' && isNullableNumber(item.guest_count)
-    && isNullableNumber(item.staff_count) && isOptional(item.schedule, isString)
-    && typeof item.experimental === 'boolean' && isNullableNumber(item.person_count)
-    && (item.staff_room_count_options === undefined || isArrayOf(item.staff_room_count_options, isNumber))
-    && isOptionalBoolean(item.staff_room_time_sharing_supported)
-    && isOptionalBoolean(item.default_staff_room_time_sharing_enabled)
-    && isOptional(item.staff_room_count_default, isString)
-    && isOptionalBoolean(item.staff_room_count_override_supported))
-}
-
 function isPerson(value: unknown): value is Person {
   return hasFields<Person>(value, (item) => isId(item.id)
     && isString(item.name) && isString(item.role) && isNumber(item.floor)
@@ -137,6 +125,8 @@ function isPerson(value: unknown): value is Person {
     && isOptional(item.room_visit, (visit) => hasFields(visit, (record) => isString(record.id)
       && isString(record.room) && isString(record.status) && isString(record.role) && isString(record.response)
       && isNumber(record.requested_at) && (record.deadline_at === undefined || isNumber(record.deadline_at))
+      && (record.visit_id === undefined || isNumber(record.visit_id))
+      && (record.person_id === undefined || isNumber(record.person_id))
       && isStringOrUndefined(record.requester_name)
       && isOptional(record.latest_outcome, (outcome) => hasFields(outcome, (item) => isString(item.outcome))))))
 }
@@ -170,6 +160,8 @@ function isPlaybackEvent(value: unknown): value is PlaybackEvent {
 
 function isSimulationRun(value: unknown): value is SimulationRun {
   return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
+    && isOptional(item.execution_version, isString)
+    && isOptional(item.available_person_choice, (choice) => typeof choice === 'boolean')
     && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
     && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds)
     && isNumber(item.guest_room_cleaning_seconds) && isString(item.clock)
@@ -254,6 +246,18 @@ function isPressureDeferrals(value: unknown): boolean {
     isNumber(item.repeat_count) && (item.review_at === undefined || isNullableNumber(item.review_at))))
 }
 
+function isSleepProjection(value: unknown): value is NonNullable<PersonDetail['sleep']> {
+  return hasFields(value, (item) => isString(item.kind) && isString(item.status)
+    && isNumber(item.selected_at) && isNumber(item.predicted_wake_at)
+    && (item.wake_at === null || isNumber(item.wake_at))
+    && isString(item.wake_reason) && typeof item.door_dnd === 'boolean')
+}
+
+function isFatigueProfile(value: unknown): value is NonNullable<PersonDetail['fatigue_profile']> {
+  return hasFields(value, (item) => isNumber(item.growth_per_hour)
+    && isNumber(item.tolerance) && isNumber(item.recovery_seconds))
+}
+
 function isPersonDetail(value: unknown): value is PersonDetail {
   return hasFields<PersonDetail>(value, (item) => isId(item.id)
     && isArrayOf(item.meal_history, isMealHistory)
@@ -265,6 +269,8 @@ function isPersonDetail(value: unknown): value is PersonDetail {
     && isArrayOf(item.activities, isActivityHistory)
     && isArrayOf(item.events, isEventHistory)
     && isArrayOf(item.room_visits, isRoomVisitHistory)
+    && isOptional(item.sleep, (sleep) => sleep === null || isSleepProjection(sleep))
+    && isOptional(item.fatigue_profile, (profile) => profile === null || isFatigueProfile(profile))
     && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
     && isOptional(item.meal_seat_wait, (wait) => hasFields(wait, (record) => isString(record.status)
       && isNumber(record.people_ahead) && isNumber(record.deadline_at) && isNumber(record.remaining_seconds)
@@ -313,35 +319,29 @@ export function listDecisionProviders(): Promise<ProviderCatalog> {
       && item.providers.some((provider) => provider.code === item.default_provider)))
 }
 
-export function getScenarioConfiguration(): Promise<ScenarioConfiguration> {
-  return requestJson('/api/scenario-configuration/', (value): value is ScenarioConfiguration =>
-    hasFields(value, (item) => isArrayOf(item.scenarios, isScenario)
-      && isNumber(item.default_meal_slot_capacity) && isNumber(item.default_meal_preparation_seconds)
-      && isArrayOf(item.meal_slot_capacity_values, isNumber)
-      && isArrayOf(item.meal_preparation_duration_seconds, isNumber)
-      && isNumber(item.default_guest_room_cleaning_seconds)
-      && isArrayOf(item.guest_room_cleaning_duration_seconds, isNumber)
-      && isNumber(item.default_reception_service_capacity)
-      && isArrayOf(item.reception_service_capacity_values, isNumber)
-      && isStringOrUndefined(item.population_guidance)))
+export function getV3RunSetup(): Promise<V3RunSetup> {
+  return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
+    hasFields(value, (item) => item.schema_version === 1
+      && hasFields(item.start, (start) => isNumber(start.start_time)
+        && isNumber(start.cook_count) && isNumber(start.housekeeper_count))
+      && isArrayOf(item.guest_count_options, isNumber)
+      && hasFields(item.settings, (settings) =>
+        hasFields(settings.meal_preparation_seconds, (setting) =>
+          isNumber(setting.default) && isArrayOf(setting.options, isNumber))
+        && hasFields(settings.room_cleaning_seconds, (setting) =>
+          isNumber(setting.default) && isArrayOf(setting.options, isNumber))
+        && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default)))))
 }
 
 export function getRun(runId: number): Promise<SimulationRun> {
   return requestJson(`/api/runs/${runId}/`, isSimulationRun)
 }
 
-export function createRun(request: Record<string, string | number | boolean>): Promise<SimulationRun> {
-  return requestJson('/api/runs/', isSimulationRun, { method: 'POST', body: JSON.stringify(request) })
-}
-
-export function updateRunCleaningSetting(runId: number, seconds: number): Promise<SimulationRun> {
-  return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
-    { method: 'POST', body: JSON.stringify({ guest_room_cleaning_seconds: seconds }) })
-}
-
-export function updateRunReceptionCapacity(runId: number, capacity: number): Promise<SimulationRun> {
-  return requestJson(`/api/runs/${runId}/sandbox-settings/`, isSimulationRun,
-    { method: 'POST', body: JSON.stringify({ reception_service_capacity: capacity }) })
+export function createRun(request: V3RunCreateRequest): Promise<SimulationRun> {
+  return requestJson('/api/runs/v3/', isSimulationRun, {
+    method: 'POST',
+    body: JSON.stringify(request),
+  })
 }
 
 interface RunCommandSubmission { command_id: string; status: string; created: boolean }
@@ -374,13 +374,14 @@ function clearPendingRunCommandKey(storageKey: string, key: string): void {
   if (localStorage.getItem(storageKey) === key) localStorage.removeItem(storageKey)
 }
 
-async function runCommand(runId: number, action: string): Promise<Record<string, unknown>> {
-  const storageKey = runCommandStorageKey(runId, action)
+async function runCommand(runId: number, action: string, payload: Record<string, unknown> = {},
+                          keySuffix = action): Promise<Record<string, unknown>> {
+  const storageKey = runCommandStorageKey(runId, keySuffix)
   const idempotencyKey = pendingRunCommandKey(storageKey)
   let submission: RunCommandSubmission
   try {
     submission = await requestJson(`/api/runs/${runId}/${action}/`, isRunCommandSubmission, {
-      method: 'POST', body: '{}', headers: { 'Idempotency-Key': idempotencyKey },
+      method: 'POST', body: JSON.stringify(payload), headers: { 'Idempotency-Key': idempotencyKey },
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'advance_in_progress') {
@@ -412,8 +413,11 @@ export function resolveRun(runId: number): Promise<Record<string, unknown>> {
   return runCommand(runId, 'resolve')
 }
 
-export function setRunPaused(runId: number, action: SimulationAction): Promise<Record<string, unknown>> {
-  return runCommand(runId, action)
+export function respondToHousekeeping(runId: number, visitId: number, personId: number,
+                                      response: 'allow' | 'refuse' | 'ignore'): Promise<Record<string, unknown>> {
+  return runCommand(runId, 'resolve', {
+    action: 'housekeeping_consent', visit_id: visitId, person_id: personId, response,
+  }, `housekeeping-${visitId}-${personId}-${response}`)
 }
 
 export function getPersonDetail(runId: number, personId: number | string): Promise<PersonDetail> {

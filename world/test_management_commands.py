@@ -9,7 +9,7 @@ from django.test import TestCase
 from world.codex import (HousekeepingDemandEventName, PersonHistoryEventName,
                          StaffWorkEventName, StaffWorkName)
 from world.models import Location, Person, Run, StaffTask, WorldEvent
-from world.services import create_run
+from world.runs.tests.support import create_run
 
 
 class ClearSimulationRunsTests(TestCase):

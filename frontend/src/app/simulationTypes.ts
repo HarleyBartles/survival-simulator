@@ -19,7 +19,7 @@ export interface Person {
   staff_schedule?: { status?: string; next_shift_at?: number | null; next_shift_label?: string; duty_state?: string; shift_label?: string; break_available?: boolean; next_break_start?: number; next_break_end?: number }
   staff_task?: { code?: string; label?: string; meaning?: string; status?: string; room?: string; target?: string; review_at?: number }
   staff_task_offers?: Array<{ id: string; meaning: string; target?: string; candidate_count: number; offered_by_name: string; offer_expires_at?: number }>
-  room_visit?: { id: string; room: string; status: string; role: string; response: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
+  room_visit?: { id: string; visit_id?: number; person_id?: number; room: string; status: string; role: string; response: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
 }
 
 export interface MapGeometry { x: number; y: number; width: number; height: number }
@@ -43,6 +43,8 @@ export interface DecisionSignal {
 }
 export interface SimulationRun {
   id: number
+  execution_version?: string
+  available_person_choice?: boolean
   status: string
   scenario: string
   seed: number | string
@@ -214,6 +216,8 @@ export interface PersonDetail extends Record<string, unknown> {
   room_visits: Array<HistoryRecord & { room: string; status: string; role: string; response: string; requested_at: number }>
   history_has_older?: Record<string, boolean>
   meal_seat_wait?: { status: string; people_ahead: number; deadline_at: number; remaining_seconds: number; service_window?: string }
+  fatigue_profile?: { growth_per_hour: number; tolerance: number; recovery_seconds: number } | null
+  sleep?: { kind: string; status: string; selected_at: number; predicted_wake_at: number; wake_at: number | null; wake_reason: string; door_dnd: boolean } | null
 }
 
 export interface HistoryPage { records: HistoryRecord[]; has_older: boolean }

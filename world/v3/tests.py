@@ -1,0 +1,3629 @@
+from django.db import close_old_connections, transaction
+from django.test import Client, TestCase, TransactionTestCase
+from django.urls import reverse
+from uuid import uuid4
+from decimal import Decimal
+import json
+from unittest.mock import patch
+import threading
+
+from world.models import (
+    Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand,
+    V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, WorldEvent,
+)
+from world.codex import ChoiceAnswer, DecisionPacket
+from world.decision import DecisionError, build_decision_body
+from world.run_runtime_commands import (
+    RunRuntimeOwnershipError, acquire_run_lease, claim_next_run_command,
+    release_run_lease, submit_run_command,
+)
+from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_at, validate_cook_coverage
+from world.v3.hunger import (
+    effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
+)
+from world.v3.housekeeping import (
+    HousekeepingRuleError,
+    arrive_at_room,
+    claim_room_obligation,
+    complete_cleaning,
+    eligible_room_obligations,
+    expire_visit_access,
+    select_room_obligation,
+    start_room_visit,
+    respond_to_visit,
+)
+from world.v3.persistence import (
+    collect_runtime_snapshot,
+    commit_preparation_boundary,
+    create_run,
+    runtime_snapshot_is_current,
+)
+from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
+from world.v3.restaurant_runtime import restore_restaurant_timers
+from world.v3.runtime import RunIdentity, RunRuntime
+from world.v3.choices import (
+    apply_guest_choice,
+    apply_cook_choice,
+    freeze_choice,
+    freeze_cook_choice,
+    freeze_guest_choice,
+    next_choice_available,
+    resolve_frozen_choice,
+)
+from world.test_decision import packet as valid_d1_packet
+from world.run_runtime_worker import RunRuntimeWorker
+
+
+class V3RunCreationTests(TestCase):
+    def test_narrator_keeps_belief_history_typed_through_schema_and_render(self):
+        from world.v3.narrator_contract import (
+            NarratorBeliefMemory, NarratorHistoryEntry, NarratorOutput,
+            ProposedBelief, narrator_input, output_schema_for,
+        )
+        from world.v3.presentation import _parse
+
+        run = create_run(HotelStart("narrator-schema", 28800, 1, 4, 1),
+                         HotelSettings(seed=287))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        prior_belief = NarratorBeliefMemory(
+            id="prior-7", claim="The dining room may be busy before the afternoon.",
+            uncertainty=0.35, status="active",
+        )
+        active_belief = NarratorBeliefMemory(
+            id="active-4", claim="The dining room may be busy.",
+            uncertainty=0.45, status="active",
+        )
+        prior_choice = NarratorHistoryEntry(
+            id="choice:7", simulation_time=28000,
+            selected_option_label="You chose to wait and look again later.",
+            outcome="You later ate the standard meal you ordered.",
+            beliefs=[prior_belief],
+        )
+        repeated_belief_history = NarratorHistoryEntry(
+            id="choice:8", simulation_time=28100,
+            selected_option_label="You chose to wait again.", beliefs=[active_belief],
+        )
+        facts = narrator_input(
+            DecisionPacket.model_validate(choice.packet),
+            recent_history=[prior_choice, repeated_belief_history],
+            personal_beliefs=[active_belief],
+        )
+        schema = output_schema_for(facts)
+        allowed_sources = {item.id for item in facts.source_references}
+        source_ids = [item.id for item in facts.source_references]
+        self.assertEqual(len(source_ids), len(set(source_ids)))
+        self.assertIn("beliefs", schema["properties"])
+        self.assertIn("beliefs", schema["required"])
+        self.assertIn("belief:prior-7", allowed_sources)
+        self.assertEqual(
+            set(schema["$defs"]["ProposedBelief"]["properties"]["source_ids"]["items"]["enum"]),
+            allowed_sources,
+        )
+        output = {
+            "scene": "You are considering whether to eat while hungry.",
+            "knowledge": [item.model_dump(mode="json") for item in facts.knowledge_references],
+            "beliefs": [{
+                "claim": "You expect the meal to help with hunger.",
+                "uncertainty": 0.25,
+                "source_ids": ["situation", "belief:prior-7", "belief:active-4"],
+                "revision_of": "active-4",
+            }],
+            "options": [{"id": item.id, "description": item.label} for item in facts.options],
+            "question": "What do you do?",
+        }
+        self.assertTrue(set(output["beliefs"][0]["source_ids"]) <= allowed_sources)
+        _, rendered = _parse({
+            "done": True, "done_reason": "stop", "response": json.dumps(output),
+        }, facts)
+        self.assertIn("Earlier, you chose: You chose to wait and look again later.", rendered)
+        self.assertNotIn("Earlier, you chose: You chose to wait and look again later..", rendered)
+        self.assertIn("You later experienced: You later ate the standard meal you ordered.", rendered)
+        self.assertNotIn("You later experienced: You later ate the standard meal you ordered..", rendered)
+        self.assertIn("You believe: You expect the meal to help with hunger.", rendered)
+        repeated_active_belief = NarratorOutput(
+            scene=("You are considering whether to eat. You hold the belief that "
+                   "The dining room may be busy."),
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            beliefs=[ProposedBelief(
+                claim=active_belief.claim, uncertainty=active_belief.uncertainty,
+                source_ids=["belief:active-4"],
+            )],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        repeated_render = repeated_active_belief.render_for(facts)
+        self.assertEqual(repeated_render.count(active_belief.claim), 1)
+        self.assertNotIn("You currently believe:", repeated_render)
+        self.assertNotIn("You believe:", repeated_render)
+        duplicate_correction = NarratorOutput(
+            scene="You are weighing two ways to describe the restaurant.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            beliefs=[
+                ProposedBelief(
+                    claim="You now think the restaurant could be calm.", uncertainty=0.3,
+                    source_ids=["belief:active-4"], revision_of="active-4",
+                ),
+                ProposedBelief(
+                    claim="You now expect the dining room may be quiet.", uncertainty=0.4,
+                    source_ids=["belief:active-4"], revision_of="active-4",
+                ),
+            ],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "a personal belief can be revised only once per scene") as error:
+            duplicate_correction.render_for(facts)
+        from world.v3.presentation import _invalid_reason
+        self.assertEqual(_invalid_reason(error.exception), "duplicate_belief_revision_target")
+        unstored_claim = NarratorOutput(
+            scene="You are deciding whether to eat. You suspect the restaurant may be crowded.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "personal belief in the scene must be structured"):
+            unstored_claim.render_for(facts)
+        unstored_claim.scene = (
+            "You are deciding what to do. Your repeated experiences suggest leaving early "
+            "could mean not getting the meal."
+        )
+        with self.assertRaisesRegex(ValueError, "personal belief in the scene must be structured"):
+            unstored_claim.render_for(facts)
+
+        empty_beliefs = NarratorOutput(
+            scene="You are considering whether to eat while hungry.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        self.assertEqual(empty_beliefs.beliefs, [])
+        self.assertNotIn("You believe: You expect the meal to help with hunger.",
+                         empty_beliefs.render_for(facts))
+
+        foreign_source = NarratorOutput(
+            scene="You are considering whether to eat while hungry.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            beliefs=[{
+                "claim": "You expect a staff member to help.", "uncertainty": 0.7,
+                "source_ids": ["foreign-person:belief-1"],
+            }],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "belief source must belong to this person context"):
+            foreign_source.render_for(facts)
+        with self.assertRaisesRegex(ValueError, "belief uncertainty must be a finite number"):
+            ProposedBelief(
+                claim="A meal might help.", uncertainty=True, source_ids=["situation"],
+            )
+
+    def test_narrator_rejects_unsupported_and_internal_claims(self):
+        from world.v3.narrator_contract import NarratorOutput, ProposedBelief, narrator_input
+
+        run = create_run(HotelStart("narrator-claim-validation", 28800, 1, 4, 1),
+                         HotelSettings(seed=286))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        self.assertEqual(facts.person.needs["hunger"], "high")
+        self.assertFalse(hasattr(facts.person, "tolerances"))
+        self.assertNotIn("0.800000", facts.model_dump_json())
+        self.assertNotIn("growth_per_hour", facts.model_dump_json())
+        output = NarratorOutput(
+            scene="You are deciding whether to eat. The simulation records that you believe it is urgent.",
+            knowledge=[],
+            options=[{"id": option.id, "description": option.label} for option in facts.options],
+            question="What will you do?",
+        )
+
+        with self.assertRaisesRegex(ValueError, "internal contract terms"):
+            output.render_for(facts)
+
+        output.scene = "You are deciding whether to eat while feeling hungry."
+        self.assertIn("Go to the restaurant", output.render_for(facts))
+        output.scene = ("You are deciding whether to eat. The simulation engine indicates "
+                        "that you should reconsider in 900 seconds.")
+        with self.assertRaisesRegex(ValueError, "internal contract terms"):
+            output.render_for(facts)
+        output.scene = "You are deciding whether to eat. Earlier choices are not recorded."
+        with self.assertRaisesRegex(ValueError, "partial knowledge cannot establish exhaustive absence"):
+            output.render_for(facts)
+        output.scene = (
+            "You are deciding whether to sleep. Your repeated experiences of leaving before a meal "
+            "arrives suggest you should eat now."
+        )
+        with self.assertRaisesRegex(ValueError, "history-dependent scene claim has no supplied history"):
+            output.render_for(facts)
+        output.scene = "You are deciding whether to eat while hungry."
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim="The prepared meal is available to eat.", uncertainty=0.2,
+            source_ids=["situation"],
+        )]})
+        with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
+            output.render_for(facts)
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim=facts.options[0].reason, uncertainty=0.5, source_ids=["situation"],
+        )]})
+        with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact"):
+            output.render_for(facts)
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim=("The standard meal is available at the restaurant as a response to hunger."),
+            uncertainty=0.5, source_ids=["situation"],
+        )]})
+        with self.assertRaisesRegex(ValueError, "belief cannot restate a current situational fact") as error:
+            output.render_for(facts)
+        from world.v3.presentation import _invalid_reason
+        self.assertEqual(_invalid_reason(error.exception), "belief_is_current_fact")
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim="The meal might help settle your hunger.", uncertainty=0.5,
+            source_ids=["situation"],
+        )]})
+        self.assertIn("You believe: The meal might help settle your hunger.",
+                      output.render_for(facts))
+        output = output.model_copy(update={"beliefs": [ProposedBelief(
+            claim="The meal might be delayed.", uncertainty=0.5,
+            source_ids=["situation"],
+        )], "scene": "You are hungry. You suspect the meal may be delayed."})
+        with self.assertRaisesRegex(ValueError, "personal beliefs must be kept out of scene prose") as error:
+            output.render_for(facts)
+        self.assertEqual(_invalid_reason(error.exception), "personal_belief_prose_invalid")
+
+    def test_staff_narrator_projection_does_not_expose_break_schedule_times(self):
+        from world.v3.choices import freeze_housekeeper_choice
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import _parse, request_scene
+
+        run = create_run(HotelStart("staff-narrator-scope", 28800, 1, 4, 1),
+                         HotelSettings(seed=285))
+        housekeeper = run.people.get(job_code="housekeeper")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        profile = facts.person.staff_profile.model_dump(mode="json")
+
+        self.assertEqual(profile["duty_state"], "on_shift")
+        self.assertNotIn("schedule_code", profile)
+        self.assertNotIn("break_start_seconds", profile)
+        self.assertNotIn("break_end_seconds", profile)
+        self.assertNotIn("remaining_shift_seconds", profile)
+        self.assertNotIn("remaining_shift_seconds", facts.options[0].details)
+        with patch("world.v3.presentation.httpx.post") as post:
+            post.return_value.json.return_value = {"response": "{}"}
+            request_scene(facts)
+        prompt = post.call_args.kwargs["json"]["prompt"]
+        self.assertIn("Hotel manager is your direct supervisor; you report to them.", prompt)
+        self.assertNotIn("Hotel manager reports to you", prompt)
+        from world.v3.narrator_contract import NarratorOutput
+        report_claim = NarratorOutput(
+            scene=("You are deciding whether to clean a room. A situation report indicates "
+                   "that guest room cleaning tasks are available."),
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "narrated report is not present in the owner evidence"):
+            report_claim.render_for(facts)
+        supervisor_reversal = NarratorOutput(
+            scene="You are a housekeeper on shift. Hotel manager reports to you.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What do you do?",
+        )
+        with self.assertRaisesRegex(ValueError, "staff supervisor direction is reversed"):
+            supervisor_reversal.render_for(facts)
+        _, rendered = _parse({
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are choosing whether to take available housekeeping work.",
+                "knowledge": [item.model_dump(mode="json") for item in facts.knowledge_references],
+                "options": [{"id": option.id, "description": option.label}
+                            for option in facts.options],
+                "question": "What do you do?",
+            }),
+        }, facts)
+        self.assertIn("You are choosing whether to take available housekeeping work.", rendered)
+        self.assertNotIn("staff private marker", rendered)
+
+    def test_guest_narrator_prompt_omits_irrelevant_reporting_concepts(self):
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import request_scene
+
+        run = create_run(HotelStart("guest-narrator-grounding", 28800, 1, 4, 1),
+                         HotelSettings(seed=2904))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        facts = narrator_input(DecisionPacket.model_validate(
+            freeze_guest_choice(run.pk, guest.pk).packet,
+        ))
+        with patch("world.v3.presentation.httpx.post") as post:
+            post.return_value.json.return_value = {"response": "{}"}
+            request_scene(facts)
+
+        prompt = post.call_args.kwargs["json"]["prompt"].casefold()
+        self.assertNotIn("report", prompt)
+        self.assertNotIn("owner_person_id", prompt)
+        self.assertIn("do not add explanatory backstory", prompt)
+        self.assertIn("offered option or its reason", prompt)
+        self.assertIn("current option fact, not a personal belief", prompt)
+
+    def test_frozen_packets_select_only_recent_active_beliefs_for_the_choice_owner(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+
+        run = create_run(HotelStart("belief-packet-privacy", 28800, 2, 4, 1),
+                         HotelSettings(seed=288))
+        run.provider_attempt_contract_version = 2
+        run.save(update_fields=["provider_attempt_contract_version"])
+        first_guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+        housekeeper = run.people.get(job_code="housekeeper")
+
+        def record_belief(owner, claim):
+            if owner.role == Person.Role.GUEST:
+                owner.hunger = owner.hunger_tolerance
+                owner.save(update_fields=["hunger"])
+                origin = freeze_guest_choice(run.pk, owner.pk)
+            else:
+                from world.v3.choices import freeze_housekeeper_choice
+                origin = freeze_housekeeper_choice(run.pk, owner.pk)
+            origin.status = V3ChoiceRequest.Status.APPLIED
+            origin.answer = {"answer": {"option_id": origin.packet["options"][0]["id"]}}
+            origin.save(update_fields=["status", "answer"])
+            invocation = ProviderInvocation.objects.create(
+                run=run, v3_choice_request=origin, source_revision=run.revision,
+                ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+                requested_provider="scripted", status=ProviderInvocation.Status.COMPLETED,
+            )
+            submission = ProviderSubmission.objects.create(
+                invocation=invocation, ordinal=1,
+                task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+                model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+            )
+            belief = V3PersonBelief.objects.create(
+                run=run, owner=owner, origin_choice=origin, origin_submission=submission,
+                ordinal=1, claim=claim, uncertainty=Decimal("0.250"),
+                source_ids=["situation"], source_input_digest="a" * 64,
+                model_code="v3_narrator_qwen3_5_4b", prompt_version="typed-person-scene-v3",
+                simulation_time=run.simulation_time,
+            )
+            run.refresh_from_db()
+            run.revision += 1
+            run.save(update_fields=["revision"])
+            return belief
+
+        first_beliefs = [record_belief(first_guest, f"first-owner-belief-{index}")
+                         for index in range(7)]
+        other_belief = record_belief(other_guest, "other-owner-private-marker")
+        staff_belief = record_belief(housekeeper, "staff-owner-private-marker")
+        first_choice = freeze_guest_choice(run.pk, first_guest.pk)
+        other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        from world.v3.choices import freeze_housekeeper_choice
+        staff_choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        first_packet = DecisionPacket.model_validate(first_choice.packet)
+        other_packet = DecisionPacket.model_validate(other_choice.packet)
+        staff_packet = DecisionPacket.model_validate(staff_choice.packet)
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import _recent_history
+        first_narrator_input = narrator_input(
+            first_packet, recent_history=_recent_history(first_choice),
+        )
+        other_narrator_input = narrator_input(
+            other_packet, recent_history=_recent_history(other_choice),
+        )
+        staff_narrator_input = narrator_input(
+            staff_packet, recent_history=_recent_history(staff_choice),
+        )
+
+        self.assertEqual([belief.id for belief in first_packet.personal_beliefs],
+                         [str(item.pk) for item in first_beliefs[-5:]])
+        self.assertTrue(all(belief.claim.startswith("first-owner-belief-")
+                            for belief in first_packet.personal_beliefs))
+        self.assertEqual([belief.id for belief in other_packet.personal_beliefs],
+                         [str(other_belief.pk)])
+        self.assertEqual(other_packet.personal_beliefs[0].claim, "other-owner-private-marker")
+        self.assertEqual(first_narrator_input.personal_beliefs[-1].claim,
+                         first_beliefs[-1].claim)
+        self.assertNotIn("other-owner-private-marker",
+                         [item.claim for item in first_narrator_input.personal_beliefs])
+        first_history_claims = [belief.claim for history in first_narrator_input.recent_history
+                                for belief in history.beliefs]
+        self.assertTrue(first_history_claims)
+        self.assertNotIn("other-owner-private-marker", first_history_claims)
+        self.assertNotIn("staff-owner-private-marker", first_history_claims)
+        self.assertEqual(other_narrator_input.personal_beliefs[0].claim,
+                         "other-owner-private-marker")
+        self.assertEqual(staff_packet.personal_beliefs[0].claim,
+                         "staff-owner-private-marker")
+        self.assertEqual(staff_packet.personal_beliefs[0].id, str(staff_belief.pk))
+        self.assertEqual(staff_narrator_input.personal_beliefs[0].claim,
+                         "staff-owner-private-marker")
+        self.assertNotIn("staff-owner-private-marker",
+                         [item.claim for item in first_narrator_input.personal_beliefs])
+        self.assertNotIn("other-owner-private-marker",
+                         [item.claim for item in staff_narrator_input.personal_beliefs])
+        self.assertTrue(any(
+            belief.claim == "other-owner-private-marker"
+            for history in other_narrator_input.recent_history for belief in history.beliefs
+        ))
+        self.assertTrue(any(
+            belief.claim == "staff-owner-private-marker"
+            for history in staff_narrator_input.recent_history for belief in history.beliefs
+        ))
+        self.assertNotIn("other-owner-private-marker", json.dumps(first_choice.packet))
+        self.assertNotIn("staff-owner-private-marker", json.dumps(first_choice.packet))
+
+        legacy_packet = first_choice.packet.copy()
+        legacy_packet["contract_version"] = 42
+        legacy_packet.pop("personal_beliefs", None)
+        self.assertEqual(DecisionPacket.model_validate(legacy_packet).personal_beliefs, [])
+
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        person_detail = self.client.get(reverse("people:detail", args=[run.pk, first_guest.code]))
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(person_detail.status_code, 200, person_detail.json())
+        self.assertNotIn("other-owner-private-marker", detail.content.decode())
+        self.assertNotIn("first-owner-belief-6", person_detail.content.decode())
+
+    def test_legacy_run_projection_does_not_expose_v3_person_belief_rows(self):
+        from world.models import (
+            ProviderInvocation, ProviderSubmission, V3ChoiceRequest, V3PersonBelief,
+        )
+        run = create_run(HotelStart("legacy-run-projection", 64800, 1, 4, 1),
+                         HotelSettings(seed=2881))
+        run.execution_version = Run.ExecutionVersion.V2
+        run.save(update_fields=["execution_version"])
+        for location in run.locations.all():
+            Location.objects.filter(pk=location.pk).update(
+                map_geometry={"x": float(location.x), "y": float(location.y), "width": 80, "height": 55},
+            )
+        guest = run.people.get(code="guest-001")
+        choice = V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=0, packet={"request_id": "legacy-boundary"},
+        )
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        V3PersonBelief.objects.create(
+            run=run, owner=guest, origin_choice=choice, origin_submission=submission,
+            ordinal=1, claim="legacy-private-belief-marker", uncertainty=Decimal("0.4"),
+            source_ids=["situation"], source_input_digest="a" * 64,
+            model_code="qwen", prompt_version="test", simulation_time=run.simulation_time,
+        )
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertNotIn("personal_beliefs", detail.json())
+        self.assertNotIn("legacy-private-belief-marker", detail.content.decode())
+
+    def test_applied_qwen_belief_reaches_the_same_persons_next_decision(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-continuity", 28800, 1, 4, 1),
+                         HotelSettings(seed=289))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        choice.answer = {"answer": {"option_id": "defer:hunger"}}
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=run.revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        source_input = {"person": {"name": guest.name, "role": "guest"},
+                        "source_references": [{"id": "situation"}]}
+        choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
+            "owner_person_id": guest.pk,
+            "submission_id": str(submission.pk),
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
+            "narration": {
+                "beliefs": [{"claim": "You expect the restaurant to be calm right now.",
+                             "uncertainty": 0.123456, "source_ids": ["situation"],
+                             "revision_of": None}],
+                "retractions": [],
+            },
+        }
+        choice.save(update_fields=["answer", "status", "presentation"])
+
+        self.assertFalse(V3PersonBelief.objects.filter(run=run, owner=guest).exists())
+        apply_guest_choice(choice.pk)
+
+        stored = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
+        self.assertEqual(stored.origin_submission_id, submission.pk)
+        self.assertEqual(stored.source_ids, ["situation"])
+        self.assertEqual(stored.uncertainty, Decimal("0.123456"))
+        next_choice = freeze_choice(run.pk, guest.pk, choice.packet)
+        next_packet = DecisionPacket.model_validate(next_choice.packet)
+        self.assertEqual(len(next_packet.personal_beliefs), 1)
+        self.assertEqual(next_packet.personal_beliefs[0].id, str(stored.pk))
+        self.assertEqual(next_packet.personal_beliefs[0].claim, stored.claim)
+        self.assertAlmostEqual(next_packet.personal_beliefs[0].uncertainty, 0.123456)
+        next_choice.status = V3ChoiceRequest.Status.ANSWERED
+        next_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=next_choice, source_revision=run.revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        next_submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        next_source_input = {"person": {"name": guest.name, "role": "guest"},
+                             "source_references": [{"id": f"belief:{stored.pk}"}]}
+        next_choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
+            "owner_person_id": guest.pk,
+            "submission_id": str(next_submission.pk),
+            "packet_digest": _packet_digest(next_choice.packet),
+            "input_digest": _packet_digest(next_source_input), "input": next_source_input,
+            "narration": {
+                "beliefs": [{"claim": stored.claim,
+                             "uncertainty": float(stored.uncertainty),
+                             "source_ids": [f"belief:{stored.pk}"], "revision_of": None}],
+                "retractions": [],
+            },
+        }
+        next_choice.save(update_fields=["status", "answer", "presentation"])
+
+        apply_guest_choice(next_choice.pk)
+
+        stored.refresh_from_db()
+        self.assertEqual(stored.status, V3PersonBelief.Status.ACTIVE)
+        self.assertEqual(V3PersonBelief.objects.filter(run=run, owner=guest).count(), 1)
+
+    def test_belief_origin_relationships_cannot_cross_run_or_person_boundaries(self):
+        from django.core.exceptions import ValidationError
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-origin-validation", 28800, 2, 4, 1),
+                         HotelSettings(seed=2904))
+        guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        source_input = {"source_references": [{"id": "situation"}]}
+        choice.presentation = {"input": source_input}
+        choice.save(update_fields=["presentation"])
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        other_run = create_run(HotelStart("belief-origin-other-run", 28800, 1, 4, 1),
+                               HotelSettings(seed=2905))
+
+        other_guest.hunger = other_guest.hunger_tolerance
+        other_guest.save(update_fields=["hunger"])
+        other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        other_source_input = {"source_references": [{"id": "situation"}]}
+        other_choice.presentation = {"input": other_source_input}
+        other_choice.save(update_fields=["presentation"])
+        other_invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=other_choice, source_revision=other_choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        other_submission = ProviderSubmission.objects.create(
+            invocation=other_invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+
+        def new_belief(**overrides):
+            values = {
+                "run": run, "owner": guest, "origin_choice": choice,
+                "origin_submission": submission, "ordinal": 1,
+                "claim": "A personal expectation.", "uncertainty": Decimal("0.400"),
+                "source_ids": ["situation"], "source_input_digest": _packet_digest(source_input),
+                "model_code": "qwen", "prompt_version": "test",
+                "simulation_time": run.simulation_time,
+            }
+            values.update(overrides)
+            return V3PersonBelief(**values)
+
+        existing = new_belief()
+        existing.full_clean()
+        existing.save()
+        other_owner_belief = V3PersonBelief(
+            run=run, owner=other_guest, origin_choice=other_choice,
+            origin_submission=other_submission, ordinal=1, claim="Another person's expectation.",
+            uncertainty=Decimal("0.400"), source_ids=["situation"],
+            source_input_digest=_packet_digest(other_source_input),
+            model_code="qwen", prompt_version="test",
+            simulation_time=run.simulation_time,
+        )
+        other_owner_belief.full_clean()
+        other_owner_belief.save()
+        inactive_belief = V3PersonBelief(
+            run=run, owner=other_guest, origin_choice=other_choice,
+            origin_submission=other_submission, ordinal=2, claim="A later expectation.",
+            uncertainty=Decimal("0.400"), source_ids=["situation"],
+            source_input_digest=_packet_digest(other_source_input),
+            model_code="qwen", prompt_version="test",
+            simulation_time=run.simulation_time,
+        )
+        inactive_belief.full_clean()
+        inactive_belief.save()
+        inactive_belief.status = V3PersonBelief.Status.RETRACTED
+        inactive_belief.save(update_fields=["status"])
+
+        other_run_guest = other_run.people.get(code="guest-001")
+        other_run_guest.hunger = other_run_guest.hunger_tolerance
+        other_run_guest.save(update_fields=["hunger"])
+        other_run_choice = freeze_guest_choice(other_run.pk, other_run_guest.pk)
+        other_run_source_input = {"source_references": [{"id": "situation"}]}
+        other_run_choice.presentation = {"input": other_run_source_input}
+        other_run_choice.save(update_fields=["presentation"])
+        other_run_invocation = ProviderInvocation.objects.create(
+            run=other_run, v3_choice_request=other_run_choice,
+            source_revision=other_run_choice.source_revision, ordinal=1,
+            owner_generation=1, claim_token=str(uuid4()), requested_provider="ollama",
+            status=ProviderInvocation.Status.COMPLETED,
+        )
+        other_run_submission = ProviderSubmission.objects.create(
+            invocation=other_run_invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        other_run_belief = V3PersonBelief(
+            run=other_run, owner=other_run_guest, origin_choice=other_run_choice,
+            origin_submission=other_run_submission, ordinal=1,
+            claim="A belief from another Run.", uncertainty=Decimal("0.400"),
+            source_ids=["situation"], source_input_digest=_packet_digest(other_run_source_input),
+            model_code="qwen", prompt_version="test", simulation_time=other_run.simulation_time,
+        )
+        other_run_belief.full_clean()
+        other_run_belief.save()
+
+        invalid_rows = [
+            (new_belief(run=other_run, ordinal=2), "run"),
+            (new_belief(owner=other_guest, ordinal=2), "owner"),
+            (new_belief(origin_submission=other_submission, ordinal=2), "origin_submission"),
+            (new_belief(source_ids=["not-in-saved-input"], ordinal=2), "source_ids"),
+            (new_belief(source_input_digest="f" * 64, ordinal=2), "source_input_digest"),
+            (new_belief(uncertainty=Decimal("1.001"), ordinal=2), "uncertainty"),
+            (new_belief(revision_of=other_owner_belief, ordinal=2), "revision_of"),
+            (new_belief(revision_of=other_run_belief, ordinal=2), "revision_of"),
+            (new_belief(owner=other_guest, origin_choice=other_choice,
+                        origin_submission=other_submission, revision_of=inactive_belief,
+                        ordinal=3), "revision_of"),
+            (new_belief(ordinal=1), "ordinal"),
+        ]
+
+        for belief, field in invalid_rows:
+            with self.subTest(field=field):
+                with self.assertRaises(ValidationError) as error:
+                    belief.full_clean()
+                self.assertTrue(
+                    field in error.exception.message_dict
+                    or field == "ordinal" and "__all__" in error.exception.message_dict,
+                    error.exception.message_dict,
+                )
+
+        existing.revision_of = existing
+        with self.assertRaises(ValidationError) as self_revision:
+            existing.full_clean()
+        self.assertIn("revision_of", self_revision.exception.message_dict)
+
+    def test_applied_belief_correction_and_retraction_preserve_prior_provenance(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+
+        run = create_run(HotelStart("belief-correction-lifecycle", 28800, 1, 4, 1),
+                         HotelSettings(seed=2901))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+
+        def apply_scene(choice, source_ids, beliefs=(), retractions=()):
+            from world.v3.presentation import _packet_digest
+
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": "defer:hunger"}}
+            invocation = ProviderInvocation.objects.create(
+                run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+                ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+                requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+            )
+            submission = ProviderSubmission.objects.create(
+                invocation=invocation, ordinal=1,
+                task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+                model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+            )
+            source_input = {"person": {"name": guest.name, "role": "guest"},
+                            "source_references": [{"id": item} for item in source_ids]}
+            choice.presentation = {
+                "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+                "owner_person_id": guest.pk,
+                "submission_id": str(submission.pk),
+                "packet_digest": _packet_digest(choice.packet),
+                "input_digest": _packet_digest(source_input), "input": source_input,
+                "narration": {"beliefs": list(beliefs), "retractions": list(retractions)},
+            }
+            choice.save(update_fields=["answer", "status", "presentation"])
+            apply_guest_choice(choice.pk)
+
+        first = freeze_guest_choice(run.pk, guest.pk)
+        apply_scene(first, ["situation"], [{
+            "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
+            "source_ids": ["situation"], "revision_of": None,
+        }])
+        original = V3PersonBelief.objects.get(origin_choice=first)
+        original_text, original_sources, original_digest = (
+            original.claim, original.source_ids, original.source_input_digest,
+        )
+
+        guest.refresh_from_db()
+        guest.hunger = guest.hunger_tolerance
+        guest.pressure_deferrals = {}
+        guest.save(update_fields=["hunger", "pressure_deferrals"])
+        correction = freeze_choice(run.pk, guest.pk, first.packet)
+        apply_scene(correction, [f"belief:{original.pk}"], [{
+            "claim": "You now suspect the restaurant may be busy.", "uncertainty": 0.7,
+            "source_ids": [f"belief:{original.pk}"], "revision_of": str(original.pk),
+        }, {
+            "claim": "You now think the dining room might be crowded.", "uncertainty": 0.6,
+            "source_ids": [f"belief:{original.pk}"], "revision_of": str(original.pk),
+        }])
+        corrected = V3PersonBelief.objects.get(origin_choice=correction)
+        self.assertEqual(V3PersonBelief.objects.filter(origin_choice=correction).count(), 1)
+        original.refresh_from_db()
+        self.assertEqual(original.status, V3PersonBelief.Status.SUPERSEDED)
+        self.assertEqual((original.claim, original.source_ids, original.source_input_digest),
+                         (original_text, original_sources, original_digest))
+        self.assertEqual(corrected.revision_of_id, original.pk)
+        self.assertEqual(corrected.status, V3PersonBelief.Status.ACTIVE)
+        self.assertEqual(corrected.source_ids, [f"belief:{original.pk}"])
+
+        guest.refresh_from_db()
+        guest.hunger = guest.hunger_tolerance
+        guest.pressure_deferrals = {}
+        guest.save(update_fields=["hunger", "pressure_deferrals"])
+        retraction = freeze_choice(run.pk, guest.pk, correction.packet)
+        apply_scene(retraction, [f"belief:{corrected.pk}"], retractions=[str(corrected.pk)])
+        original.refresh_from_db()
+        corrected.refresh_from_db()
+        self.assertEqual(original.status, V3PersonBelief.Status.SUPERSEDED)
+        self.assertEqual(corrected.status, V3PersonBelief.Status.RETRACTED)
+        self.assertEqual((original.claim, original.source_ids, original.source_input_digest),
+                         (original_text, original_sources, original_digest))
+
+    def test_raw_fallback_cannot_persist_a_saved_belief(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-raw-fallback", 28800, 1, 4, 1),
+                         HotelSettings(seed=2902))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        source_input = {"person": {"name": guest.name, "role": "guest"},
+                        "source_references": [{"id": "situation"}]}
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "defer:hunger"}}
+        choice.presentation = {
+            "state": "ready", "source": "fallback_invalid", "version": "typed-person-scene-test",
+            "owner_person_id": guest.pk,
+            "submission_id": str(submission.pk),
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
+            "narration": {"beliefs": [{
+                "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
+                "source_ids": ["situation"], "revision_of": None,
+            }], "retractions": []},
+        }
+        choice.save(update_fields=["status", "answer", "presentation"])
+
+        apply_guest_choice(choice.pk)
+
+        self.assertFalse(V3PersonBelief.objects.filter(run=run, owner=guest).exists())
+
+    def test_saved_belief_rejects_mismatched_input_digest_and_person_owner(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("belief-input-fence", 28800, 2, 4, 1),
+                         HotelSettings(seed=2903))
+
+        def apply_saved_belief(guest, saved_owner_id, input_digest):
+            guest.hunger = guest.hunger_tolerance
+            guest.pressure_deferrals = {}
+            guest.save(update_fields=["hunger", "pressure_deferrals"])
+            choice = freeze_guest_choice(run.pk, guest.pk)
+            invocation = ProviderInvocation.objects.create(
+                run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+                ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+                requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+            )
+            submission = ProviderSubmission.objects.create(
+                invocation=invocation, ordinal=1,
+                task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+                model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+            )
+            source_input = {"person": {"name": guest.name, "role": "guest"},
+                            "source_references": [{"id": "situation"}]}
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": "defer:hunger"}}
+            choice.presentation = {
+                "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+                "owner_person_id": saved_owner_id,
+                "submission_id": str(submission.pk),
+                "packet_digest": _packet_digest(choice.packet),
+                "input_digest": input_digest(source_input), "input": source_input,
+                "narration": {"beliefs": [{
+                    "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
+                    "source_ids": ["situation"], "revision_of": None,
+                }], "retractions": []},
+            }
+            choice.save(update_fields=["status", "answer", "presentation"])
+            apply_guest_choice(choice.pk)
+
+        first_guest = run.people.get(code="guest-001")
+        apply_saved_belief(first_guest, first_guest.pk, lambda source: "0" * 64)
+        second_guest = run.people.get(code="guest-002")
+        apply_saved_belief(second_guest, first_guest.pk, _packet_digest)
+
+        self.assertFalse(V3PersonBelief.objects.filter(run=run).exists())
+
+    def test_applied_staff_work_scene_persists_owner_belief_without_changing_work(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
+        from world.v3.narrator_contract import NarratorOutput, narrator_input, narrator_payload
+        from world.v3.presentation import _packet_digest
+
+        run = create_run(HotelStart("housekeeper-belief-application", 28800, 1, 4, 1),
+                         HotelSettings(seed=2905))
+        housekeeper = run.people.get(job_code="housekeeper")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        output = NarratorOutput(
+            scene="You are on shift and considering the available room cleaning work.",
+            knowledge=[item.model_dump(mode="json") for item in facts.knowledge_references],
+            options=[{"id": item.id, "description": item.label} for item in facts.options],
+            question="What would you like to do?",
+            beliefs=[{
+                "claim": "You expect guests will have been using the rooms today.",
+                "uncertainty": 0.55, "source_ids": ["situation"], "revision_of": None,
+            }],
+        )
+        output.render_for(facts)
+        source_input = narrator_payload(facts)
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.presentation = {
+            "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
+            "owner_person_id": housekeeper.pk, "submission_id": str(submission.pk),
+            "packet_digest": _packet_digest(choice.packet),
+            "input_digest": _packet_digest(source_input), "input": source_input,
+            "narration": output.model_dump(mode="json"),
+        }
+        choice.save(update_fields=["status", "answer", "presentation"])
+
+        applied, visit, _ = apply_housekeeper_choice(choice.pk)
+
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.TRAVELLING)
+        belief = V3PersonBelief.objects.get(origin_choice=choice, owner=housekeeper)
+        self.assertEqual(belief.origin_submission_id, submission.pk)
+        self.assertEqual(belief.source_ids, ["situation"])
+
+    def test_recorded_meal_outcome_appears_in_owner_history(self):
+        from world.v3.presentation import _recent_history
+
+        run = create_run(HotelStart("narrator-history-outcome", 28800, 1, 4, 1),
+                         HotelSettings(seed=290))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        first = freeze_guest_choice(run.pk, guest.pk)
+        first.status = V3ChoiceRequest.Status.APPLIED
+        first.answer = {"answer": {"option_id": "meal:standard"}}
+        first.save(update_fields=["status", "answer"])
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=guest, choice_request=first, arrival_order=1,
+            arrived_at=run.simulation_time, patience_deadline=run.simulation_time + 600,
+            status=V3RestaurantOrder.Status.SERVED, meal_outcome="consumed",
+        )
+        run.refresh_from_db()
+        run.revision += 1
+        run.save(update_fields=["revision"])
+        next_choice = freeze_choice(run.pk, guest.pk, first.packet)
+
+        history = _recent_history(next_choice)
+
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].selected_option_label, "Go to the restaurant for the standard meal")
+        self.assertEqual(history[0].outcome, "You ate the standard meal you ordered.")
+        order.meal_outcome = "unclaimed"
+        order.save(update_fields=["meal_outcome"])
+        self.assertEqual(
+            _recent_history(next_choice)[0].outcome,
+            "You left the restaurant before the meal was ready.",
+        )
+
+    def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.provider_attempt_history import start_current_submission, finish_current_submission
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(HotelStart("scene-recovery", 64800, 1, 4, 1), HotelSettings(seed=283))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True, "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and considering a meal.",
+                "knowledge": [],
+                "options": [{"id": item.id, "description": item.label} for item in facts.options],
+                "question": "What do you do?",
+                "beliefs": [{
+                    "claim": "You expect your hunger to become harder to ignore if you wait.",
+                    "uncertainty": 0.4, "source_ids": ["situation"], "revision_of": None,
+                }],
+                "retractions": [],
+            }),
+        }
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        first_generation = first.generation
+        try:
+            with patch("world.v3.presentation.request_scene", return_value=narration) as writer:
+                saved_scene = presentation_for(choice.pk, first.owner_id, first.generation)
+            self.assertEqual(writer.call_count, 1)
+            choice.refresh_from_db()
+            self.assertEqual(choice.presentation["owner_person_id"], guest.pk)
+        finally:
+            first.close()
+
+        received_d1 = []
+
+        async def d1_after_recovery(_provider, packet):
+            received_d1.append(packet.presentation)
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED,
+            )
+            return ChoiceAnswer(request_id=packet.request_id,
+                                option_id=packet.options[0].id, provider="system_one"), {}
+
+        second = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "1"}), \
+                    patch("world.v3.presentation.request_scene",
+                          side_effect=AssertionError("saved scene must be reused")), \
+                    patch("world.v3.choices._choose", side_effect=d1_after_recovery):
+                resolved = resolve_frozen_choice(
+                    choice.pk, owner_id=second.owner_id,
+                    fencing_generation=second.generation,
+                )
+                applied, _, _ = apply_guest_choice(
+                    choice.pk, owner_id=second.owner_id,
+                    fencing_generation=second.generation,
+                )
+        finally:
+            second.close()
+
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        submissions = {row.task: row for row in invocation.submissions.all()}
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(received_d1, [saved_scene])
+        self.assertEqual(invocation.submissions.count(), 2)
+        self.assertEqual(submissions[ProviderSubmission.Task.PERSON_PRESENTATION].owner_generation,
+                         first_generation)
+        self.assertEqual(submissions[ProviderSubmission.Task.PERSON_DECISION].owner_generation,
+                         second.generation)
+        self.assertEqual(invocation.owner_generation, second.generation)
+        self.assertEqual(submissions[ProviderSubmission.Task.PERSON_PRESENTATION].status,
+                         ProviderSubmission.Status.ANSWERED)
+        belief = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
+        self.assertEqual(belief.origin_submission_id,
+                         submissions[ProviderSubmission.Task.PERSON_PRESENTATION].pk)
+        self.assertEqual(belief.claim,
+                         "You expect your hunger to become harder to ignore if you wait.")
+
+    def test_saved_qwen_scene_and_frozen_d1_share_one_invocation_with_distinct_posts(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import start_current_submission, finish_current_submission
+        from world.provider_attempt_history import reconcile_run_provider_attempts
+        from world.v3.narrator_contract import narrator_input
+
+        run = create_run(HotelStart("scene-ledger", 64800, 1, 4, 1), HotelSettings(seed=282))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are in the restaurant and think it may be quieter later.",
+                "knowledge": [item.model_dump(mode="json")
+                              for item in facts.knowledge_references],
+                "options": [{"id": option.id, "description": option.label}
+                            for option in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        received_d1 = []
+
+        async def recorded_d1(_provider, packet):
+            received_d1.append(packet.presentation)
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            self.assertIsNotNone(submission_id)
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED, elapsed_ms=9,
+            )
+            return ChoiceAnswer(request_id=packet.request_id,
+                                option_id=packet.options[0].id, provider="system_one"), {}
+
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "1"}), \
+                    patch("world.v3.presentation.request_scene", return_value=narration), \
+                    patch("world.v3.choices._choose", side_effect=recorded_d1):
+                resolved = resolve_frozen_choice(
+                    choice.pk, owner_id=owner.owner_id,
+                    fencing_generation=owner.generation,
+                )
+        finally:
+            owner.close()
+
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(len(received_d1), 1)
+        self.assertIn("think it may be quieter later", received_d1[0])
+        self.assertEqual(invocation.status, ProviderInvocation.Status.COMPLETED)
+        self.assertEqual(set(invocation.submissions.values_list("task", flat=True)), {
+            ProviderSubmission.Task.PERSON_PRESENTATION,
+            ProviderSubmission.Task.PERSON_DECISION,
+        })
+        self.assertEqual(invocation.submissions.count(), 2)
+        saved_presentation = choice.__class__.objects.get(pk=choice.pk).presentation
+        self.assertEqual(saved_presentation["source"], "qwen")
+        self.assertNotIn("beliefs", saved_presentation)
+        self.assertEqual(reconcile_run_provider_attempts(run.pk)["coverage_status"], "verified")
+
+    def test_narrator_history_is_bounded_to_same_person_applied_choices(self):
+        from world.v3.narrator_contract import narrator_input, narrator_payload
+        from world.v3.presentation import _recent_history, presentation_for
+
+        run = create_run(HotelStart("choice-history-privacy", 64800, 2, 4, 1),
+                         HotelSettings(seed=284))
+        first_guest = run.people.get(code="guest-001")
+        other_guest = run.people.get(code="guest-002")
+        first_guest.hunger = first_guest.hunger_tolerance
+        first_guest.save(update_fields=["hunger"])
+        other_guest.hunger = other_guest.hunger_tolerance
+        other_guest.save(update_fields=["hunger"])
+        first_choice = freeze_guest_choice(run.pk, first_guest.pk)
+        other_choice = freeze_guest_choice(run.pk, other_guest.pk)
+        first_choice.status = V3ChoiceRequest.Status.APPLIED
+        first_choice.source_revision = 1
+        first_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        first_choice.presentation = None
+        first_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
+        other_choice.status = V3ChoiceRequest.Status.APPLIED
+        other_choice.source_revision = 1
+        other_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        other_choice.presentation = {"state": "ready", "source": "fallback_raw"}
+        other_choice.save(update_fields=["status", "source_revision", "answer", "presentation"])
+        earlier_choices = [first_choice]
+        for source_revision in range(2, 7):
+            earlier_choices.append(V3ChoiceRequest.objects.create(
+                run=run, person=first_guest, source_revision=source_revision,
+                packet=first_choice.packet, status=V3ChoiceRequest.Status.APPLIED,
+                answer={"answer": {"option_id": "meal:standard"}},
+            ))
+
+        next_first = freeze_guest_choice(run.pk, first_guest.pk)
+        next_first.source_revision = 7
+        next_first.save(update_fields=["source_revision"])
+        next_other = freeze_guest_choice(run.pk, other_guest.pk)
+        next_other.source_revision = 7
+        next_other.save(update_fields=["source_revision"])
+        run.revision = 7
+        run.save(update_fields=["revision"])
+
+        first_history = _recent_history(next_first)
+        other_history = _recent_history(next_other)
+        self.assertEqual(len(first_history), 5)
+        self.assertEqual(len(other_history), 1)
+        self.assertEqual([item.id for item in first_history],
+                         [f"choice:{choice.pk}" for choice in earlier_choices[1:]])
+        self.assertEqual(other_history[0].id, f"choice:{other_choice.pk}")
+        self.assertEqual(first_history[0].selected_option_label,
+                         "Go to the restaurant for the standard meal")
+        self.assertEqual(first_history[0].simulation_time, first_choice.packet["simulation_time"])
+        current_facts = narrator_input(DecisionPacket.model_validate(next_first.packet))
+        current_facts.recent_history = first_history
+        payload = narrator_payload(current_facts)
+        self.assertEqual([item["id"] for item in payload["recent_history"]],
+                         [f"choice:{choice.pk}" for choice in earlier_choices[1:]])
+        self.assertEqual(payload["recent_history"][0]["selected_option_label"],
+                         "Go to the restaurant for the standard meal")
+        self.assertNotIn(f"choice:{other_choice.pk}",
+                         [item["id"] for item in payload["recent_history"]])
+
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        qwen_inputs = []
+
+        def narrate(facts):
+            qwen_inputs.append(narrator_payload(facts))
+            return {
+                "done": True,
+                "done_reason": "stop",
+                "response": json.dumps({
+                    "scene": "You are considering another meal decision in your room.",
+                    "knowledge": [],
+                    "options": [{"id": option.id, "description": option.label}
+                                for option in facts.options],
+                    "question": "What do you do?",
+                }),
+            }
+
+        try:
+            with patch("world.v3.presentation.request_scene", side_effect=narrate):
+                scene = presentation_for(next_first.pk, owner.owner_id, owner.generation)
+        finally:
+            owner.close()
+        self.assertIsNotNone(scene)
+        self.assertEqual(scene.count("Earlier, you chose:"), 5)
+        saved_scene = V3ChoiceRequest.objects.get(pk=next_first.pk).presentation
+        self.assertEqual(saved_scene["source"], "qwen")
+        self.assertEqual([item["id"] for item in qwen_inputs[0]["recent_history"]],
+                         [f"choice:{choice.pk}" for choice in earlier_choices[1:]])
+        self.assertTrue(all(
+            item["selected_option_label"] == "Go to the restaurant for the standard meal"
+            for item in qwen_inputs[0]["recent_history"]
+        ))
+
+    def test_versioned_v3_choice_records_provider_post_and_answer_on_one_choice_invocation(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import (
+            finish_current_submission, start_current_submission,
+        )
+
+        run = create_run(HotelStart("choice-ledger", 64800, 1, 4, 1), HotelSettings(seed=281))
+        run.provider = "scripted"
+        run.provider_attempt_contract_version = 2
+        run.save(update_fields=["provider", "provider_attempt_contract_version"])
+        guest = run.people.get(code="guest-001")
+        packet = valid_d1_packet().model_dump(mode="json")
+        packet["person"]["id"] = guest.code
+        packet["simulation_time"] = run.simulation_time
+        frozen = freeze_choice(run.pk, guest.pk, packet)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+
+        async def recorded_choice(_provider, _packet):
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            self.assertIsNotNone(submission_id)
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED, elapsed_ms=7,
+            )
+            answer = ChoiceAnswer(
+                request_id=_packet.request_id, option_id="eat", provider="system_one",
+            )
+            return answer, {"requested_provider": "scripted", "attempts": []}
+
+        try:
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "0"}), \
+                    patch("world.v3.choices._choose", side_effect=recorded_choice):
+                resolved = resolve_frozen_choice(
+                    frozen.pk, owner_id=owner.owner_id,
+                    fencing_generation=owner.generation,
+                )
+        finally:
+            owner.close()
+
+        invocation = ProviderInvocation.objects.get(v3_choice_request=frozen)
+        submissions = list(invocation.submissions.order_by("ordinal"))
+        self.assertEqual(invocation.status, ProviderInvocation.Status.COMPLETED)
+        self.assertTrue(invocation.answer_persisted)
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(submissions[0].task, ProviderSubmission.Task.PERSON_DECISION)
+        self.assertEqual(submissions[0].status, ProviderSubmission.Status.ANSWERED)
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+
+    def test_historical_v2_run_remains_readable_but_cannot_reenter_execution(self):
+        run = Run.objects.create(seed=81, scenario="historical-storm")
+
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="historical-v2-advance",
+        )
+        resolve = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="historical-v2-resolve",
+        )
+
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(detail.json()["id"], run.pk)
+        self.assertEqual(advance.status_code, 409, advance.json())
+        self.assertEqual(advance.json()["error"], "historical_run_read_only")
+        self.assertEqual(resolve.status_code, 409, resolve.json())
+        self.assertEqual(resolve.json()["error"], "historical_run_read_only")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_declared_rota_proves_qualified_coverage_across_both_shifts_and_breaks(self):
+        validate_cook_coverage(COOK_ROTA)
+        for second in range(0, 86_400, 60):
+            self.assertGreaterEqual(cook_coverage_at(COOK_ROTA, second), 1, second)
+
+    def test_v3_choice_freezes_owner_packet_and_persists_scripted_d1_answer(self):
+        run = create_run(HotelStart("choice-test", 64800, 1, 4, 1), HotelSettings(seed=18))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        packet = valid_d1_packet().model_dump(mode="json")
+        packet["person"]["id"] = guest.code
+        packet["simulation_time"] = run.simulation_time
+
+        frozen = freeze_choice(run.pk, guest.pk, packet)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            resolved = resolve_frozen_choice(
+                frozen.pk, owner_id=owner.owner_id, fencing_generation=owner.generation,
+            )
+        finally:
+            owner.close()
+
+        self.assertEqual(resolved.status, V3ChoiceRequest.Status.ANSWERED)
+        self.assertEqual(resolved.packet, packet)
+        self.assertIn(resolved.answer["answer"]["option_id"], {"eat", "drink_water"})
+
+    def test_v3_choice_answer_is_rejected_and_marked_stale_after_run_revision_changes(self):
+        run = create_run(HotelStart("stale-choice-test", 64800, 1, 4, 1), HotelSettings(seed=19))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        packet = valid_d1_packet().model_dump(mode="json")
+        packet["person"]["id"] = guest.code
+        packet["simulation_time"] = run.simulation_time
+        frozen = freeze_choice(run.pk, guest.pk, packet)
+        Run.objects.filter(pk=run.pk).update(revision=run.revision + 1)
+
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch.dict("os.environ", {"V3_SCENE_ENABLED": "0"}), \
+                    self.assertRaisesMessage(DecisionError, "Choice source changed"):
+                resolve_frozen_choice(
+                    frozen.pk, owner_id=owner.owner_id, fencing_generation=owner.generation,
+                )
+        finally:
+            owner.close()
+
+        frozen.refresh_from_db()
+        self.assertEqual(frozen.status, V3ChoiceRequest.Status.STALE)
+        self.assertIsNone(frozen.answer)
+
+    def test_declared_start_persists_v3_identity_and_effective_settings_without_v2_rows(self):
+        start = HotelStart(
+            code="first-hotel-test", start_time=64800,
+            guest_count=4, cook_count=4, housekeeper_count=1,
+        )
+        settings = HotelSettings(
+            meal_preparation_seconds=720, room_cleaning_seconds=900,
+            restaurant_tables=3, seed=481,
+        )
+
+        run = create_run(start, settings)
+        run.refresh_from_db()
+
+        self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
+        self.assertEqual(run.simulation_time, start.start_time)
+        self.assertEqual(run.seed, settings.seed)
+        self.assertEqual(run.v3_configuration["start"]["guest_count"], 4)
+        self.assertEqual(
+            run.v3_configuration["effective_settings"]["restaurant_tables"], 3,
+        )
+        self.assertEqual(run.people.filter(role=Person.Role.GUEST).count(), 4)
+        self.assertEqual(run.v3_guest_room_assignments.count(), 4)
+        self.assertEqual(run.v3_housekeeping_obligations.count(), 4)
+        self.assertEqual(run.people.filter(job_code="cook").count(), 4)
+        self.assertEqual(
+            set(run.people.filter(job_code="cook").values_list("staff_schedule_code", flat=True)),
+            {"day_cook_early", "day_cook_late", "overnight_cook_early", "overnight_cook_late"},
+        )
+        self.assertEqual(run.people.filter(job_code="housekeeper").count(), 1)
+        self.assertEqual(run.locations.count(), 8)
+        self.assertGreater(run.connections.count(), 0)
+        self.assertEqual(run.restaurant_tables.count(), 3)
+        self.assertEqual(run.locations.filter(code="kitchen").count(), 1)
+        self.assertFalse(Boundary.objects.filter(run=run).exists())
+
+    def test_v3_creation_route_uses_declared_contract(self):
+        response = self.client.post(
+            reverse("runs:create-v3"),
+            data=json.dumps({
+                "start": {
+                    "code": "api-hotel", "start_time": 70000,
+                    "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
+                },
+                "settings": {"seed": 712, "restaurant_tables": 2},
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
+        self.assertEqual(run.simulation_time, 70000)
+        self.assertEqual(run.people.count(), 9)
+        self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
+        self.assertEqual(run.v3_guest_room_assignments.count(), 2)
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertEqual(detail.json()["execution_version"], Run.ExecutionVersion.V3)
+        self.assertEqual(detail.json()["people"][0]["location_id"], "lobby")
+        self.assertEqual(len(detail.json()["locations"]), run.locations.count())
+        self.assertTrue(all("door" in connection for connection in detail.json()["connections"]))
+
+    def test_v3_creation_rejects_boolean_table_count(self):
+        response = self.client.post(
+            reverse("runs:create-v3"),
+            data=json.dumps({
+                "start": {"code": "boolean-table-count", "start_time": 70000,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 712, "restaurant_tables": True},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Run.objects.filter(v3_configuration__start__code="boolean-table-count").count(), 0)
+
+
+class V3RestaurantTests(TestCase):
+    def setUp(self):
+        self.run = create_run(
+            HotelStart("restaurant-test", 79200, 2, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=98),
+        )
+        self.guests = list(self.run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        self.cook = self.run.people.filter(
+            job_code="cook", staff_schedule_code="overnight_cook_early",
+        ).first()
+        self.first = arrive(self.run.pk, self.guests[0].pk, 79200, 30)
+        self.waiter = arrive(self.run.pk, self.guests[1].pk, 79200, 100)
+
+    def test_declared_arriving_guest_can_choose_the_single_standard_meal_at_any_hour(self):
+        run = create_run(
+            HotelStart("all-day-restaurant-choice", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=98),
+        )
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        self.assertEqual(
+            {option["id"] for option in choice.packet["options"]},
+            {"meal:standard", "defer:hunger"},
+        )
+        self.assertEqual(choice.packet["meal_service_windows"], {})
+        self.assertNotIn("meal_service_window", choice.packet["terms"])
+        self.assertNotIn("meal_service_schedule", choice.packet["terms"])
+        self.assertFalse(any(key.startswith("party_meal") or key == "party_roster"
+                             for key in choice.packet["terms"]))
+        self.assertIsNone(choice.packet["options"][0]["service_window"])
+
+    def test_guest_profile_is_seeded_bounded_and_drives_its_own_choice_packet(self):
+        run = create_run(
+            HotelStart("individual-hunger-profile", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=9901),
+        )
+        guest = run.people.get(role=Person.Role.GUEST)
+
+        self.assertGreaterEqual(guest.hunger_growth_per_hour, Decimal("0.04000"))
+        self.assertLessEqual(guest.hunger_growth_per_hour, Decimal("0.07000"))
+        self.assertGreaterEqual(guest.hunger_tolerance, Decimal("0.250"))
+        self.assertLessEqual(guest.hunger_tolerance, Decimal("0.550"))
+        self.assertEqual(guest.hunger, Decimal("0.000"))
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        self.assertEqual(
+            choice.packet["person"]["pressure_tolerances"]["hunger"],
+            float(guest.hunger_tolerance),
+        )
+        self.assertEqual(
+            choice.packet["person"]["needs"]["hunger"],
+            float(effective_hunger(guest.hunger, guest.hunger_growth_remainder)),
+        )
+        self.assertEqual(
+            choice.packet["pressure_definitions"]["hunger"]["offers_at"],
+            float(guest.hunger_tolerance),
+        )
+        self.assertEqual(
+            choice.packet["pressure_definitions"]["hunger"]["growth_per_hour"],
+            float(guest.hunger_growth_per_hour),
+        )
+        self.assertEqual(
+            {option["id"] for option in choice.packet["options"]},
+            {"meal:standard", "defer:hunger"},
+        )
+        self.assertEqual(profile_for(9901, guest.code).growth_per_hour,
+                         guest.hunger_growth_per_hour)
+        self.assertEqual(profile_for(9901, guest.code).tolerance, guest.hunger_tolerance)
+        self.assertIn("pressure_tolerances", choice.packet["person"])
+        body, criteria = build_decision_body(
+            DecisionPacket.model_validate(choice.packet), "test-model",
+        )
+        instructions = body["questions"][choice.packet["request_id"]]["instructions"]
+        self.assertIn("active goal", instructions)
+        self.assertNotIn("staff break", instructions)
+        self.assertNotIn("Meal service window", criteria["meal:standard"])
+
+    def test_seeded_people_cross_tolerance_independently_and_growth_is_partition_exact(self):
+        run = create_run(
+            HotelStart("hunger-crossing-boundaries", 0, 4, 4, 1),
+            HotelSettings(seed=1782),
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        crossings = [next_guest_hunger_boundary(person, 0) for person in guests]
+        self.assertTrue(all(crossing is not None for crossing in crossings))
+        self.assertGreater(len(set(crossings)), 1)
+        person = guests[0]
+        one_hour = grow_hunger(Decimal("0"), 0, person.hunger_growth_per_hour, 3600)
+        split = (Decimal("0"), 0)
+        for _ in range(60):
+            split = grow_hunger(*split, person.hunger_growth_per_hour, 60)
+        self.assertEqual(split, one_hour)
+        self.assertEqual(
+            effective_hunger(*split),
+            Decimal(one_hour[0]) + Decimal(one_hour[1]) / Decimal(360_000_000),
+        )
+
+    def test_guest_deferral_schedules_later_reconsideration_without_same_time_loop(self):
+        run = create_run(
+            HotelStart("hunger-deferral-review", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=332),
+        )
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "defer:hunger"}}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, order, result = apply_guest_choice(choice.pk)
+
+        guest.refresh_from_db()
+        review_at = guest.pressure_deferrals["hunger"]["review_at"]
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertIsNone(order)
+        self.assertGreater(review_at, run.simulation_time)
+        self.assertEqual(result["deferred_until"], review_at)
+        self.assertEqual(
+            next_guest_hunger_boundary(guest, run.simulation_time), review_at,
+        )
+
+    def test_hunger_crossing_is_an_advance_boundary_when_no_service_timer_is_due(self):
+        run = create_run(
+            HotelStart("hunger-only-boundary", 0, 1, 4, 1),
+            HotelSettings(seed=177),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        from world.v3.hunger import next_staff_hunger_boundary
+        crossing = min(
+            boundary for boundary in (
+                next_guest_hunger_boundary(guest, run.simulation_time),
+                *(next_staff_hunger_boundary(staff, run.simulation_time)
+                  for staff in run.people.filter(role=Person.Role.STAFF)),
+            ) if boundary is not None
+        )
+        self.assertIsNotNone(crossing)
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            accepted = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-only-advance",
+            )
+            self.assertEqual(accepted.status_code, 202, accepted.json())
+            self.assertTrue(worker.run_once())
+            run.refresh_from_db()
+            guest.refresh_from_db()
+            self.assertEqual(run.simulation_time, crossing)
+            from world.v3.hunger import staff_hunger_choice_due
+            self.assertTrue(any(
+                (staff_hunger_choice_due(person, run.simulation_time)
+                 if person.role == Person.Role.STAFF
+                 else person.hunger >= person.hunger_tolerance)
+                for person in run.people.filter(role__in=(Person.Role.GUEST, Person.Role.STAFF))
+            ))
+            resolve = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-crossing-choice",
+            )
+            self.assertEqual(resolve.status_code, 202, resolve.json())
+        finally:
+            worker.close()
+
+    def test_hunger_pressure_is_not_applied_again_when_owner_reconstructs_after_crossing(self):
+        run = create_run(
+            HotelStart("hunger-crossing-recovery", 0, 2, 4, 1),
+            HotelSettings(seed=1771),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        from world.v3.hunger import next_staff_hunger_boundary
+        crossing = min(
+            boundary for boundary in (
+                *(next_guest_hunger_boundary(guest, 0) for guest in guests),
+                *(next_staff_hunger_boundary(staff, 0)
+                  for staff in run.people.filter(role=Person.Role.STAFF)),
+            ) if boundary is not None
+        )
+        advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-recovery-boundary",
+        )
+        self.assertEqual(advance.status_code, 202, advance.json())
+        first_owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(first_owner.run_once())
+        finally:
+            first_owner.close()
+
+        run.refresh_from_db()
+        durable_hunger = {
+            person.pk: (person.hunger, person.hunger_growth_remainder)
+            for person in run.people.filter(role__in=(Person.Role.GUEST, Person.Role.STAFF)).order_by("code")
+        }
+        self.assertEqual(run.simulation_time, crossing)
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            accepted = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="hunger-recovery-choice",
+            )
+            self.assertEqual(accepted.status_code, 202, accepted.json())
+            self.assertTrue(replacement.run_once())
+            self.assertIsNotNone(replacement.runtime)
+        finally:
+            replacement.close()
+
+        observed_hunger = {
+            person.pk: (person.hunger, person.hunger_growth_remainder)
+            for person in run.people.filter(role__in=(Person.Role.GUEST, Person.Role.STAFF)).order_by("code")
+        }
+        self.assertEqual(observed_hunger, durable_hunger)
+
+    def test_guest_d1_choice_travels_to_seating_then_cook_choice_and_meal_keep_one_environment(self):
+        run = create_run(
+            HotelStart("worker-guest-arrival", 68400, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=224),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        self.assertNotEqual(guest.location.code, "restaurant")
+
+        choice = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-guest-arrival",
+        )
+        self.assertEqual(choice.status_code, 202, choice.json())
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+            environment = worker.runtime.env
+            guest.refresh_from_db()
+            order = V3RestaurantOrder.objects.get(person=guest)
+            self.assertEqual(guest.location_id, guest.v3_room_assignment.room_id)
+            self.assertEqual(order.status, V3RestaurantOrder.Status.TRAVELLING)
+            self.assertEqual(order.arrival_due_at, run.simulation_time + 60)
+
+            arrival = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-guest-arrival-boundary",
+            )
+            self.assertEqual(arrival.status_code, 202, arrival.json())
+            self.assertTrue(worker.run_once())
+            guest.refresh_from_db()
+            order.refresh_from_db()
+            self.assertEqual(guest.location.code, "restaurant")
+            self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+            self.assertIsNotNone(order.table_id)
+            self.assertGreaterEqual(guest.hunger, guest.hunger_tolerance)
+
+            cook_choice = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-cook-after-guest-arrival",
+            )
+            self.assertEqual(cook_choice.status_code, 202, cook_choice.json())
+            self.assertTrue(worker.run_once())
+            self.assertIs(worker.runtime.env, environment)
+            cook_request = V3ChoiceRequest.objects.get(
+                run=run, person__job_code="cook", status=V3ChoiceRequest.Status.APPLIED,
+            )
+            cook_packet = DecisionPacket.model_validate(cook_request.packet)
+            cook_body, _ = build_decision_body(cook_packet, "test-model")
+            cook_instructions = cook_body["questions"][cook_packet.request_id]["instructions"]
+            self.assertIn("active goal", cook_instructions)
+            self.assertNotIn("Use each option's stated service window", cook_instructions)
+            self.assertEqual(cook_packet.meal_service_windows, {})
+            self.assertNotIn("meal_service_window", cook_packet.terms)
+            cook_work = run.events.get(
+                person=cook_request.person, kind="v3.kitchen.work_accepted",
+            )
+            self.assertEqual(cook_work.payload["choice_request_id"], cook_request.pk)
+            advance = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-meal-completion",
+            )
+            self.assertEqual(advance.status_code, 202, advance.json())
+            self.assertTrue(worker.run_once())
+            order.refresh_from_db()
+            guest.refresh_from_db()
+            self.assertEqual(order.status, V3RestaurantOrder.Status.READY)
+            self.assertGreaterEqual(guest.hunger, guest.hunger_tolerance)
+            hunger_before_eating = guest.hunger
+            eat = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-guest-eat-ready-meal",
+            )
+            self.assertEqual(eat.status_code, 202, eat.json())
+            self.assertTrue(worker.run_once())
+            order.refresh_from_db()
+            guest.refresh_from_db()
+            self.assertEqual(order.status, V3RestaurantOrder.Status.SERVED)
+            self.assertEqual(order.meal_outcome, "consumed")
+            self.assertLess(guest.hunger, hunger_before_eating)
+            self.assertIs(worker.runtime.env, environment)
+            self.assertEqual(order.person_id, guest.pk)
+            meal_events = list(run.events.filter(person=guest).order_by("sequence"))
+            self.assertEqual(
+                [event.kind for event in meal_events],
+                ["v3.restaurant.meal_chosen", "v3.restaurant.guest_arrived",
+                 "v3.restaurant.guest_seated", "v3.kitchen.preparation_started",
+                 "v3.kitchen.preparation_settled", "v3.restaurant.meal_consumed"],
+            )
+            self.assertEqual(
+                [event.causal_event_sequence for event in meal_events[1:]],
+                [event.sequence for event in meal_events[:-1]],
+            )
+            applied_choice = V3ChoiceRequest.objects.filter(
+                run=run, person=guest, status=V3ChoiceRequest.Status.APPLIED,
+            ).order_by("created_at").first()
+            self.assertEqual(meal_events[0].payload["choice_request_id"], applied_choice.pk)
+            self.assertEqual(order.choice_request_id, applied_choice.pk)
+            retained = worker.runtime.env is environment and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        self.assertTrue(retained)
+
+    def test_guest_departure_during_preparation_preserves_due_time_and_discards_meal(self):
+        run = create_run(
+            HotelStart("worker-guest-departure", 68400, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=225),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            guest.hunger, guest.fatigue = 1.0, 0.1
+            guest.save(update_fields=["hunger", "fatigue"])
+            arrival = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-arrival",
+            )
+            self.assertEqual(arrival.status_code, 202, arrival.json())
+            self.assertTrue(worker.run_once())
+            order = V3RestaurantOrder.objects.get(person=guest)
+            travel = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-arrived",
+            )
+            self.assertEqual(travel.status_code, 202, travel.json())
+            self.assertTrue(worker.run_once())
+
+            cook = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-cook",
+            )
+            self.assertEqual(cook.status_code, 202, cook.json())
+            self.assertTrue(worker.run_once())
+            environment = worker.runtime.env
+            order.refresh_from_db()
+            original_due_at = order.preparation_due_at
+            table_id = order.table_id
+
+            departure = self.client.post(
+                reverse("runs:resolve", args=[run.pk]),
+                data=json.dumps({"action": "restaurant_departure", "order_id": order.pk,
+                                 "person_id": guest.pk}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-leave",
+            )
+            self.assertEqual(departure.status_code, 202, departure.json())
+            self.assertTrue(worker.run_once())
+            order.refresh_from_db()
+            guest.refresh_from_db()
+            self.assertIsNone(order.table_id)
+            self.assertEqual(guest.location_id, guest.v3_room_assignment.room_id)
+            self.assertEqual(order.preparation_due_at, original_due_at)
+
+            advance = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-departure-finish",
+            )
+            self.assertEqual(advance.status_code, 202, advance.json())
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime.env is environment and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.DISCARDED)
+        self.assertEqual(order.meal_outcome, "unclaimed")
+        self.assertEqual(order.preparation_due_at, original_due_at)
+        self.assertNotEqual(table_id, None)
+        self.assertTrue(retained)
+
+    def test_worker_burns_at_original_due_when_responsible_cook_is_absent(self):
+        run = create_run(
+            HotelStart("worker-absent-cook", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=226),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 600)
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            choice = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-absent-cook-choice",
+            )
+            self.assertEqual(choice.status_code, 202, choice.json())
+            self.assertTrue(worker.run_once())
+            order.refresh_from_db()
+            cook = Person.objects.get(pk=order.cook_id)
+            original_due_at = order.preparation_due_at
+            cook.location = run.locations.get(code="lobby")
+            cook.save(update_fields=["location"])
+
+            advance = self.client.post(
+                reverse("runs:advance", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-absent-cook-finish",
+            )
+            self.assertEqual(advance.status_code, 202, advance.json())
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        order.refresh_from_db()
+        self.assertEqual(order.preparation_due_at, original_due_at)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(order.meal_outcome, "burned")
+
+    def test_replacement_owner_restores_guest_travel_due_from_sql(self):
+        run = create_run(
+            HotelStart("worker-guest-travel-recovery", 68400, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=227),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-travel-recovery-choice",
+        )
+        self.assertEqual(choice.status_code, 202, choice.json())
+        first_owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(first_owner.run_once())
+        finally:
+            first_owner.close()
+
+        order = V3RestaurantOrder.objects.get(person=guest)
+        original_arrival_due = order.arrival_due_at
+        advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-travel-recovery-advance",
+        )
+        self.assertEqual(advance.status_code, 202, advance.json())
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+        finally:
+            replacement.close()
+
+        order.refresh_from_db()
+        guest.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(order.arrival_due_at, None)
+        self.assertEqual(order.arrived_at, original_arrival_due)
+        self.assertEqual(run.simulation_time, original_arrival_due)
+        self.assertEqual(guest.location.code, "restaurant")
+        self.assertGreaterEqual(guest.hunger, guest.hunger_tolerance)
+
+    def test_fifo_waiter_wins_table_released_at_exact_patience_deadline(self):
+        self.assertEqual(self.first.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.WAITING)
+        self.waiter.patience_deadline = 79210
+        self.waiter.save(update_fields=["patience_deadline"])
+
+        allocated = leave(self.first.pk, 79210)
+
+        self.waiter.refresh_from_db()
+        self.assertEqual(allocated, [self.waiter.pk])
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
+
+    def test_worker_expires_waiter_to_room_at_patience_deadline(self):
+        self.assertEqual(self.first.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.WAITING)
+        response = self.client.post(
+            reverse("runs:advance", args=[self.run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-wait-expiry-boundary",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        self.run.refresh_from_db()
+        self.waiter.refresh_from_db()
+        self.assertEqual(self.run.simulation_time, self.waiter.patience_deadline)
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.RETURNING)
+        self.assertGreaterEqual(self.waiter.arrival_due_at, self.run.simulation_time)
+        expired = self.run.events.get(kind="v3.restaurant.wait_expired", person=self.waiter.person)
+        self.assertEqual(expired.payload["return_due_at"], self.waiter.arrival_due_at)
+
+    def test_due_cook_absence_releases_table_before_simultaneous_guest_arrival(self):
+        from world.v3.restaurant import begin_restaurant_journey
+
+        run = create_run(
+            HotelStart("simultaneous-arrival-and-table-release", 79200, 2, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=102),
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        arriving = begin_restaurant_journey(
+            run.pk, guests[1].pk, run.simulation_time,
+            patience_seconds=600, meal_choice="standard",
+        )
+        seated = arrive(run.pk, guests[0].pk, run.simulation_time, 600)
+        guests[0].location = run.locations.get(code="restaurant")
+        guests[0].save(update_fields=["location"])
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        cooking = start_preparation(seated.pk, cook.pk, run.simulation_time, 60)
+        cook.location = run.locations.get(code="lobby")
+        cook.save(update_fields=["location"])
+        self.assertEqual(arriving.arrival_due_at, cooking.preparation_due_at)
+        self.assertLess(arriving.arrival_order, cooking.arrival_order)
+        response = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-simultaneous-arrival-release",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        cooking.refresh_from_db()
+        arriving.refresh_from_db()
+        self.assertEqual(run.simulation_time, cooking.preparation_due_at)
+        self.assertEqual(cooking.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(arriving.status, V3RestaurantOrder.Status.SEATED)
+        self.assertIsNotNone(arriving.table_id)
+
+    def test_eating_ready_meal_releases_table_to_fifo_waiter(self):
+        from world.v3.choices import apply_ready_meal_choice, freeze_ready_meal_choice
+
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        self.first.status = V3RestaurantOrder.Status.READY
+        self.first.save(update_fields=["status"])
+        choice = freeze_ready_meal_choice(self.run.pk, guest.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"consume:{self.first.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+
+        apply_ready_meal_choice(choice.pk)
+
+        self.waiter.refresh_from_db()
+        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
+        self.assertIsNotNone(self.waiter.table_id)
+        consumed = self.run.events.get(kind="v3.restaurant.meal_consumed", person=guest)
+        seated = self.run.events.get(kind="v3.restaurant.guest_seated", person=self.waiter.person)
+        self.assertLess(consumed.sequence, seated.sequence)
+
+    def test_full_table_arrival_requires_a_diner_wait_or_leave_choice(self):
+        from world.v3.choices import apply_guest_choice, freeze_restaurant_wait_choice
+        from world.v3.restaurant import arrive_from_travel, begin_restaurant_journey
+
+        run = create_run(
+            HotelStart("restaurant-full-table-choice", 79200, 2, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=99),
+        )
+        diners = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        arrive(run.pk, diners[0].pk, run.simulation_time, 600)
+        travel = begin_restaurant_journey(
+            run.pk, diners[1].pk, run.simulation_time,
+            patience_seconds=600, meal_choice="standard",
+        )
+
+        arrived = arrive_from_travel(travel.pk, travel.arrival_due_at)
+
+        self.assertEqual(arrived.status, "wait_choice")
+        self.assertIsNone(arrived.table_id)
+        run.simulation_time = arrived.arrived_at
+        run.save(update_fields=["simulation_time"])
+        choice = freeze_restaurant_wait_choice(run.pk, arrived.pk)
+        self.assertEqual(
+            {option["id"] for option in choice.packet["options"]},
+            {f"wait:{arrived.pk}", f"leave:{arrived.pk}"},
+        )
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"wait:{arrived.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, accepted, _ = apply_guest_choice(choice.pk)
+
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(accepted.status, V3RestaurantOrder.Status.WAITING)
+        self.assertEqual(accepted.arrived_at, run.simulation_time)
+        self.assertEqual(accepted.patience_deadline, run.simulation_time + 600)
+        self.assertEqual(accepted.wait_choice_request_id, choice.pk)
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            snapshot = collect_runtime_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+        self.assertIn((accepted.pk, accepted.patience_deadline), snapshot.restaurant_timers)
+
+    def test_full_table_leave_choice_returns_guest_at_original_travel_due(self):
+        from world.v3.choices import apply_guest_choice, freeze_restaurant_wait_choice
+        from world.v3.restaurant import arrive_from_travel, begin_restaurant_journey
+        from world.v3.restaurant_runtime import restore_restaurant_timers
+
+        run = create_run(
+            HotelStart("restaurant-full-table-leave", 79200, 2, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=100),
+        )
+        diners = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        arrive(run.pk, diners[0].pk, run.simulation_time, 600)
+        travel = begin_restaurant_journey(
+            run.pk, diners[1].pk, run.simulation_time,
+            patience_seconds=600, meal_choice="standard",
+        )
+        order = arrive_from_travel(travel.pk, travel.arrival_due_at)
+        run.simulation_time = order.arrived_at
+        run.save(update_fields=["simulation_time"])
+        choice = freeze_restaurant_wait_choice(run.pk, order.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"leave:{order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, returning, _ = apply_guest_choice(choice.pk)
+
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(returning.status, V3RestaurantOrder.Status.RETURNING)
+        self.assertEqual(returning.arrival_due_at, order.arrived_at + 60)
+        self.assertEqual(returning.wait_choice_request_id, choice.pk)
+        runtime = RunRuntime(
+            RunIdentity(run.pk, run.revision + 1, str(uuid4()), 1), run.simulation_time,
+        )
+        restore_restaurant_timers(runtime, Run.objects.get(pk=run.pk))
+        self.assertEqual(runtime.env.peek(), returning.arrival_due_at)
+        run.refresh_from_db()
+        run.simulation_time = returning.arrival_due_at
+        run.save(update_fields=["simulation_time"])
+
+        arrived = arrive_from_travel(returning.pk, returning.arrival_due_at)
+
+        self.assertEqual(arrived.status, V3RestaurantOrder.Status.LEFT)
+        self.assertEqual(arrived.person.location_id, arrived.person.v3_room_assignment.room_id)
+        event = run.events.get(kind="v3.restaurant.guest_returned_to_room", person=diners[1])
+        self.assertEqual(event.payload["choice_request_id"], choice.pk)
+
+    def test_preparation_settles_attended_outcome_at_original_due_time(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        self.assertEqual(started.preparation_due_at, 79215)
+
+        result = settle_preparation(started.pk, 79215, attended=True)
+
+        self.assertEqual(result.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(result.meal_outcome, "ready")
+
+    def test_departed_diner_does_not_burn_attended_preparation(self):
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        leave(started.pk, 79205)
+
+        result = settle_preparation(started.pk, 79215, attended=True)
+
+        self.assertEqual(result.status, V3RestaurantOrder.Status.DISCARDED)
+        self.assertEqual(result.meal_outcome, "unclaimed")
+        self.assertIsNone(result.table_id)
+        self.assertEqual(result.preparation_due_at, 79215)
+
+    def test_absent_cook_burns_meal_even_when_diner_is_present(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+
+        result = settle_preparation(started.pk, 79215, attended=False)
+
+        self.assertEqual(result.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(result.meal_outcome, "burned")
+
+    def test_cook_cannot_start_preparation_during_their_scheduled_break(self):
+        with self.assertRaises(RestaurantRuleError):
+            start_preparation(self.first.pk, self.cook.pk, 72000, 15)
+
+    def test_cook_d1_choice_is_frozen_resolved_and_applied_to_real_order(self):
+        run = create_run(
+            HotelStart("cook-choice-test", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=119),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 30)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="v3-cook-choice-resolve",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime is not None and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        prepared = V3RestaurantOrder.objects.get(pk=order.pk)
+        prepared.refresh_from_db()
+        choice = V3ChoiceRequest.objects.get(run=run, person=cook)
+        command = RunCommand.objects.get(command_id=response.json()["command_id"])
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(prepared.pk, order.pk)
+        self.assertEqual(prepared.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(prepared.cook_id, cook.pk)
+        self.assertEqual(prepared.preparation_due_at,
+                         run.simulation_time + run.meal_preparation_seconds)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result["prepared_order_id"], order.pk)
+        self.assertTrue(retained)
+
+
+    def test_worker_applies_saved_cook_answer_without_resubmitting_provider(self):
+        run = create_run(
+            HotelStart("cook-answer-recovery", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=120),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 30)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            answered = resolve_frozen_choice(
+                freeze_cook_choice(run.pk, cook.pk).pk,
+                owner_id=owner.owner_id, fencing_generation=owner.generation,
+            )
+        finally:
+            owner.close()
+        self.assertEqual(answered.status, V3ChoiceRequest.Status.ANSWERED)
+
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]), data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="v3-cook-choice-recover-answer",
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch("world.v3.worker.resolve_frozen_choice",
+                       side_effect=AssertionError("provider must not be called twice")):
+                self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        order.refresh_from_db()
+        self.assertEqual(response.status_code, 202, response.json())
+        self.assertEqual(order.status, V3RestaurantOrder.Status.PREPARING)
+
+    def test_cook_choice_is_staled_when_cook_leaves_before_application(self):
+        run = create_run(
+            HotelStart("stale-cook-choice", 79200, 1, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=121),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(code="guest-001")
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = arrive(run.pk, guest.pk, run.simulation_time, 30)
+        cook = run.people.get(staff_schedule_code="overnight_cook_early")
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            choice = resolve_frozen_choice(
+                freeze_cook_choice(run.pk, cook.pk).pk,
+                owner_id=owner.owner_id, fencing_generation=owner.generation,
+            )
+        finally:
+            owner.close()
+        cook.location = run.locations.get(code="lobby")
+        cook.save(update_fields=["location"])
+
+        with self.assertRaisesMessage(DecisionError, "cook, or diner changed"):
+            apply_cook_choice(choice.pk)
+
+        choice.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.STALE)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+
+    def test_preparation_timer_reconstructs_at_original_absolute_due_time(self):
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, "owner", 1), 79200)
+        restore_restaurant_timers(runtime, self.run)
+
+        runtime.advance_to(79214)
+        self.assertEqual(runtime.take_due_orders(79214), ())
+        runtime.advance_to(79215)
+        self.assertEqual(runtime.take_due_orders(79215), (started.pk,))
+
+    def test_due_preparation_and_exact_command_receipt_commit_under_fence(self):
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        owner = uuid4()
+        generation = acquire_run_lease(self.run.pk, owner)
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="v3-meal-boundary", kind=RunCommand.Kind.ADVANCE,
+        )
+        self.assertEqual(claim_next_run_command(self.run.pk, owner, generation).pk, command.pk)
+        runtime = RunRuntime(RunIdentity(self.run.pk, self.run.revision, str(owner), generation), 79200)
+        restore_restaurant_timers(runtime, self.run)
+        runtime.advance_to(79215)
+
+        result = commit_preparation_boundary(
+            self.run.pk, runtime, 79215, owner_id=owner,
+            fencing_generation=generation, command_id=command.pk,
+        )
+
+        started.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(result["settled_orders"], [started.pk])
+        self.assertEqual(started.status, V3RestaurantOrder.Status.BURNED)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result, result)
+        self.assertEqual(runtime.identity.revision, result["revision"])
+
+    def test_advance_api_and_worker_commit_v3_preparation_boundary(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        response = self.client.post(
+            reverse("runs:advance", args=[self.run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-worker-advance",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        command_id = response.json()["command_id"]
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime is not None and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        self.run.refresh_from_db()
+        command = RunCommand.objects.get(command_id=command_id)
+        self.first.refresh_from_db()
+        self.assertEqual(self.run.simulation_time, 79215)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(self.first.status, V3RestaurantOrder.Status.READY)
+        self.assertTrue(retained)
+
+    def test_advance_api_rejects_when_a_guest_choice_is_due(self):
+        run = create_run(HotelStart("api-advance-over-choice", 79200, 1, 4, 1),
+                         HotelSettings(seed=1201))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+
+        response = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-advance-over-choice",
+        )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "person_choice_due")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_worker_rejects_queued_advance_when_a_guest_choice_is_due(self):
+        run = create_run(HotelStart("worker-advance-over-choice", 79200, 1, 4, 1),
+                         HotelSettings(seed=1202))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-worker-advance-over-choice",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(run.simulation_time, 79200)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "person_choice_due")
+
+    def test_boundary_commit_rechecks_choice_due_after_worker_admission(self):
+        run = create_run(HotelStart("commit-advance-over-choice", 79200, 2, 4, 1),
+                         HotelSettings(restaurant_tables=1, seed=1203))
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        guests[0].location = run.locations.get(code="restaurant")
+        guests[0].save(update_fields=["location"])
+        order = arrive(run.pk, guests[0].pk, run.simulation_time, 60)
+        start_preparation(order.pk, run.people.get(staff_schedule_code="overnight_cook_early").pk,
+                          run.simulation_time, 15)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-commit-race-choice", kind=RunCommand.Kind.ADVANCE,
+        )
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk, command.pk)
+        runtime = RunRuntime(
+            RunIdentity(run.pk, run.revision, str(owner), generation, run.decision_state_version),
+            run.simulation_time,
+        )
+        from world.v3 import worker as v3_worker
+        from world.v3.persistence import commit_preparation_boundary as actual_commit
+
+        def cross_choice_before_commit(*args, **kwargs):
+            guest = Person.objects.get(pk=guests[1].pk)
+            guest.hunger = guest.hunger_tolerance
+            guest.save(update_fields=["hunger"])
+            return actual_commit(*args, **kwargs)
+
+        with patch.object(v3_worker, "commit_preparation_boundary",
+                          side_effect=cross_choice_before_commit):
+            with self.assertRaisesMessage(DecisionError, "Resolve the available v3 person choice"):
+                v3_worker.advance_one(
+                    run, runtime=runtime, owner_id=owner,
+                    fencing_generation=generation, command_id=command.pk,
+                )
+
+        run.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(run.simulation_time, 79200)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.PREPARING)
+
+    def test_replacement_owner_reconstructs_interrupted_preparation_timer(self):
+        guest = self.guests[0]
+        guest.location = self.run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        started = start_preparation(self.first.pk, self.cook.pk, 79200, 15)
+        command, _ = submit_run_command(
+            self.run.pk, idempotency_key="v3-recovery-advance", kind=RunCommand.Kind.ADVANCE,
+        )
+        first_owner = uuid4()
+        first_worker = RunRuntimeWorker(
+            self.run.pk, owner_id=first_owner, heartbeat_seconds=60,
+        )
+        try:
+            claimed = claim_next_run_command(self.run.pk, first_owner, first_worker.generation)
+            self.assertEqual(claimed.pk, command.pk)
+            first_worker.runtime = RunRuntime(
+                RunIdentity(self.run.pk, self.run.revision, str(first_owner), first_worker.generation),
+                self.run.simulation_time,
+            )
+            restore_restaurant_timers(first_worker.runtime, self.run)
+            first_worker.runtime.advance_to(79210)
+        finally:
+            first_worker.close()
+
+        replacement = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+            retained = replacement.runtime is not None and not replacement.runtime.invalidated
+        finally:
+            replacement.close()
+
+        self.run.refresh_from_db()
+        started.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(self.run.simulation_time, 79215)
+        self.assertEqual(started.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.owner_generation, replacement.generation)
+        self.assertEqual(command.result["settled_orders"], [started.pk])
+        self.assertTrue(retained)
+
+
+class V3HousekeepingTests(TestCase):
+    def setUp(self):
+        self.start_at = 8 * 3600
+        self.run = create_run(
+            HotelStart("housekeeping-visit-test", self.start_at, 1, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=212),
+        )
+        self.run.provider = "scripted"
+        self.run.save(update_fields=["provider"])
+        self.housekeeper = self.run.people.get(job_code="housekeeper")
+        self.housekeeper.location = self.run.locations.get(code="lobby")
+        self.housekeeper.save(update_fields=["location"])
+        self.guest = self.run.people.get(role=Person.Role.GUEST)
+        self.guest.hunger = 0
+        self.guest.save(update_fields=["hunger"])
+        self.obligation = self.run.v3_housekeeping_obligations.get()
+
+    def begin_visit(self):
+        claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
+        return visit, arrive_at_room(visit.pk, visit.arrived_at)
+
+    def test_direct_housekeeping_start_is_rejected_in_favor_of_housekeeper_choice(self):
+        response = self.client.post(
+            reverse("runs:resolve", args=[self.run.pk]),
+            data=json.dumps({"action": "housekeeping_start", "person_id": self.housekeeper.pk}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="direct-housekeeping-start",
+        )
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "person_choice_required")
+        self.assertFalse(RunCommand.objects.filter(run=self.run).exists())
+        self.assertFalse(V3HousekeepingVisit.objects.filter(run=self.run).exists())
+
+    def test_occupant_permission_starts_cleaning_and_due_timer_completes_obligation(self):
+        visit, arrived = self.begin_visit()
+        self.assertEqual(arrived.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
+        consent = arrived.consents.get(occupant=self.guest)
+
+        cleaning = respond_to_visit(
+            arrived.pk, self.guest.pk, "allow", arrived.arrived_at + 10,
+        )
+
+        self.assertEqual(cleaning.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(cleaning.cleaning_due_at, arrived.arrived_at + 40)
+        self.housekeeper.refresh_from_db()
+        self.assertEqual(self.housekeeper.location_id, cleaning.obligation.room_id)
+        completed = complete_cleaning(cleaning.pk, cleaning.cleaning_due_at)
+        self.obligation.refresh_from_db()
+        consent.refresh_from_db()
+        self.assertEqual(completed.status, V3HousekeepingVisit.Status.COMPLETED)
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
+        self.assertEqual(consent.status, V3HousekeepingConsent.Status.ALLOWED)
+
+    def test_consent_at_exact_deadline_expires_without_entry_or_cleaning(self):
+        visit, arrived = self.begin_visit()
+        deadline = arrived.access_deadline_at
+
+        with self.assertRaisesMessage(HousekeepingRuleError, "no longer answerable"):
+            respond_to_visit(arrived.pk, self.guest.pk, "allow", deadline)
+        expired = expire_visit_access(arrived.pk, deadline)
+
+        self.obligation.refresh_from_db()
+        consent = expired.consents.get(occupant=self.guest)
+        self.assertEqual(expired.status, V3HousekeepingVisit.Status.EXPIRED)
+        self.assertEqual(consent.status, V3HousekeepingConsent.Status.EXPIRED)
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+    def test_sleeping_guest_dnd_blocks_arrival_without_consent_request(self):
+        claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
+        self.guest.v3_room_assignment.do_not_disturb = True
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+
+        self.assertEqual(arrived.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        self.assertFalse(arrived.consents.exists())
+        self.assertEqual(visit.housekeeper.location.code, "lobby")
+        self.obligation.refresh_from_db()
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+        self.assertEqual(
+            eligible_room_obligations(self.run.pk, self.housekeeper.pk, visit.arrived_at), [],
+        )
+        self.guest.v3_room_assignment.do_not_disturb = False
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        self.assertEqual(
+            [row.pk for row in eligible_room_obligations(
+                self.run.pk, self.housekeeper.pk, visit.arrived_at,
+            )],
+            [self.obligation.pk],
+        )
+
+    def test_housekeeper_records_dnd_room_not_done_then_moves_to_another_due_room(self):
+        run = create_run(
+            HotelStart("housekeeping-dnd-rotation", self.start_at, 2, 4, 1),
+            HotelSettings(seed=213),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        sleeping_guest = run.people.get(code="guest-001")
+        sleeping_guest.v3_room_assignment.do_not_disturb = True
+        sleeping_guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+
+        eligible = eligible_room_obligations(run.pk, housekeeper.pk, self.start_at)
+        self.assertEqual([task.room.code for task in eligible], ["room-001", "room-002"])
+        claimed = claim_room_obligation(run.pk, housekeeper.pk, self.start_at)
+        visit = start_room_visit(claimed.pk, housekeeper.pk, self.start_at)
+        blocked = arrive_at_room(visit.pk, visit.arrived_at)
+        self.assertEqual(blocked.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        self.assertFalse(blocked.consents.exists())
+        blocked_event = WorldEvent.objects.get(
+            run=run, kind="v3.housekeeping.dnd_blocked",
+        )
+        self.assertFalse(blocked_event.payload["knock_attempted"])
+        self.assertEqual(blocked_event.payload["work_outcome"], "not_done_dnd")
+        self.assertEqual(
+            [task.room.code for task in eligible_room_obligations(
+                run.pk, housekeeper.pk, blocked.arrived_at,
+            )],
+            ["room-002"],
+        )
+        next_claim = claim_room_obligation(run.pk, housekeeper.pk, blocked.arrived_at)
+        next_visit = start_room_visit(next_claim.pk, housekeeper.pk, blocked.arrived_at)
+        self.assertEqual(next_visit.obligation.room.code, "room-002")
+
+    def test_housekeeper_history_records_dnd_outcome_without_claiming_cleaning(self):
+        from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
+        from world.v3.presentation import _recent_history
+
+        choice = freeze_housekeeper_choice(self.run.pk, self.housekeeper.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.save(update_fields=["status", "answer"])
+        _, visit, _ = apply_housekeeper_choice(choice.pk)
+
+        self.guest.v3_room_assignment.do_not_disturb = True
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        blocked = arrive_at_room(visit.pk, visit.arrived_at)
+        self.assertEqual(blocked.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        blocked.obligation.refresh_from_db()
+        self.assertEqual(blocked.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+        self.guest.v3_room_assignment.do_not_disturb = False
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        next_choice = freeze_housekeeper_choice(self.run.pk, self.housekeeper.pk)
+
+        history = _recent_history(next_choice)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(
+            history[0].outcome,
+            "You found a Do Not Disturb sign and moved on without knocking.",
+        )
+
+    def test_housekeeper_history_records_completed_cleaning_as_work_done(self):
+        from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
+        from world.v3.presentation import _recent_history
+
+        run = create_run(
+            HotelStart("housekeeper-completed-history", self.start_at, 2, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=2121),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        guest = run.people.get(code="guest-001")
+        choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.save(update_fields=["status", "answer"])
+        _, visit, _ = apply_housekeeper_choice(choice.pk)
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+        consented = respond_to_visit(arrived.pk, guest.pk, "allow", arrived.arrived_at)
+        complete_cleaning(consented.pk, consented.cleaning_due_at)
+        cleaning_started = run.events.get(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=consented.pk,
+        )
+        cleaning_completed = run.events.get(
+            kind="v3.housekeeping.cleaning_completed", payload__visit_id=consented.pk,
+        )
+        self.assertEqual(cleaning_completed.causal_event_sequence, cleaning_started.sequence)
+
+        next_choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
+
+        history = _recent_history(next_choice)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].outcome, "You finished cleaning the assigned guest room.")
+
+    def test_fenced_worker_runs_visit_consent_and_cleaning_on_one_retained_environment(self):
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            start = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data="{}", content_type="application/json",
+                HTTP_IDEMPOTENCY_KEY="v3-housekeeper-d1-choice",
+            )
+            self.assertEqual(start.status_code, 202, start.json())
+            self.assertTrue(worker.run_once())
+            visit = V3HousekeepingVisit.objects.get(run=self.run)
+            accepted_choice = V3ChoiceRequest.objects.get(
+                run=self.run, person=self.housekeeper, status=V3ChoiceRequest.Status.APPLIED,
+            )
+            self.assertEqual(accepted_choice.answer["answer"]["option_id"],
+                             "accept-v3-room-cleaning")
+            environment = worker.runtime.env
+            first = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-arrival",
+            )
+            self.assertEqual(first.status_code, 202, first.json())
+            self.assertTrue(worker.run_once())
+            visit.refresh_from_db()
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
+            self.assertEqual(visit.run.simulation_time, visit.arrived_at)
+            detail = self.client.get(reverse("runs:detail", args=[self.run.pk])).json()
+            guest_view = next(person for person in detail["people"] if person["id"] == self.guest.code)
+            self.assertEqual(guest_view["room_visit"]["role"], "occupant")
+            self.assertEqual(guest_view["room_visit"]["response"], "pending")
+            self.assertEqual(guest_view["room_visit"]["visit_id"], visit.pk)
+
+            consent = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_consent", "visit_id": visit.pk,
+                                 "person_id": self.guest.pk, "response": "allow"}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-consent",
+            )
+            self.assertEqual(consent.status_code, 202, consent.json())
+            self.assertTrue(worker.run_once())
+            cleaner_response = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-continue",
+            )
+            self.assertEqual(cleaner_response.status_code, 202, cleaner_response.json())
+            self.assertTrue(worker.run_once())
+            response_choice = V3ChoiceRequest.objects.get(
+                run=self.run, person=self.guest, status=V3ChoiceRequest.Status.APPLIED,
+                packet__active_housekeeping_cleaning__visit_id=visit.pk,
+            )
+            self.assertEqual(response_choice.answer["answer"]["option_id"],
+                             f"housekeeping-continue:{visit.pk}")
+            second = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-complete",
+            )
+            self.assertEqual(second.status_code, 202, second.json())
+            self.assertTrue(worker.run_once())
+            retained = worker.runtime.env is environment and not worker.runtime.invalidated
+        finally:
+            worker.close()
+
+        visit.refresh_from_db()
+        self.obligation.refresh_from_db()
+        self.run.refresh_from_db()
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.COMPLETED,
+                         f"status={visit.status} run_time={self.run.simulation_time} "
+                         f"arrived={visit.arrived_at} clean_due={visit.cleaning_due_at}")
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.COMPLETED)
+        self.assertEqual(self.run.simulation_time, visit.cleaning_due_at)
+        work_events = list(self.run.events.filter(person=self.housekeeper).order_by("sequence"))
+        access_request = self.run.events.get(
+            kind="v3.housekeeping.access_requested", payload__visit_id=visit.pk,
+        )
+        access_response = self.run.events.get(
+            person=self.guest, kind="v3.housekeeping.access_responded",
+            payload__visit_id=visit.pk,
+        )
+        self.assertEqual(access_response.causal_event_sequence, access_request.sequence)
+        cleaning_started = self.run.events.get(
+            person=self.housekeeper, kind="v3.housekeeping.cleaning_started",
+            payload__visit_id=visit.pk,
+        )
+        self.assertEqual(cleaning_started.causal_event_sequence, access_response.sequence)
+        self.assertEqual(work_events[0].payload["choice_request_id"], accepted_choice.pk)
+        self.assertEqual(
+            [event.kind for event in work_events],
+            ["v3.housekeeping.work_accepted", "v3.housekeeping.access_requested",
+             "v3.housekeeping.cleaning_started", "v3.housekeeping.cleaning_completed"],
+        )
+        self.assertEqual(work_events[1].causal_event_sequence, work_events[0].sequence)
+        guest_continue = self.run.events.get(
+            person=self.guest,
+            kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+            payload__visit_id=visit.pk,
+        )
+        self.assertEqual(guest_continue.causal_event_sequence, cleaning_started.sequence)
+        self.assertEqual(work_events[-1].causal_event_sequence, guest_continue.sequence)
+        self.assertEqual(work_events[-1].payload["choice_request_id"], response_choice.pk)
+        self.assertTrue(retained)
+
+    def test_housekeeper_chooses_category_then_engine_selects_most_overdue_room(self):
+        run = create_run(
+            HotelStart("housekeeping-category-selection", self.start_at, 2, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=213),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        run.people.filter(role=Person.Role.GUEST).update(hunger=0)
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        expected = run.v3_housekeeping_obligations.get(
+            room__v3_guest_assignments__person__code="guest-002",
+        )
+        expected.due_at = run.simulation_time - 120
+        expected.save(update_fields=["due_at"])
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            accepted = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-category-choice",
+            )
+            self.assertEqual(accepted.status_code, 202, accepted.json())
+            self.assertTrue(worker.run_once())
+            choice = V3ChoiceRequest.objects.get(run=run, person=housekeeper)
+            visit = V3HousekeepingVisit.objects.get(run=run)
+            self.assertEqual(choice.answer["answer"]["option_id"], "accept-v3-room-cleaning")
+            self.assertEqual(visit.obligation_id, expected.pk)
+        finally:
+            worker.close()
+
+    def test_guest_stop_keeps_cleaner_in_room_until_timed_exit_then_releases_obligation(self):
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            start = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-start",
+            )
+            self.assertEqual(start.status_code, 202, start.json())
+            self.assertTrue(worker.run_once())
+            visit = V3HousekeepingVisit.objects.get(run=self.run)
+            arrival = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-arrival",
+            )
+            self.assertEqual(arrival.status_code, 202, arrival.json())
+            self.assertTrue(worker.run_once())
+
+            consent = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_consent", "visit_id": visit.pk,
+                                 "person_id": self.guest.pk, "response": "allow"}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-consent",
+            )
+            self.assertEqual(consent.status_code, 202, consent.json())
+            self.assertTrue(worker.run_once())
+            visit.refresh_from_db()
+            self.housekeeper.refresh_from_db()
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+            self.assertEqual(self.housekeeper.location_id, visit.obligation.room_id)
+
+            bypass = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]),
+                data=json.dumps({"action": "housekeeping_stop", "visit_id": visit.pk,
+                                 "person_id": self.guest.pk}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-bypass",
+            )
+            self.assertEqual(bypass.status_code, 409, bypass.json())
+            self.assertEqual(bypass.json()["error"], "person_choice_required")
+            self.assertFalse(RunCommand.objects.filter(
+                run=self.run, idempotency_key="housekeeping-stop-bypass",
+            ).exists())
+            self.assertTrue(next_choice_available(self.run))
+            stop = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-request",
+            )
+            self.assertEqual(stop.status_code, 202, stop.json())
+            class StopChoiceProvider:
+                def choose(self, packet):
+                    return ChoiceAnswer(
+                        request_id=packet.request_id,
+                        option_id=f"housekeeping-stop:{visit.pk}", provider="scripted",
+                    ), {"provider": "scripted"}
+
+            with patch("world.v3.choices.provider_for", return_value=StopChoiceProvider()):
+                self.assertTrue(worker.run_once())
+            choice = V3ChoiceRequest.objects.get(run=self.run, person=self.guest)
+            self.assertEqual(
+                {option["id"] for option in choice.packet["options"]},
+                {f"housekeeping-stop:{visit.pk}", f"housekeeping-continue:{visit.pk}"},
+            )
+            self.assertEqual(choice.answer["answer"]["option_id"],
+                             f"housekeeping-stop:{visit.pk}")
+            visit.refresh_from_db()
+            self.housekeeper.refresh_from_db()
+            exit_due = visit.exit_due_at
+            first_generation = worker.generation
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.EXITING)
+            self.assertGreater(exit_due, self.run.simulation_time)
+            self.assertEqual(self.housekeeper.location_id, visit.obligation.room_id)
+            detail = self.client.get(reverse("runs:detail", args=[self.run.pk])).json()
+            guest_view = next(person for person in detail["people"] if person["id"] == self.guest.code)
+            self.assertEqual(guest_view["room_visit"]["response"], "exiting")
+            worker.close()
+            worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+            self.assertGreater(worker.generation, first_generation)
+
+            depart = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-exit",
+            )
+            self.assertEqual(depart.status_code, 202, depart.json())
+            self.assertTrue(worker.run_once())
+            visit.refresh_from_db()
+            self.housekeeper.refresh_from_db()
+            self.obligation.refresh_from_db()
+            self.run.refresh_from_db()
+            self.assertEqual(self.run.simulation_time, exit_due)
+            self.assertEqual(visit.status, V3HousekeepingVisit.Status.STOPPED)
+            self.assertEqual(self.housekeeper.location.code, "lobby")
+            self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+            stop_event = self.run.events.get(
+                person=self.guest, kind="v3.housekeeping.cleaner_stop_requested",
+            )
+            self.assertEqual(stop_event.payload["choice_request_id"], choice.pk)
+            cleaning_started = self.run.events.get(
+                kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+            )
+            self.assertEqual(stop_event.causal_event_sequence, cleaning_started.sequence)
+            housekeeper_events = list(
+                self.run.events.filter(person=self.housekeeper).order_by("sequence")
+            )
+            self.assertEqual(housekeeper_events[-1].kind,
+                             "v3.housekeeping.cleaner_exited_after_stop")
+            self.assertEqual(
+                housekeeper_events[-1].causal_event_sequence,
+                stop_event.sequence,
+            )
+            self.assertEqual(housekeeper_events[-1].payload["choice_request_id"], choice.pk)
+            self.assertTrue(worker.runtime is not None and not worker.runtime.invalidated)
+        finally:
+            worker.close()
+
+    def test_guest_can_let_active_cleaning_continue_without_repeated_stop_prompt(self):
+        from world.v3.choices import next_choice_available
+        from world.v3.housekeeping import active_cleaning_visit_for_occupant, start_room_visit
+        from world.v3.housekeeping import complete_cleaning
+
+        self.guest.fatigue = self.guest.fatigue_tolerance
+        self.guest.save(update_fields=["fatigue"])
+        claimed = claim_room_obligation(
+            self.run.pk, self.housekeeper.pk, self.run.simulation_time,
+        )
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.run.simulation_time)
+        visit = arrive_at_room(visit.pk, visit.arrived_at)
+        self.run.simulation_time = visit.arrived_at
+        self.run.save(update_fields=["simulation_time"])
+        visit = respond_to_visit(visit.pk, self.guest.pk, "allow", visit.arrived_at)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(active_cleaning_visit_for_occupant(self.run, self.guest).pk, visit.pk)
+
+        choice = freeze_guest_choice(self.run.pk, self.guest.pk)
+        option_ids = {option["id"] for option in choice.packet["options"]}
+        self.assertEqual(
+            option_ids,
+            {f"housekeeping-stop:{visit.pk}", f"housekeeping-continue:{visit.pk}"},
+        )
+        self.assertFalse(any(option_id.startswith("sleep:") for option_id in option_ids))
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {
+            "option_id": f"housekeeping-continue:{visit.pk}",
+            "request_id": choice.packet["request_id"],
+            "provider": "scripted",
+        }}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, order, _ = apply_guest_choice(choice.pk)
+
+        visit.refresh_from_db()
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertIsNone(order)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertIsNone(active_cleaning_visit_for_occupant(self.run, self.guest))
+        self.assertFalse(next_choice_available(Run.objects.get(pk=self.run.pk)))
+        with self.assertRaisesMessage(DecisionError, "Guest has no current restaurant journey choice"):
+            freeze_guest_choice(self.run.pk, self.guest.pk)
+        self.run.simulation_time = visit.cleaning_due_at
+        self.run.save(update_fields=["simulation_time"])
+        complete_cleaning(visit.pk, visit.cleaning_due_at)
+        cleaning_started = self.run.events.get(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+        )
+        completion = self.run.events.get(
+            kind="v3.housekeeping.cleaning_completed", payload__visit_id=visit.pk,
+        )
+        self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
+        sleep_choice = freeze_guest_choice(self.run.pk, self.guest.pk)
+        self.assertTrue(any(
+            option["id"].startswith("sleep:") for option in sleep_choice.packet["options"]
+        ))
+        event = self.run.events.get(
+            person=self.guest, kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+        )
+        self.assertEqual(event.payload["choice_request_id"], choice.pk)
+        self.assertEqual(event.causal_event_sequence, cleaning_started.sequence)
+        self.assertEqual(completion.causal_event_sequence, event.sequence)
+        self.assertEqual(completion.payload["choice_request_id"], choice.pk)
+
+    def test_replacement_owner_restores_housekeeping_arrival_timer_from_sql(self):
+        first_worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            start = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-recovery-start",
+            )
+            self.assertEqual(start.status_code, 202, start.json())
+            self.assertTrue(first_worker.run_once())
+            visit = V3HousekeepingVisit.objects.get(run=self.run)
+            first_generation = first_worker.generation
+        finally:
+            first_worker.close()
+
+        replacement = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            advance = self.client.post(
+                reverse("runs:advance", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-recovery-arrival",
+            )
+            self.assertEqual(advance.status_code, 202, advance.json())
+            self.assertTrue(replacement.run_once())
+            restored_environment = replacement.runtime.env
+        finally:
+            replacement.close()
+
+        visit.refresh_from_db()
+        self.run.refresh_from_db()
+        command = RunCommand.objects.get(idempotency_key="housekeeping-recovery-arrival")
+        self.assertGreater(command.owner_generation, first_generation)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
+        self.assertEqual(visit.run.simulation_time, visit.arrived_at)
+        self.assertEqual(restored_environment.now, visit.arrived_at)
+
+    def test_occupied_room_remains_a_visit_candidate_without_granting_entry(self):
+        start_at = 8 * 3600
+        run = create_run(
+            HotelStart("occupied-housekeeping-test", start_at, 1, 4, 1),
+            HotelSettings(seed=211),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        assignment = guest.v3_room_assignment
+
+        selected = select_room_obligation(run.pk, housekeeper.pk, start_at)
+
+        self.assertEqual(selected.room_id, assignment.room_id)
+        self.assertEqual(guest.location_id, assignment.room_id)
+        self.assertIsNone(selected.owner_id)
+
+    def test_room_selection_uses_overdue_then_nearest_then_stable_room_code(self):
+        start_at = 8 * 3600
+        run = create_run(
+            HotelStart("housekeeping-priority-test", start_at, 2, 4, 1),
+            HotelSettings(seed=210),
+        )
+        run.people.filter(role=Person.Role.GUEST).update(location=run.locations.get(code="lobby"))
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        room_one = run.locations.get(code="room-001")
+        room_two = run.locations.get(code="room-002")
+        first = run.v3_housekeeping_obligations.get(room=room_one)
+        second = run.v3_housekeeping_obligations.get(room=room_two)
+        Connection.objects.filter(run=run, origin__code="lobby", destination=room_one).update(
+            travel_seconds=100,
+        )
+        Connection.objects.filter(run=run, origin__code="lobby", destination=room_two).update(
+            travel_seconds=10,
+        )
+
+        first.due_at = start_at - 200
+        first.save(update_fields=["due_at"])
+        second.due_at = start_at - 100
+        second.save(update_fields=["due_at"])
+        self.assertEqual(select_room_obligation(run.pk, housekeeper.pk, start_at).pk, first.pk)
+
+        first.due_at = second.due_at
+        first.save(update_fields=["due_at"])
+        self.assertEqual(select_room_obligation(run.pk, housekeeper.pk, start_at).pk, second.pk)
+
+        Connection.objects.filter(run=run, origin__code="lobby", destination=room_one).update(
+            travel_seconds=10,
+        )
+        claimed = claim_room_obligation(run.pk, housekeeper.pk, start_at)
+
+        self.assertEqual(claimed.pk, first.pk)
+        self.assertEqual(claimed.status, V3HousekeepingObligation.Status.CLAIMED)
+        self.assertEqual(claimed.owner_id, housekeeper.pk)
+
+
+class V3IndependentWorkerConnectionTests(TransactionTestCase):
+    def test_independent_choice_writer_invalidates_speculative_advance_before_commit(self):
+        run = create_run(
+            HotelStart("independent-commit-choice-race", 0, 2, 4, 1),
+            HotelSettings(seed=948),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        timer_guest, guest = guests
+        for person in guests:
+            person.fatigue = Decimal("0")
+            person.hunger = Decimal("0")
+            person.save(update_fields=["fatigue", "hunger"])
+        timer_guest.hunger = max(
+            Decimal("0"), timer_guest.hunger_tolerance - Decimal("0.1"),
+        )
+        timer_guest.location = run.locations.get(code="restaurant")
+        timer_guest.save(update_fields=["hunger"])
+        order = arrive(run.pk, timer_guest.pk, run.simulation_time, 600)
+        from world.v3.hotel import cook_is_available
+        cook = next(
+            person for person in run.people.filter(job_code="cook").order_by("code")
+            if cook_is_available(person.staff_schedule_code, run.simulation_time)
+        )
+        start_preparation(order.pk, cook.pk, run.simulation_time, 15)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="independent-commit-choice-race",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        writer_errors = []
+        commit_started = threading.Event()
+        from world.v3 import worker as v3_worker
+        from world.v3.persistence import commit_preparation_boundary as actual_commit
+
+        def commit_after_concurrent_choice(*args, **kwargs):
+            commit_started.set()
+
+            def create_choice_from_independent_connection():
+                close_old_connections()
+                try:
+                    with transaction.atomic():
+                        locked_run = Run.objects.select_for_update().get(pk=run.pk)
+                        locked_guest = Person.objects.select_for_update().get(pk=guest.pk)
+                        locked_guest.hunger = locked_guest.hunger_tolerance
+                        locked_guest.save(update_fields=["hunger"])
+                        freeze_guest_choice(locked_run.pk, locked_guest.pk)
+                except Exception as error:
+                    writer_errors.append(error)
+                finally:
+                    close_old_connections()
+
+            writer = threading.Thread(target=create_choice_from_independent_connection)
+            writer.start()
+            writer.join(10)
+            if writer.is_alive():
+                raise AssertionError("independent choice writer did not finish")
+            if writer_errors:
+                raise writer_errors[0]
+            return actual_commit(*args, **kwargs)
+
+        with patch.object(v3_worker, "commit_preparation_boundary",
+                          side_effect=commit_after_concurrent_choice):
+            with self.assertRaises(RunRuntimeOwnershipError):
+                worker.run_once()
+        self.assertTrue(commit_started.is_set(), "advance did not reach its commit boundary")
+        worker.close()
+
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+        finally:
+            replacement.close()
+
+        run.refresh_from_db()
+        command.refresh_from_db()
+        guest.refresh_from_db()
+        self.assertEqual(run.simulation_time, 0)
+        self.assertEqual(guest.hunger, guest.hunger_tolerance)
+        self.assertEqual(V3ChoiceRequest.objects.get(run=run, person=guest).status,
+                         V3ChoiceRequest.Status.FROZEN)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "person_choice_due")
+
+    def test_independent_worker_rechecks_choice_after_advance_was_queued_and_restart_keeps_time(self):
+        run = create_run(
+            HotelStart("independent-advance-choice-race", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=947),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="independent-advance-choice-race",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        outcomes, errors = [], []
+
+        def independent_worker_connection():
+            close_old_connections()
+            try:
+                outcomes.append(owner.run_once())
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        thread = threading.Thread(target=independent_worker_connection)
+        thread.start()
+        thread.join(10)
+        try:
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(outcomes, [True])
+        finally:
+            owner.close()
+
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertFalse(replacement.run_once())
+        finally:
+            replacement.close()
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(run.simulation_time, 8 * 3600)
+        self.assertEqual(guest.hunger, guest.hunger_tolerance)
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "person_choice_due")
+
+    def test_old_provider_connection_cannot_finish_after_successor_fences_choice(self):
+        from world.models import ProviderInvocation, ProviderSubmission
+        from world.provider_attempt_history import start_current_submission, finish_current_submission
+
+        run = create_run(
+            HotelStart("independent-provider-fence", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=945),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        entered, resume = threading.Event(), threading.Event()
+        outcomes, errors = [], []
+
+        async def delayed_provider(_provider, packet):
+            submission_id = await start_current_submission(
+                provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                model="system_one_verified_v1",
+            )
+            entered.set()
+            if not resume.wait(10):
+                raise RuntimeError("provider was not released")
+            await finish_current_submission(
+                submission_id, provider=ProviderSubmission.Provider.SYSTEM_ONE,
+                status=ProviderSubmission.Status.ANSWERED,
+            )
+            return ChoiceAnswer(request_id=packet.request_id,
+                                option_id=packet.options[0].id, provider="system_one"), {}
+
+        def old_provider_connection():
+            close_old_connections()
+            try:
+                resolve_frozen_choice(
+                    choice.pk, owner_id=first.owner_id,
+                    fencing_generation=first.generation,
+                )
+                outcomes.append("answered")
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        second = None
+        with patch("world.v3.choices._choose", side_effect=delayed_provider):
+            thread = threading.Thread(target=old_provider_connection)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(10), "provider did not commit its write-ahead row")
+                release_run_lease(run.pk, first.owner_id, first.generation)
+                second = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+                resume.set()
+                thread.join(10)
+                with self.assertRaisesMessage(DecisionError, "Prior D1 submission prevents automatic recovery"):
+                    resolve_frozen_choice(
+                        choice.pk, owner_id=second.owner_id,
+                        fencing_generation=second.generation,
+                    )
+            finally:
+                resume.set()
+                thread.join(10)
+                try:
+                    first.close()
+                except RunRuntimeOwnershipError:
+                    pass
+                if second is not None:
+                    second.close()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(outcomes, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(type(errors[0]).__name__, "RunRuntimeOwnershipError")
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        self.assertEqual(invocation.status, ProviderInvocation.Status.STARTED)
+        decision_submission = invocation.submissions.get(
+            task=ProviderSubmission.Task.PERSON_DECISION,
+        )
+        self.assertEqual(decision_submission.status, ProviderSubmission.Status.STARTED)
+        choice.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
+        self.assertIsNone(choice.answer)
+
+    def test_stale_qwen_scene_writer_cannot_commit_after_successor_fences_run(self):
+        from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(
+            HotelStart("independent-qwen-fence", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=946),
+        )
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and deciding whether to go for a meal.",
+                "knowledge": [item.model_dump(mode="json") for item in facts.knowledge_references],
+                "beliefs": [{
+                    "claim": "You expect waiting may leave you hungry longer.",
+                    "uncertainty": 0.6,
+                    "source_ids": ["situation"],
+                    "revision_of": None,
+                }],
+                "options": [{"id": item.id, "description": item.label} for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        first = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        entered, resume = threading.Event(), threading.Event()
+        results, errors = [], []
+        baseline_events = WorldEvent.objects.filter(run=run).count()
+        source_revision = run.revision
+
+        def delayed_qwen(source):
+            self.assertEqual(source.recent_history, [])
+            entered.set()
+            if not resume.wait(10):
+                raise RuntimeError("Qwen response was not released")
+            return narration
+
+        def stale_writer_connection():
+            close_old_connections()
+            try:
+                results.append(presentation_for(
+                    choice.pk, first.owner_id, first.generation,
+                ))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        successor = None
+        with patch("world.v3.presentation.request_scene", side_effect=delayed_qwen) as writer:
+            thread = threading.Thread(target=stale_writer_connection)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(10), f"Qwen did not reach external call: {errors!r}")
+                invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+                scene_submission = invocation.submissions.get(
+                    task=ProviderSubmission.Task.PERSON_PRESENTATION,
+                )
+                self.assertEqual(scene_submission.status, ProviderSubmission.Status.STARTED)
+                release_run_lease(run.pk, first.owner_id, first.generation)
+                successor = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+                resume.set()
+                thread.join(10)
+                with patch("world.v3.presentation.request_scene",
+                           side_effect=AssertionError("ambiguous Qwen request must not retry")):
+                    self.assertIsNone(presentation_for(
+                        choice.pk, successor.owner_id, successor.generation,
+                    ))
+            finally:
+                resume.set()
+                thread.join(10)
+                try:
+                    first.close()
+                except RunRuntimeOwnershipError:
+                    pass
+                if successor is not None:
+                    successor.close()
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(type(errors[0]).__name__, "RunRuntimeOwnershipError")
+        writer.assert_called_once()
+        choice.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
+        self.assertEqual(run.revision, source_revision)
+        self.assertEqual(choice.presentation["source"], "fallback_ambiguous")
+        self.assertIsNone(choice.presentation.get("text"))
+        self.assertIsNone(choice.presentation.get("narration"))
+        self.assertIsNone(choice.answer)
+        self.assertFalse(V3PersonBelief.objects.filter(run=run, owner=guest).exists())
+        self.assertEqual(WorldEvent.objects.filter(run=run).count(), baseline_events)
+        invocation = ProviderInvocation.objects.get(v3_choice_request=choice)
+        self.assertEqual(invocation.submissions.count(), 1)
+        self.assertEqual(invocation.submissions.get().status, ProviderSubmission.Status.AMBIGUOUS)
+
+    def test_worker_processes_housekeeper_choice_from_an_independent_connection(self):
+        run = create_run(
+            HotelStart("independent-housekeeping-worker", 8 * 3600, 1, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=943),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        run.people.filter(role=Person.Role.GUEST).update(hunger=0)
+        submission = Client().post(
+            reverse("runs:resolve", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="independent-housekeeping-choice",
+        )
+        self.assertEqual(submission.status_code, 202, submission.content)
+        outcome = []
+        errors = []
+
+        def execute_worker():
+            close_old_connections()
+            worker = None
+            try:
+                worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+                outcome.append(worker.run_once())
+            except Exception as error:
+                errors.append(error)
+            finally:
+                if worker is not None:
+                    worker.close()
+                close_old_connections()
+
+        thread = threading.Thread(target=execute_worker)
+        thread.start()
+        thread.join(15)
+        self.assertFalse(thread.is_alive(), "independent worker did not finish the command")
+        self.assertEqual(errors, [])
+        self.assertEqual(outcome, [True])
+
+        command = RunCommand.objects.get(idempotency_key="independent-housekeeping-choice")
+        choice = V3ChoiceRequest.objects.get(run=run, person__job_code="housekeeper")
+        visit = V3HousekeepingVisit.objects.get(run=run)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result["visit_id"], visit.pk)
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.TRAVELLING)
+
+    def test_committed_snapshot_rejects_provider_answer_written_on_an_independent_connection(self):
+        run = create_run(
+            HotelStart("independent-decision-snapshot", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=944),
+        )
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            snapshot = collect_runtime_snapshot(
+                run.pk, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            )
+            self.assertTrue(runtime_snapshot_is_current(
+                snapshot, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            ))
+            outcome = []
+            errors = []
+
+            def answer_from_another_connection():
+                close_old_connections()
+                try:
+                    outcome.append(resolve_frozen_choice(
+                        choice.pk, owner_id=owner.owner_id,
+                        fencing_generation=owner.generation,
+                    ).status)
+                except Exception as error:
+                    errors.append(error)
+                finally:
+                    close_old_connections()
+
+            thread = threading.Thread(target=answer_from_another_connection)
+            thread.start()
+            thread.join(15)
+            self.assertFalse(thread.is_alive(), "provider answer did not finish on its own connection")
+            self.assertEqual(errors, [])
+            self.assertEqual(outcome, [V3ChoiceRequest.Status.ANSWERED])
+            self.assertFalse(runtime_snapshot_is_current(
+                snapshot, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            ))
+        finally:
+            owner.close()
+
+    def test_committed_snapshot_rejects_qwen_scene_written_on_an_independent_connection(self):
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(
+            HotelStart("independent-scene-snapshot", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=948),
+        )
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and considering the restaurant.",
+                "knowledge": [item.model_dump(mode="json")
+                              for item in facts.knowledge_references],
+                "beliefs": [],
+                "options": [{"id": item.id, "description": item.label}
+                            for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            snapshot = collect_runtime_snapshot(
+                run.pk, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            )
+            self.assertTrue(runtime_snapshot_is_current(
+                snapshot, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            ))
+            outcomes, errors = [], []
+
+            def write_scene_from_another_connection():
+                close_old_connections()
+                try:
+                    outcomes.append(presentation_for(
+                        choice.pk, owner.owner_id, owner.generation,
+                    ))
+                except Exception as error:
+                    errors.append(error)
+                finally:
+                    close_old_connections()
+
+            with patch("world.v3.presentation.request_scene", return_value=narration) as writer:
+                thread = threading.Thread(target=write_scene_from_another_connection)
+                thread.start()
+                thread.join(15)
+                self.assertFalse(thread.is_alive(), "Qwen scene did not finish on its own connection")
+                self.assertEqual(errors, [])
+                self.assertEqual(len(outcomes), 1)
+                writer.assert_called_once()
+            choice.refresh_from_db()
+            run.refresh_from_db()
+            self.assertEqual(choice.presentation["source"], "qwen")
+            self.assertGreater(run.decision_state_version, snapshot.decision_state_version)
+            self.assertFalse(runtime_snapshot_is_current(
+                snapshot, owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            ))
+        finally:
+            owner.close()
+
+    def test_fenced_snapshot_queries_finish_before_independent_scene_writer(self):
+        from world.v3 import persistence as v3_persistence
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import presentation_for
+
+        run = create_run(
+            HotelStart("independent-snapshot-lock-order", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=949),
+        )
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        facts = narrator_input(DecisionPacket.model_validate(choice.packet))
+        narration = {
+            "done": True,
+            "done_reason": "stop",
+            "response": json.dumps({
+                "scene": "You are hungry and considering the restaurant.",
+                "knowledge": [item.model_dump(mode="json")
+                              for item in facts.knowledge_references],
+                "beliefs": [],
+                "options": [{"id": item.id, "description": item.label}
+                            for item in facts.options],
+                "question": "What do you do?",
+            }),
+        }
+        owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        snapshot_entered, release_snapshot = threading.Event(), threading.Event()
+        writer_started, writer_finished = threading.Event(), threading.Event()
+        snapshots, scene_results, errors = [], [], []
+        actual_hunger_boundary = v3_persistence.next_guest_hunger_boundary
+        snapshot_is_current = None
+
+        def pause_during_snapshot(*args, **kwargs):
+            snapshot_entered.set()
+            if not release_snapshot.wait(10):
+                raise RuntimeError("snapshot was not released")
+            return actual_hunger_boundary(*args, **kwargs)
+
+        def collect_on_independent_connection():
+            close_old_connections()
+            try:
+                snapshots.append(collect_runtime_snapshot(
+                    run.pk, owner_id=owner.owner_id,
+                    fencing_generation=owner.generation,
+                ))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                close_old_connections()
+
+        def write_scene_on_independent_connection():
+            close_old_connections()
+            writer_started.set()
+            try:
+                scene_results.append(presentation_for(
+                    choice.pk, owner.owner_id, owner.generation,
+                ))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                writer_finished.set()
+                close_old_connections()
+
+        try:
+            with patch.object(v3_persistence, "next_guest_hunger_boundary",
+                              side_effect=pause_during_snapshot), \
+                    patch("world.v3.presentation.request_scene", return_value=narration) as writer:
+                snapshot_thread = threading.Thread(target=collect_on_independent_connection)
+                snapshot_thread.start()
+                self.assertTrue(snapshot_entered.wait(10), "snapshot did not reach its locked projection")
+                scene_thread = threading.Thread(target=write_scene_on_independent_connection)
+                scene_thread.start()
+                self.assertTrue(writer_started.wait(10), "independent scene writer did not start")
+                self.assertFalse(
+                    writer_finished.wait(0.2),
+                    "provider state changed while the snapshot held its Run lock",
+                )
+                release_snapshot.set()
+                snapshot_thread.join(10)
+                scene_thread.join(10)
+                self.assertFalse(snapshot_thread.is_alive(), "snapshot collection did not finish")
+                self.assertFalse(scene_thread.is_alive(), "scene writer did not finish after snapshot")
+                self.assertEqual(errors, [])
+                self.assertEqual(len(snapshots), 1)
+                self.assertEqual(len(scene_results), 1)
+                writer.assert_called_once()
+            current = Run.objects.get(pk=run.pk)
+            self.assertGreater(current.decision_state_version,
+                               snapshots[0].decision_state_version)
+            snapshot_is_current = runtime_snapshot_is_current(
+                snapshots[0], owner_id=owner.owner_id,
+                fencing_generation=owner.generation,
+            )
+        finally:
+            release_snapshot.set()
+            owner.close()
+
+        self.assertFalse(snapshot_is_current)

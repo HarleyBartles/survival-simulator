@@ -75,12 +75,17 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
   />
 }
 
-function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
+function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHousekeepingResponse,
+  executionVersion, busy }: {
   person?: SimulationRun['people'][number]
   detail: PersonDetail | null
   onClose: () => void
   runId: number
+  executionVersion?: SimulationRun['execution_version']
   onDetailUpdate: (updater: React.SetStateAction<PersonDetail | null>) => void
+  onHousekeepingResponse: (visitId: number, personId: number,
+    response: 'allow' | 'refuse' | 'ignore') => Promise<void>
+  busy: boolean
 }) {
   const queryClient = useQueryClient()
   const [historyLoading, setHistoryLoading] = useState<Record<string, boolean>>({})
@@ -159,6 +164,8 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
   const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
   const activity = person.activity
   const roomVisit = person.room_visit
+  const roomVisitId = roomVisit?.visit_id
+  const roomVisitPersonId = roomVisit?.person_id
   const mealSeatWait = detail?.meal_seat_wait
   const staffSchedule = person.staff_schedule
   const waitLabel = {
@@ -200,6 +207,20 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
         <div className="pressure-track"><div className="pressure-fill danger" style={{ width: displayPressure(person.needs.danger) }} /></div>
       </div>
     </div>
+    {detail?.fatigue_profile && <div className="staff-schedule-card sleep-card">
+      <div className="eyebrow">Personal fatigue profile</div>
+      <span>Sleep tolerance {Math.round(detail.fatigue_profile.tolerance * 100)}% · grows
+        {' '}{(detail.fatigue_profile.growth_per_hour * 100).toFixed(2)} points per simulated hour</span>
+    </div>}
+    {detail?.sleep && <div className="staff-schedule-card sleep-card">
+      <div className="eyebrow">{detail.sleep.status === 'sleeping' ? 'Sleeping' : 'Last sleep'}</div>
+      <span>{detail.sleep.kind === 'nap' ? 'Nap' : 'Natural sleep'} ·
+        {' '}{detail.sleep.status.replaceAll('_', ' ')}</span>
+      {detail.sleep.status !== 'complete' && <span>Predicted wake · {formatClock(detail.sleep.predicted_wake_at)}</span>}
+      {detail.sleep.wake_at !== null && <span>Woke · {formatClock(detail.sleep.wake_at)}</span>}
+      {detail.sleep.status === 'sleeping' && detail.sleep.door_dnd &&
+        <span>Do not disturb is on; housekeeping will skip this room.</span>}
+    </div>}
     <div className="intent-card">
       <div className="eyebrow">Current intention</div>
       <strong>{person.intention_label || 'None'}</strong>
@@ -237,6 +258,27 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
         <span>{roomVisit.role === 'requester'
           ? `${roomVisit.status.replaceAll('_', ' ')} · deadline ${formatClock(roomVisit.deadline_at)}`
           : `${roomVisit.response.replaceAll('_', ' ')} · from ${roomVisit.requester_name}`}</span>
+        {roomVisit.role === 'occupant' && ['pending', 'ignored'].includes(roomVisit.response)
+          && <div className="room-visit-actions">
+            {executionVersion === 'v3' && roomVisitId !== undefined && roomVisitPersonId !== undefined
+              ? <>
+                <span>The housekeeper is asking to enter. Choose whether to allow access.</span>
+                <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'allow')}
+                  disabled={busy}>Allow entry</button>
+                <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'refuse')}
+                  disabled={busy}>Refuse entry</button>
+                <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'ignore')}
+                  disabled={busy}>Ignore for now</button>
+              </>
+              : <span>This {executionVersion === 'v2' ? 'historical ' : ''}
+                housekeeping request is read only.</span>}
+          </div>}
+        {roomVisit.role === 'occupant' && roomVisit.response === 'cleaning'
+          && <div className="room-visit-actions">
+            <span>Cleaning is underway. Your guest's next person choice can ask the housekeeper to leave or let them finish. Use Resolve next person choice to apply it.</span>
+          </div>}
+        {roomVisit.role === 'occupant' && roomVisit.response === 'exiting'
+          && <span>The housekeeper is leaving. Your room is available after they exit.</span>}
         {roomVisit.latest_outcome && <span>Latest outcome: {roomVisit.latest_outcome.outcome.replaceAll('_', ' ')}</span>}
       </div>}
     </div>
@@ -254,20 +296,17 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate }: {
 interface SimulationPageProps {
   run: SimulationRun | null
   createRun: () => Promise<void>
-  cleaningDurationOptions: number[]
-  updateCleaningSetting: (seconds: number) => Promise<void>
-  receptionServiceCapacityOptions: number[]
-  updateReceptionServiceCapacity: (capacity: number) => Promise<void>
   busy: boolean
   provider: string
   providerBlocked: boolean | undefined
   runProviderDefinition: ProviderDefinition | undefined
   playing: boolean
   setPlaying: Dispatch<SetStateAction<boolean>>
-  togglePause: () => Promise<void>
   pendingCount: number
   resolve: () => Promise<void>
   advance: () => Promise<void>
+  respondToRoomVisit: (visitId: number, personId: number,
+    response: 'allow' | 'refuse' | 'ignore') => Promise<void>
   error: string
   setError: Dispatch<SetStateAction<string>>
   freshClaimedDecisions: Decision[]
@@ -298,9 +337,9 @@ interface SimulationPageProps {
   loadOlderEvents: () => Promise<void>
 }
 export default function SimulationPage(props: SimulationPageProps) {
-  const { run, createRun, cleaningDurationOptions, updateCleaningSetting,
-    receptionServiceCapacityOptions, updateReceptionServiceCapacity, busy, provider, providerBlocked, runProviderDefinition,
-    playing, setPlaying, togglePause, pendingCount, resolve, advance, error, setError, freshClaimedDecisions,
+  const { run, createRun, busy, provider, providerBlocked, runProviderDefinition,
+    playing, setPlaying, pendingCount, resolve, advance, respondToRoomVisit,
+    error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
     timelineEvents, selectedPlaybackEvent, playbackCursorIndex, playbackAtStart, playbackAtEnd,
@@ -309,47 +348,30 @@ export default function SimulationPage(props: SimulationPageProps) {
   return <SimulationPageFrame aria-label="Simulation">{!run ? <section className="welcome panel">
       <div className="eyebrow">DISCRETE EVENT HOTEL MODEL</div>
       <h1>A small world,<br />under pressure.</h1>
-      <p>Build a procedurally generated hotel, seed the start-of-evening history, and inspect what each person knows and chooses.</p>
-      <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>Create a 12-person run <span>→</span></button>
+      <p>Start a seeded first hotel, then follow guest meals and housekeeping as people make choices and move through the day.</p>
+      <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>Create a first-hotel run <span>→</span></button>
       <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>LOCAL SYSTEM ONE · HOSTED JEV FALLBACK</span></div>
     </section> : <>
       <section className="run-strip">
         <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider} · {run.meal_slot_capacity} SLOTS · {run.meal_preparation_seconds / 60} MIN/ORDER</div>
-          <h1>Storm shelter</h1></div>
+          <h1>First hotel</h1></div>
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
         <div className="run-controls">
-          <button className="control-button play-button" onClick={() => setPlaying(!playing)} disabled={busy || run.status === 'complete'}>
+          <button className="control-button play-button" onClick={() => setPlaying(!playing)}
+            disabled={busy || run.status === 'complete' || run.execution_version !== 'v3'}>
             {playing ? 'Ⅱ Pause auto-advance' : '▶ Auto-advance simulation'}
           </button>
-          <button className="control-button" onClick={togglePause} disabled={busy}>{run.status === 'paused' ? 'Resume' : 'Pause'}</button>
-          <button className="control-button" onClick={pendingCount ? resolve : advance}
-            disabled={busy || playing || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
+          <button className="control-button" onClick={pendingCount || run.available_person_choice ? resolve : advance}
+            disabled={busy || playing || run.execution_version !== 'v3'
+              || (pendingCount > 0 && retryableDecisionCount === 0 && !canApplySavedAnswers)}>
             {busy ? 'Working…' : retryableDecisionCount ? `Resolve ${retryableDecisionCount} decisions`
               : canApplySavedAnswers ? 'Apply saved answers' : freshClaimedDecisions.length
-                ? 'Decision response in progress' : 'Next boundary →'}
+                ? 'Decision response in progress' : run.available_person_choice
+                  ? 'Resolve next person choice' : 'Next boundary →'}
           </button>
         </div>
       </section>
-
-      {run.status === 'ready' && <section className="panel sandbox-settings">
-        <label className="count-wrap">Sandbox setting: guest room cleaning duration
-          <select value={run.guest_room_cleaning_seconds} disabled={busy}
-            onChange={(event) => updateCleaningSetting(Number(event.target.value))}>
-            {cleaningDurationOptions.map((value) =>
-              <option key={value} value={value}>{value / 60} minutes per room</option>)}
-          </select>
-        </label>
-        <label className="count-wrap">Sandbox setting: concurrent reception services
-          <select value={run.reception_service?.capacity ?? 1} disabled={busy}
-            onChange={(event) => updateReceptionServiceCapacity(Number(event.target.value))}>
-            {receptionServiceCapacityOptions.map((value) =>
-              <option key={value} value={value}>{value} service slot{value === 1 ? '' : 's'}</option>)}
-          </select>
-        </label>
-        <small>Frozen when the Run starts. The 10 minute default is not calibrated.</small>
-        <small>Reception capacity is a maximum; available staff and actual requests still determine service.</small>
-      </section>}
 
       {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
       {(run?.decision_input_signals || []).length > 0 && <section className="repeat-input-panel"
@@ -550,9 +572,11 @@ export default function SimulationPage(props: SimulationPageProps) {
           </div>
         </section>
         <aside className="side-column">
-          <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} person={selectedPerson}
+          <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} executionVersion={run.execution_version}
+            person={selectedPerson}
             detail={selectedPersonDetail} onDetailUpdate={updatePersonDetail}
-            onClose={closePerson} />
+            onHousekeepingResponse={respondToRoomVisit}
+            busy={busy} onClose={closePerson} />
         </aside>
       </div>
       <footer className="app-footer"><span>SIMPY CLOCK · {run.simulation_time}s</span>

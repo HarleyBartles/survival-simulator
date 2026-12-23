@@ -14,6 +14,8 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, DecisionP
                          PressureDeferralOption,
                          RoomVisitAccessOption,
                          RoomVisitResponseOption, ReceptionInquiryOption,
+                         HousekeepingCleaningResponseActionName,
+                         HousekeepingCleaningResponseOption,
                          StaffRoomOfferOption, StaffAccommodationRequestOption,
                          StaffRoomReleaseOption,
                          ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
@@ -42,8 +44,8 @@ DECISION_INSTRUCTIONS = (
     "that best fits them. Options may wait for or leave a reception queue, continue waiting for a meal seat, "
     "start an activity or work, handle a task offer or room-visit response or "
     "access choice, release a personal staff room, or defer one pressure until a scheduled review. "
-    "Meal options are eligible only during "
-    "the named guest service window or the person's own scheduled staff break, at the specified service location. "
+    "Use each option's stated service window or staff-break context when one is provided; meal availability "
+    "otherwise follows the offered choices and current hotel rules. "
     "A pressure deferral leaves the person's "
     "current activity and location unchanged; it does not satisfy the pressure, and the engine will reconsider "
     "it at the stated simulated time. Choose only an offered option ID. The engine has checked its eligibility "
@@ -146,6 +148,15 @@ def build_decision_body(packet, model):
             description = ["A housekeeping request is waiting at this guest's room.",
                            option.label, f"Eligible because: {option.reason}",
                            "This response applies only to the person who received the request."]
+        elif isinstance(option, HousekeepingCleaningResponseOption):
+            if option.action == HousekeepingCleaningResponseActionName.ASK_TO_LEAVE:
+                outcome = ("Ask the housekeeper to stop and leave. They remain in the room while taking the "
+                           "exit route; the room stays unavailable until the exit boundary completes.")
+            else:
+                outcome = ("Let the housekeeper finish the current cleaning. The room stays unavailable "
+                           "until the cleaning boundary completes.")
+            description = ["A housekeeper is currently cleaning this guest's occupied room.",
+                           option.label, f"Eligible because: {option.reason}", outcome]
         elif isinstance(option, RoomVisitAccessOption):
             description = ["A housekeeping access request reached its deadline without permission to enter.",
                            option.label, f"Eligible because: {option.reason}",
@@ -188,7 +199,19 @@ def build_decision_body(packet, model):
                            f"Eligible because: {option.reason}"]
             if setting is not None:
                 description.append(f"Setting: {setting.meaning}")
+            if option.service_window is not None:
+                window = packet.meal_service_windows.get(option.service_window)
+                if window is not None:
+                    description.append(f"Meal service window: {window.label}. {window.meaning}")
+                if option.service_location_code is not None:
+                    description.append(f"Meal service location: {option.service_location_code}")
             description.append(f"Estimated duration: {option.estimated_duration_seconds} simulated seconds")
+            if option.expected_wake_at is not None:
+                description.append(
+                    f"Predicted wake time: simulated second {option.expected_wake_at} "
+                    f"({option.expected_wake_label}). This is a forecast, not an alarm or guarantee."
+                )
+                description.append(f"Travel to the assigned bedroom: {option.travel_seconds} simulated seconds.")
         else:
             raise DecisionError("unsupported_option_contract",
                                 "This typed decision option has no provider criteria mapping")
@@ -199,6 +222,12 @@ def build_decision_body(packet, model):
             instructions = ("Choose one currently feasible goal for this person. These are distinct outcomes, "
                             "not concrete actions or destinations. Choose only an offered option ID; the engine "
                             "will freeze the selected goal's feasible actions in a fresh, causally linked decision.")
+        elif packet.decision_envelope.phase == DecisionPhaseName.COMPETING:
+            instructions = (
+                "Choose the one offered action that best fits this person's current pressures and situation. "
+                "The listed food, rest and deferral alternatives are all feasible; they are not forced. "
+                "Choose only an offered option ID."
+            )
         elif packet.decision_envelope.active_intention:
             active = packet.intention_definitions[
                 next(key for key in packet.intention_definitions
@@ -208,13 +237,15 @@ def build_decision_body(packet, model):
                             "Choose only an offered action option ID. The engine has checked its eligibility and mechanics.")
     body = {
         "model": model,
-        "state": packet.model_dump(mode="json", exclude={"options"}),
+        "state": packet.model_dump(mode="json", exclude={"options", "presentation"}),
         "questions": {packet.request_id: {
             "type": "choice",
             "instructions": instructions,
             "criteria": criteria,
         }},
     }
+    if packet.presentation is not None:
+        body["state"]["presentation"] = packet.presentation
     return body, criteria
 
 

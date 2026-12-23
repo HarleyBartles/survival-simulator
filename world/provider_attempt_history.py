@@ -16,6 +16,7 @@ from world.models import (
     ProviderInvocation,
     ProviderSubmission,
     Run,
+    V3ChoiceRequest,
 )
 from world.run_runtime_commands import assert_run_lease_locked
 
@@ -35,7 +36,9 @@ _ERROR_CATEGORIES = {
 
 ALLOWED_MODEL_CODES = {
     "", "system_one_verified_v1", "system_one_configured", "jev_configured",
-    "notice_local_qwen3_v1", "notice_hosted_configured", "ollama_configured",
+    "notice_local_qwen3_v1", "v3_narrator_qwen3_5_4b",
+    "v3_narrator_qwen3_5_9b",
+    "notice_hosted_configured", "ollama_configured",
     "openrouter_configured",
 }
 ALLOWED_REQUESTED_PROVIDERS = {"system_one", "jev", "scripted", "language"}
@@ -82,55 +85,65 @@ def _bounded_usage(value):
     return None
 
 
-def create_decision_invocation_locked(run, decision, *, owner_generation, claim_token):
-    """Insert inside the transaction that changes the source decision claim."""
-    if run.provider_attempt_contract_version != 1:
+def create_choice_invocation_locked(run, choice, *, owner_generation):
+    """Insert a v3 invocation while Run and frozen choice are locked."""
+    if run.provider_attempt_contract_version != 2:
         return None
-    if owner_generation is None or not claim_token:
-        raise ProviderAttemptHistoryError("A versioned decision claim requires a fenced owner")
+    if owner_generation is None or choice.run_id != run.pk:
+        raise ProviderAttemptHistoryError("A v3 choice invocation requires its fenced Run owner")
+    ordinal = (choice.provider_invocations.aggregate(value=Max("ordinal"))["value"] or 0) + 1
     return ProviderInvocation.objects.create(
-        run=run, decision_request=decision, source_revision=run.revision,
-        ordinal=decision.attempt_count, owner_generation=owner_generation,
-        claim_token=claim_token, requested_provider=run.provider,
+        run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+        ordinal=ordinal, owner_generation=owner_generation, claim_token=str(uuid4()),
+        requested_provider=run.provider,
     )
 
 
-def create_advance_invocation_locked(run, work, *, owner_generation, retry_of=None,
-                                     retry_authorization_event=None):
-    """Insert inside the transaction that claims the notice-work revision."""
-    if run.provider_attempt_contract_version != 1:
-        return None
-    if owner_generation is None:
-        raise ProviderAttemptHistoryError("A versioned notice-work claim requires a fenced owner")
-    return ProviderInvocation.objects.create(
-        run=run, advance_provider_work=work, source_revision=work.source_revision,
-        ordinal=1, owner_generation=owner_generation, claim_token=str(uuid4()),
-        requested_provider="language", retry_of=retry_of,
-        retry_authorization_event=retry_authorization_event,
-    )
+def claim_choice_invocation_locked(run, choice, invocation, *, owner_generation):
+    """Move a safe pre-D1 choice invocation to the successor fenced owner."""
+    if (run.provider_attempt_contract_version != 2
+            or run.execution_version != Run.ExecutionVersion.V3
+            or choice.run_id != run.pk
+            or invocation.v3_choice_request_id != choice.pk
+            or invocation.status != ProviderInvocation.Status.STARTED):
+        raise ProviderAttemptHistoryError("v3 choice invocation is not claimable")
+    invocation = ProviderInvocation.objects.select_for_update().get(pk=invocation.pk)
+    if invocation.owner_generation == owner_generation:
+        return invocation
+    submissions = list(ProviderSubmission.objects.select_for_update().filter(
+        invocation=invocation,
+    ).order_by("ordinal"))
+    if any(row.task == ProviderSubmission.Task.PERSON_DECISION for row in submissions):
+        raise ProviderAttemptHistoryError("Prior D1 submission prevents automatic recovery")
+    now = timezone.now()
+    for row in submissions:
+        if row.status == ProviderSubmission.Status.STARTED:
+            row.status = ProviderSubmission.Status.AMBIGUOUS
+            row.error_category = "ambiguous_provider_outcome"
+            row.completed_at = now
+            row.save(update_fields=("status", "error_category", "completed_at"))
+    invocation.owner_generation = owner_generation
+    invocation.save(update_fields=("owner_generation",))
+    run.decision_state_version += 1
+    run.save(update_fields=("decision_state_version",))
+    return invocation
 
 
 def _lock_source(invocation, owner_id, fencing_generation):
     run = Run.objects.select_for_update().get(pk=invocation.run_id)
     assert_run_lease_locked(run.pk, owner_id, fencing_generation)
-    if invocation.owner_generation != fencing_generation or run.provider_attempt_contract_version != 1:
+    if (invocation.owner_generation != fencing_generation
+            or run.provider_attempt_contract_version != 2
+            or run.execution_version != Run.ExecutionVersion.V3):
         raise ProviderAttemptHistoryError("Provider-attempt owner generation is stale")
     invocation = ProviderInvocation.objects.select_for_update().get(pk=invocation.pk)
-    if invocation.decision_request_id is not None:
-        source = DecisionRequest.objects.select_for_update().get(pk=invocation.decision_request_id)
-        if (source.status != DecisionRequest.Status.CLAIMED
-                or source.claim_token != invocation.claim_token
-                or source.boundary.run_id != run.pk
-                or run.revision != invocation.source_revision):
-            raise ProviderAttemptHistoryError("Decision provider claim is no longer current")
-    else:
-        source = AdvanceProviderWork.objects.select_for_update().get(
-            pk=invocation.advance_provider_work_id,
-        )
-        if (source.status != AdvanceProviderWork.Status.CLAIMED
-                or source.run_id != run.pk or source.source_revision != invocation.source_revision
-                or run.revision != invocation.source_revision):
-            raise ProviderAttemptHistoryError("Notice provider claim is no longer current")
+    if invocation.v3_choice_request_id is None:
+        raise ProviderAttemptHistoryError("A v3 provider attempt requires a v3 choice source")
+    source = V3ChoiceRequest.objects.select_for_update().get(pk=invocation.v3_choice_request_id)
+    if (source.run_id != run.pk or source.source_revision != invocation.source_revision
+            or source.status not in (V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED)
+            or run.revision != invocation.source_revision):
+        raise ProviderAttemptHistoryError("v3 choice source is no longer current")
     return run, source, invocation
 
 
@@ -170,7 +183,8 @@ class ProviderAttemptRecorder:
                     raise ProviderAttemptHistoryError("Fallback source is not a known terminal submission")
             submission = ProviderSubmission.objects.create(
                 invocation=invocation, ordinal=ordinal, task=task, provider=provider,
-                model_code=model_code, fallback_from_id=fallback_from,
+                model_code=model_code, owner_generation=self.fencing_generation,
+                fallback_from_id=fallback_from,
             )
             return str(submission.pk)
 
@@ -225,6 +239,20 @@ class ProviderAttemptRecorder:
             invocation_id=self.invocation_id,
             status__in=(ProviderSubmission.Status.STARTED, ProviderSubmission.Status.AMBIGUOUS),
         ).exists()
+
+    def mark_started_submissions_ambiguous(self):
+        """Close provider sends whose caller failed without a terminal receipt."""
+        with transaction.atomic():
+            invocation = ProviderInvocation.objects.get(pk=self.invocation_id)
+            _lock_source(invocation, self.owner_id, self.fencing_generation)
+            ProviderSubmission.objects.filter(
+                invocation_id=self.invocation_id,
+                status=ProviderSubmission.Status.STARTED,
+            ).update(
+                status=ProviderSubmission.Status.AMBIGUOUS,
+                error_category="ambiguous_provider_outcome",
+                completed_at=timezone.now(),
+            )
 
 
 @contextmanager
@@ -307,7 +335,7 @@ async def finish_current_submission_ambiguously_after_cancel(submission_id, *, p
 def reconcile_run_provider_attempts(run_id):
     """Return a privacy-safe, read-only aggregate for one Run's durable history."""
     run = Run.objects.get(pk=run_id)
-    if run.provider_attempt_contract_version != 1:
+    if run.provider_attempt_contract_version not in (1, 2):
         return {
             "schema_version": 1, "coverage_status": "unversioned",
             "invocation_count": 0, "submission_count": 0,
@@ -320,17 +348,19 @@ def reconcile_run_provider_attempts(run_id):
 
     invocations = list(ProviderInvocation.objects.filter(run=run).select_related(
         "decision_request__boundary", "advance_provider_work", "retry_of__advance_provider_work",
-        "retry_authorization_event",
+        "retry_authorization_event", "v3_choice_request",
     ).prefetch_related("submissions").order_by("started_at", "id"))
     invocation_ids = {item.pk for item in invocations}
     by_decision = {}
     by_work = {}
+    by_choice = {}
     invalid = False
     authorized_retry_prior_ids = set()
     for invocation in invocations:
         has_decision = invocation.decision_request_id is not None
         has_work = invocation.advance_provider_work_id is not None
-        if has_decision == has_work or invocation.run_id != run.pk:
+        has_choice = invocation.v3_choice_request_id is not None
+        if sum((has_decision, has_work, has_choice)) != 1 or invocation.run_id != run.pk:
             invalid = True
             continue
         if invocation.status not in ProviderInvocation.Status.values:
@@ -344,14 +374,16 @@ def reconcile_run_provider_attempts(run_id):
             invalid = True
         if has_decision:
             source = invocation.decision_request
-            if (source.status not in DecisionRequest.Status.values
+            if (run.provider_attempt_contract_version != 1
+                    or source.status not in DecisionRequest.Status.values
                     or source.boundary.run_id != run.pk
                     or invocation.source_revision != source.boundary.base_revision):
                 invalid = True
             by_decision.setdefault(source.pk, []).append(invocation)
-        else:
+        elif has_work:
             source = invocation.advance_provider_work
-            if (source.status not in AdvanceProviderWork.Status.values
+            if (run.provider_attempt_contract_version != 1
+                    or source.status not in AdvanceProviderWork.Status.values
                     or source.run_id != run.pk
                     or invocation.source_revision != source.source_revision
                     or ((source.status == AdvanceProviderWork.Status.CLAIMED)
@@ -359,6 +391,15 @@ def reconcile_run_provider_attempts(run_id):
                     or (source.completed_at is not None and source.completed_at < source.created_at)):
                 invalid = True
             by_work.setdefault(source.pk, []).append(invocation)
+        else:
+            source = invocation.v3_choice_request
+            if (run.provider_attempt_contract_version != 2
+                    or run.execution_version != Run.ExecutionVersion.V3
+                    or source.run_id != run.pk
+                    or invocation.source_revision != source.source_revision
+                    or invocation.ordinal != 1):
+                invalid = True
+            by_choice.setdefault(source.pk, []).append(invocation)
         if invocation.retry_of_id is not None or invocation.retry_authorization_event_id is not None:
             event = invocation.retry_authorization_event
             prior = invocation.retry_of
@@ -425,7 +466,16 @@ def reconcile_run_provider_attempts(run_id):
                     and row.task != ProviderSubmission.Task.PERSON_DECISION):
                 invalid = True
             if (invocation.advance_provider_work_id is not None
-                    and row.task == ProviderSubmission.Task.PERSON_DECISION):
+                    and row.task in (ProviderSubmission.Task.PERSON_DECISION,
+                                     ProviderSubmission.Task.PERSON_PRESENTATION)):
+                invalid = True
+            if (invocation.v3_choice_request_id is not None
+                    and row.task not in (ProviderSubmission.Task.PERSON_DECISION,
+                                         ProviderSubmission.Task.PERSON_PRESENTATION)):
+                invalid = True
+            if (invocation.v3_choice_request_id is not None
+                    and (row.owner_generation <= 0
+                         or row.owner_generation > invocation.owner_generation)):
                 invalid = True
             by_task[row.task] = by_task.get(row.task, 0) + 1
             by_provider[row.provider] = by_provider.get(row.provider, 0) + 1
@@ -469,14 +519,22 @@ def reconcile_run_provider_attempts(run_id):
                         DecisionRequest.Status.ANSWERED, DecisionRequest.Status.APPLIED,
                     ) or not invocation.answer_persisted or invocation.decision_request.answer is None):
                     invalid = True
-            elif (not invocation.result_persisted or invocation.advance_provider_work.status
+            elif invocation.advance_provider_work_id is not None and (
+                    not invocation.result_persisted or invocation.advance_provider_work.status
                   != AdvanceProviderWork.Status.COMPLETED
                   or invocation.advance_provider_work.result is None):
+                invalid = True
+            elif invocation.v3_choice_request_id is not None and (
+                    not invocation.answer_persisted
+                    or invocation.v3_choice_request.status not in (
+                        V3ChoiceRequest.Status.ANSWERED, V3ChoiceRequest.Status.APPLIED,
+                    ) or invocation.v3_choice_request.answer is None):
                 invalid = True
         elif invocation.status in (ProviderInvocation.Status.AMBIGUOUS,
                                    ProviderInvocation.Status.FAILED):
             source_status = (invocation.decision_request.status if invocation.decision_request_id is not None
-                             else invocation.advance_provider_work.status)
+                             else invocation.advance_provider_work.status if invocation.advance_provider_work_id is not None
+                             else invocation.v3_choice_request.status)
             if source_status not in (DecisionRequest.Status.FAILED, AdvanceProviderWork.Status.FAILED):
                 invalid = True
 

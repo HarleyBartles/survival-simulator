@@ -3,14 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { advancePlayback, freezeEventWindow, movePlaybackCursor } from './eventPlayback'
 import { floorWithMostPeople } from './floorUtils'
-import { buildRunCreationRequest, scenarioPopulationForDisplay } from './scenarioSelection'
 import ManagerDashboard from './dashboard/ManagerDashboard'
 import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
 import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
-  getPersonDetail, getRun, getScenarioConfiguration, listDecisionProviders, listRuns,
-  resolveRun as resolveRunRequest, setRunPaused, updateRunCleaningSetting,
-  updateRunReceptionCapacity } from './app/simulationApi'
+  getPersonDetail, getRun, getV3RunSetup, listDecisionProviders, listRuns,
+  resolveRun as resolveRunRequest, respondToHousekeeping } from './app/simulationApi'
 import type { EventHistory, EventPlayback, PersonDetail, SimulationRun } from './app/simulationTypes'
 
 function errorMessage(reason: unknown): string {
@@ -29,18 +27,13 @@ export default function App() {
   const { data: providerCatalog = null, error: providerCatalogError, refetch: refreshProviderCatalog } = useQuery({
     queryKey: ['decision-providers'], queryFn: listDecisionProviders,
   })
-  const { data: scenarioConfiguration = null, error: scenarioConfigurationError } = useQuery({
-    queryKey: ['scenario-configuration'], queryFn: getScenarioConfiguration,
+  const { data: v3RunSetup = null, error: v3RunSetupError } = useQuery({
+    queryKey: ['v3-run-setup'], queryFn: getV3RunSetup,
   })
   const [providerOverride, setProviderOverride] = useState<string | null>(null)
   const [personCount, setPersonCount] = useState(12)
-  const [scenarioCode, setScenarioCode] = useState('')
-  const [staffRoomCount, setStaffRoomCount] = useState(0)
-  const [staffRoomTimeSharingEnabled, setStaffRoomTimeSharingEnabled] = useState(false)
-  const [mealSlotCapacity, setMealSlotCapacity] = useState<number | null>(null)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
   const [guestRoomCleaningSeconds, setGuestRoomCleaningSeconds] = useState<number | null>(null)
-  const [receptionServiceCapacity, setReceptionServiceCapacity] = useState<number | null>(null)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -58,11 +51,6 @@ export default function App() {
   })
   const resolveMutation = useMutation({
     mutationFn: resolveRunRequest,
-    retry: false,
-  })
-  const pauseMutation = useMutation({
-    mutationFn: ({ runId, action }: { runId: number; action: 'pause' | 'resume' }) =>
-      setRunPaused(runId, action),
     retry: false,
   })
   const advanceRun = advanceMutation.mutateAsync
@@ -140,13 +128,28 @@ export default function App() {
   const createRun = async () => {
     setBusy(true); setError(''); setPlaying(false)
     try {
-      const request = buildRunCreationRequest({
-        provider, scenarioCode: activeScenarioCode, personCount, scenarioDefinition: selectedScenarioDefinition,
-        mealSlotCapacity: activeMealSlotCapacity, mealPreparationSeconds: activeMealPreparationSeconds,
-        guestRoomCleaningSeconds: activeGuestRoomCleaningSeconds,
-        receptionServiceCapacity: activeReceptionServiceCapacity,
-        staffRoomCount, staffRoomTimeSharingEnabled, seed,
-      })
+      if (!v3RunSetup) throw new Error('First-hotel setup is still loading.')
+      const selectedSeed = seed === '' ? Date.now() % 2_147_483_647 : Number(seed)
+      if (!Number.isInteger(selectedSeed) || selectedSeed < 0 || selectedSeed > 2_147_483_647) {
+        throw new Error('Seed must be an integer from 0 to 2147483647.')
+      }
+      const request = {
+        provider: provider as 'scripted' | 'system_one' | 'jev',
+        start: {
+          code: `first-hotel-${selectedSeed}`,
+          start_time: v3RunSetup.start.start_time,
+          guest_count: personCount,
+          cook_count: v3RunSetup.start.cook_count,
+          housekeeper_count: v3RunSetup.start.housekeeper_count,
+        },
+        settings: {
+          meal_preparation_seconds: activeMealPreparationSeconds,
+          room_cleaning_seconds: activeGuestRoomCleaningSeconds,
+          restaurant_tables: Math.min(v3RunSetup.settings.restaurant_tables.default,
+            Math.max(1, Math.ceil(personCount / 2))),
+          seed: selectedSeed,
+        },
+      }
       const value = await createRunMutation.mutateAsync(request)
       queryClient.setQueryData(['run', value.id], value)
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null)
@@ -156,36 +159,6 @@ export default function App() {
       await refreshRuns()
     } catch (reason: unknown) { setError(errorMessage(reason)) }
     finally { setBusy(false) }
-  }
-
-  const changeRunCleaningSetting = async (seconds: number) => {
-    if (!run) return
-    setBusy(true); setError('')
-    try {
-      const updated = await updateRunCleaningSetting(run.id, seconds)
-      queryClient.setQueryData(['run', run.id], updated)
-      setRun(updated)
-      await refreshRuns()
-    } catch (reason: unknown) { setError(errorMessage(reason)) }
-    finally { setBusy(false) }
-  }
-
-  const changeRunReceptionCapacity = async (capacity: number) => {
-    if (!run) return
-    setBusy(true); setError('')
-    try {
-      const updated = await updateRunReceptionCapacity(run.id, capacity)
-      queryClient.setQueryData(['run', run.id], updated)
-      setRun(updated)
-      await refreshRuns()
-    } catch (reason: unknown) { setError(errorMessage(reason)) }
-    finally { setBusy(false) }
-  }
-
-  const selectScenario = (code: string) => {
-    setScenarioCode(code)
-    setStaffRoomCount(0)
-    setStaffRoomTimeSharingEnabled(false)
   }
 
   const resolve = async () => {
@@ -209,6 +182,17 @@ export default function App() {
     finally { setBusy(false) }
   }
 
+  const respondToRoomVisit = async (visitId: number, personId: number,
+                                    response: 'allow' | 'refuse' | 'ignore') => {
+    if (!run) return
+    setBusy(true); setError('')
+    try {
+      await respondToHousekeeping(run.id, visitId, personId, response)
+      await loadRun(run.id)
+    } catch (reason: unknown) { setError(errorMessage(reason)) }
+    finally { setBusy(false) }
+  }
+
   const pulse = useCallback(async () => {
     if (!run || playLock.current) return
     playLock.current = true
@@ -219,7 +203,8 @@ export default function App() {
         (decision.status === 'claimed' && decision.claim_is_stale))
       const allAnswered = decisions.length > 0 && decisions.every((decision) => decision.status === 'answered')
       const freshClaimed = decisions.some((decision) => decision.status === 'claimed' && !decision.claim_is_stale)
-      if (outstanding || allAnswered) {
+      const v3ChoiceAvailable = run.execution_version === 'v3' && run.available_person_choice === true
+      if (outstanding || allAnswered || v3ChoiceAvailable) {
         await resolveRun(run.id)
         resolvedWave = true
       } else if (freshClaimed) {
@@ -254,13 +239,6 @@ export default function App() {
     }, 1000)
     return () => window.clearInterval(timer)
   }, [eventPlaybackActive, runId])
-
-  const togglePause = async () => {
-    if (!run) return
-    const action = run.status === 'paused' ? 'resume' : 'pause'
-    try { await pauseMutation.mutateAsync({ runId: run.id, action }); await loadRun(run.id) }
-    catch (reason: unknown) { setError(errorMessage(reason)) }
-  }
 
   const loadOlderEvents = async () => {
     if (!run || currentEventHistory.loading || !hasOlderEvents) return
@@ -350,30 +328,20 @@ export default function App() {
   const provider = providerOverride || providerCatalog?.default_provider || ''
   const providerDefinitions = providerCatalog?.providers || []
   const selectedProviderDefinition = providerDefinitions.find((item) => item.code === provider)
-  const activeScenarioCode = scenarioCode || scenarioConfiguration?.scenarios?.find((item) => item.default)?.code || 'storm_hotel'
-  const activeMealSlotCapacity = mealSlotCapacity ?? scenarioConfiguration?.default_meal_slot_capacity ?? 4
-  const activeMealPreparationSeconds = mealPreparationSeconds ?? scenarioConfiguration?.default_meal_preparation_seconds ?? 900
+  const activeMealPreparationSeconds = mealPreparationSeconds
+    ?? v3RunSetup?.settings.meal_preparation_seconds.default ?? 900
   const activeGuestRoomCleaningSeconds = guestRoomCleaningSeconds
-    ?? scenarioConfiguration?.default_guest_room_cleaning_seconds ?? 600
-  const activeReceptionServiceCapacity = receptionServiceCapacity
-    ?? scenarioConfiguration?.default_reception_service_capacity ?? 1
-  const selectedScenarioDefinition = scenarioConfiguration?.scenarios?.find(
-    (item) => item.code === activeScenarioCode,
-  )
-  const displayedPersonCount = scenarioPopulationForDisplay(selectedScenarioDefinition, personCount)
+    ?? v3RunSetup?.settings.room_cleaning_seconds.default ?? 600
   const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
   const providerBlocked = selectedProviderDefinition
     && !['ready', 'not_loaded'].includes(selectedProviderDefinition.status)
     && !selectedProviderDefinition.fallback_ready
-  const startupError = runsError || providerCatalogError || scenarioConfigurationError || personDetailError
+  const startupError = runsError || providerCatalogError || v3RunSetupError || personDetailError
   const simulationPage = <SimulationPage
     run={run} createRun={createRun} busy={busy} provider={provider} providerBlocked={providerBlocked}
-    cleaningDurationOptions={scenarioConfiguration?.guest_room_cleaning_duration_seconds || []}
-    updateCleaningSetting={changeRunCleaningSetting}
-    receptionServiceCapacityOptions={scenarioConfiguration?.reception_service_capacity_values || []}
-    updateReceptionServiceCapacity={changeRunReceptionCapacity}
-    runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying} togglePause={togglePause}
+    runProviderDefinition={runProviderDefinition} playing={playing} setPlaying={setPlaying}
     pendingCount={pendingCount} resolve={resolve} advance={advance} error={error} setError={setError}
+    respondToRoomVisit={respondToRoomVisit}
     freshClaimedDecisions={freshClaimedDecisions} canApplySavedAnswers={canApplySavedAnswers}
     retryableDecisionCount={retryableDecisionCount} decisions={decisions} activities={activities} floor={floor}
     setFloor={setFloor} selectPerson={selectPerson} selectedId={selectedId} selectedPerson={selectedPerson}
@@ -413,78 +381,40 @@ export default function App() {
                 : `${selectedProviderDefinition.action} · hosted fallback ${selectedProviderDefinition.fallback_ready ? 'ready' : 'unavailable'}`}
           </small>}
         </label>
-        <label className="select-wrap"><span>SCENARIO</span>
-          <select value={activeScenarioCode} onChange={(event) => selectScenario(event.target.value)}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.scenarios || []).map((item) =>
-              <option value={item.code} key={item.code}>{item.label}</option>)}
-          </select>
-          {selectedScenarioDefinition?.person_count && <small>
-            {selectedScenarioDefinition.guest_count} guests + {selectedScenarioDefinition.staff_count} staff
-            {' '}· {selectedScenarioDefinition.schedule}
-            {selectedScenarioDefinition.experimental ? ' · experimental' : ''}
-          </small>}
+        <label className="select-wrap"><span>START</span>
+          <input value="First hotel · 18:00" readOnly aria-label="Run start" />
         </label>
-        <label className="count-wrap"><span>PEOPLE</span>
-          <select value={displayedPersonCount}
+        <label className="count-wrap"><span>GUESTS</span>
+          <select value={personCount}
             onChange={(event) => setPersonCount(Number(event.target.value))}
-            disabled={Boolean(selectedScenarioDefinition?.person_count)}>
-            <option value={12}>12</option><option value={30}>30</option>
-            <option value={100}>100</option><option value={112}>112</option>
-          </select>
-          <small>{scenarioConfiguration?.population_guidance}</small>
-        </label>
-        {(selectedScenarioDefinition?.staff_room_count_options?.length || 0) > 1 &&
-          <label className="count-wrap"><span>STAFF BEDROOMS</span>
-            <select value={staffRoomCount} onChange={(event) => setStaffRoomCount(Number(event.target.value))}>
-              {selectedScenarioDefinition?.staff_room_count_options?.map((count) =>
-                <option value={count} key={count}>{count === 0 ? 'Standard allocation' : count}</option>)}
-            </select>
-          </label>}
-        {selectedScenarioDefinition?.staff_room_time_sharing_supported && staffRoomCount === 6 &&
-          <label className="count-wrap"><span>TIME-SHARE STAFF ROOMS</span>
-            <input type="checkbox" checked={staffRoomTimeSharingEnabled}
-              onChange={(event) => setStaffRoomTimeSharingEnabled(event.target.checked)} />
-            <small>Experimental. Each logical sleeping place is shared only after both staff agree and a holder explicitly hands it over.</small>
-          </label>}
-        <label className="count-wrap"><span>COOK SLOTS</span>
-          <select value={activeMealSlotCapacity} onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.meal_slot_capacity_values || []).map((value) =>
-              <option value={value} key={value}>{value} per cook</option>)}
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.guest_count_options || []).map((value) =>
+              <option value={value} key={value}>{value}</option>)}
           </select>
         </label>
         <label className="count-wrap"><span>PREP TIME</span>
           <select value={activeMealPreparationSeconds}
             onChange={(event) => setMealPreparationSeconds(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.meal_preparation_duration_seconds || []).map((value) =>
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.settings.meal_preparation_seconds.options || []).map((value) =>
               <option value={value} key={value}>{value / 60} min/order</option>)}
           </select>
         </label>
         <label className="count-wrap"><span>ROOM CLEANING TIME</span>
           <select value={activeGuestRoomCleaningSeconds}
             onChange={(event) => setGuestRoomCleaningSeconds(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.guest_room_cleaning_duration_seconds || []).map((value) =>
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.settings.room_cleaning_seconds.options || []).map((value) =>
               <option value={value} key={value}>{value / 60} min/room</option>)}
           </select>
           <small>Default 10 minutes is a working assumption, not calibrated.</small>
-        </label>
-        <label className="count-wrap"><span>RECEPTION SERVICE SLOTS</span>
-          <select value={activeReceptionServiceCapacity}
-            onChange={(event) => setReceptionServiceCapacity(Number(event.target.value))}
-            disabled={!scenarioConfiguration}>
-            {(scenarioConfiguration?.reception_service_capacity_values || []).map((value) =>
-              <option value={value} key={value}>{value}</option>)}
-          </select>
-          <small>Maximum concurrent services. Default is one.</small>
         </label>
         <label className="seed-wrap"><span>SEED · blank is random</span>
           <input inputMode="numeric" type="number" min="0" max="2147483647" value={seed}
             onChange={(event) => setSeed(event.target.value)} placeholder="Random" />
         </label>
-        <button className="primary-button" onClick={createRun} disabled={busy || !provider || providerBlocked}>New simulation <span>＋</span></button>
+        <button className="primary-button" onClick={createRun}
+          disabled={busy || !provider || providerBlocked || !v3RunSetup}>New simulation <span>＋</span></button>
       </div>
     </header>
 

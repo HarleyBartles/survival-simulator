@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator,
+from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator,
                       model_serializer, model_validator)
 
 from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
@@ -14,9 +14,11 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 41
+CONTRACT_VERSION = 46
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
+STAFF_SLEEP_CONTRACT_VERSION = 45
+STAFF_MEAL_CONTRACT_VERSION = 46
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -36,6 +38,8 @@ class PressureName(StrEnum):
 
 class ActivityName(StrEnum):
     EAT = "eat"
+    ORDER_STANDARD_MEAL = "order_standard_meal"
+    CONSUME_STANDARD_MEAL = "consume_standard_meal"
     PRE_SERVICE_MEAL_WAIT = "pre_service_meal_wait"
     DRINK_WATER = "drink_water"
     TRAVEL_TO_WATER_SOURCE = "travel_to_water_source"
@@ -593,6 +597,11 @@ class RoomVisitResponseStatusName(StrEnum):
     IGNORED = "ignored"
 
 
+class HousekeepingCleaningResponseActionName(StrEnum):
+    ASK_TO_LEAVE = "ask_to_leave"
+    LET_FINISH = "let_finish"
+
+
 class RoomVisitEventName(StrEnum):
     ARRIVED = "room_visit_arrived"
     REQUESTED = "room_visit_requested"
@@ -1031,6 +1040,21 @@ PRESSURE_DEFINITIONS = {
 }
 
 ACTIVITY_DEFINITIONS = {
+    ActivityName.ORDER_STANDARD_MEAL: ActivityDefinition(
+        pressure=PressureName.HUNGER, duration_seconds=1, effect={},
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+                           ActivityContextEligibility(role="staff", settings=[SettingName.DINING])],
+        verb="Get a standard meal", local_label="Get a meal at the restaurant",
+        remote_label="Get a meal at {location}",
+    ),
+    ActivityName.CONSUME_STANDARD_MEAL: ActivityDefinition(
+        pressure=PressureName.HUNGER, duration_seconds=1,
+        effect={PressureName.HUNGER: -0.75},
+        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+                           ActivityContextEligibility(role="staff", settings=[SettingName.DINING])],
+        verb="Eat the prepared meal", local_label="Eat the prepared meal",
+        remote_label="Eat the prepared meal at {location}",
+    ),
     ActivityName.EAT: ActivityDefinition(pressure=PressureName.HUNGER, duration_seconds=600,
                                          effect={PressureName.HUNGER: -0.75}, verb="Eat",
                                          shared_resource=ActivityResourceName.SEAT,
@@ -1046,7 +1070,10 @@ ACTIVITY_DEFINITIONS = {
                                          local_label="Eat here", remote_label="Eat at {location}"),
     ActivityName.PRE_SERVICE_MEAL_WAIT: ActivityDefinition(
         pressure=PressureName.HUNGER, duration_seconds=1, effect={},
-        eligible_contexts=[ActivityContextEligibility(role="guest", settings=[SettingName.DINING])],
+        eligible_contexts=[
+            ActivityContextEligibility(role="guest", settings=[SettingName.DINING]),
+            ActivityContextEligibility(role="staff", settings=[SettingName.DINING]),
+        ],
         verb="Wait for meal service", local_label="Travel to the restaurant and wait for opening",
         remote_label="Travel to {location} and wait for meal service",
     ),
@@ -1587,6 +1614,8 @@ class PersonState(TypedModel):
     is_asleep: StrictBool = Field(default=False, exclude=True)
     known_location_codes: list[str] = Field(default_factory=list)
     needs: dict[str, NormalizedScalar]
+    pressure_tolerances: dict[PressureName, NormalizedScalar] = Field(default_factory=dict)
+    pressure_growth_per_hour: dict[PressureName, float] = Field(default_factory=dict)
     traits: dict[str, NormalizedScalar]
     intention: IntentionName | None = None
     activity_id: str | None = None
@@ -1597,6 +1626,21 @@ class PersonState(TypedModel):
     def declared_needs_only(cls, values):
         if not set(values).issubset({item.value for item in PressureName}):
             raise ValueError("person needs must use declared pressure names")
+        return values
+
+    @field_validator("pressure_tolerances")
+    @classmethod
+    def declared_pressure_tolerances_only(cls, values):
+        if not set(values).issubset(set(PressureName)):
+            raise ValueError("person pressure tolerances must use declared pressure names")
+        return values
+
+    @field_validator("pressure_growth_per_hour")
+    @classmethod
+    def declared_pressure_growth_only(cls, values):
+        if (not set(values).issubset(set(PressureName))
+                or any(not 0 <= rate <= 1 for rate in values.values())):
+            raise ValueError("person pressure growth must use declared pressure names and bounded rates")
         return values
 
     @field_validator("traits")
@@ -1849,6 +1893,9 @@ class DecisionOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: int = Field(ge=0)
+    expected_wake_at: StrictInt | None = Field(default=None, ge=0)
+    expected_wake_label: StrictStr | None = Field(default=None, max_length=80)
+    travel_seconds: StrictInt | None = Field(default=None, ge=0)
     water_source_evidence_id: StrictInt | None = Field(default=None, gt=0)
     water_source_event_sequence: StrictInt | None = Field(default=None, gt=0)
     water_route: list[WaterRouteLeg] = Field(default_factory=list)
@@ -1886,6 +1933,15 @@ class DecisionOption(TypedModel):
               or self.water_source_evidence_id is not None
               or self.water_source_event_sequence is not None or self.water_route):
             raise ValueError("water travel metadata is reserved for the typed travel option")
+        has_wake_forecast = (self.expected_wake_at is not None
+                             and self.expected_wake_label is not None
+                             and self.travel_seconds is not None)
+        if self.kind == "sleep_choice":
+            if not has_wake_forecast:
+                raise ValueError("sleep choices require a predicted wake time and readable label")
+        elif (self.expected_wake_at is not None or self.expected_wake_label is not None
+              or self.travel_seconds is not None):
+            raise ValueError("wake forecasts are reserved for sleep choices")
         return self
 
 
@@ -2011,6 +2067,23 @@ class RoomVisitResponseOption(TypedModel):
     kind: Literal["room_visit_response"]
     request_id: str
     action: RoomVisitResponseActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
+class HousekeepingCleaningContext(TypedModel):
+    visit_id: StrictInt = Field(gt=0)
+    room_code: StrictStr
+    housekeeper_code: StrictStr
+    cleaning_due_at: StrictInt = Field(gt=0)
+
+
+class HousekeepingCleaningResponseOption(TypedModel):
+    id: str
+    kind: Literal["housekeeping_cleaning_response"]
+    visit_id: StrictInt = Field(gt=0)
+    action: HousekeepingCleaningResponseActionName
     reason: str
     label: str
     estimated_duration_seconds: Literal[0] = 0
@@ -2196,6 +2269,7 @@ class DecisionPhaseName(StrEnum):
     JOINT = "joint"
     INTENTION = "intention"
     ACTION = "action"
+    COMPETING = "competing"
 
 
 class DecisionEnvelope(TypedModel):
@@ -2255,8 +2329,36 @@ class ReceptionInquiryOption(TypedModel):
     estimated_duration_seconds: int = Field(ge=0)
 
 
+class PersonalBeliefMemory(TypedModel):
+    """Owner-private subjective claim frozen into a later D1 packet."""
+
+    id: StrictStr = Field(min_length=1, max_length=160)
+    claim: StrictStr = Field(min_length=1, max_length=600)
+    uncertainty: StrictFloat | StrictInt = Field(ge=0, le=1)
+    source_ids: list[StrictStr] = Field(min_length=1, max_length=4)
+    origin_choice_id: StrictInt = Field(gt=0)
+    simulation_time: StrictInt = Field(ge=0)
+    revision_of_id: StrictStr | None = None
+
+    @field_validator("claim")
+    @classmethod
+    def trim_claim(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("belief claim cannot be blank")
+        return value
+
+    @field_validator("source_ids")
+    @classmethod
+    def unique_sources(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("belief source IDs must be unique")
+        return value
+
+
 class DecisionPacket(TypedModel):
     request_id: str
+    presentation: str | None = None
     contract_id: str
     contract_version: StrictInt
     decision_envelope: DecisionEnvelope | None = None
@@ -2266,6 +2368,7 @@ class DecisionPacket(TypedModel):
     pre_service_meal_wait_lead_seconds: StrictInt = Field(default=0, ge=0)
     terms: dict[str, str]
     person: PersonState
+    personal_beliefs: list[PersonalBeliefMemory] = Field(default_factory=list, max_length=5)
     active_activity: "ActivityInterruptionContext | None" = None
     meal_seat_wait: MealSeatWaitContext | None = None
     reception_inquiry_need: ReceptionInquiryNeedContext | None = None
@@ -2293,11 +2396,13 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
+    active_housekeeping_cleaning: HousekeepingCleaningContext | None = None
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
     options: list[IntentionChoiceOption | PreServiceMealWaitOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
+                  HousekeepingCleaningResponseOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
                   StaffRoomReleaseOption | StaffRoomCoallocationOption |
@@ -2346,6 +2451,16 @@ class DecisionPacket(TypedModel):
                        and option.intention_code.value != envelope.active_intention
                        for option in self.options):
                     raise ValueError("candidate intention must match the selected active intention")
+            if envelope.phase == DecisionPhaseName.COMPETING:
+                if (envelope.active_intention is not None
+                        or set(envelope.candidate_intentions) != set(option_ids)
+                        or any(code not in {item.value for item in self.intention_definitions}
+                               for code in envelope.candidate_intentions.values())):
+                    raise ValueError("competing choices require one declared intention per option")
+                if any(isinstance(option, DecisionOption)
+                       and envelope.candidate_intentions.get(option.id) != option.intention_code.value
+                       for option in self.options):
+                    raise ValueError("competing option intention must match its typed action")
             if envelope.phase == DecisionPhaseName.JOINT and self.contract_version >= 40:
                 raise ValueError("new decision packets must declare an intention or action phase")
         elif self.contract_version >= 40:
@@ -2381,6 +2496,19 @@ class DecisionPacket(TypedModel):
         visit_request_ids = {request.request_id for request in self.room_visit_requests}
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
+        cleaning_options = [option for option in self.options
+                            if isinstance(option, HousekeepingCleaningResponseOption)]
+        if cleaning_options:
+            context = self.active_housekeeping_cleaning
+            if (self.contract_version < 44 or self.person.role != "guest"
+                    or context is None or self.person.location_id != context.room_code
+                    or {option.visit_id for option in cleaning_options} != {context.visit_id}
+                    or {option.action for option in cleaning_options}
+                    != {HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
+                        HousekeepingCleaningResponseActionName.LET_FINISH}):
+                raise ValueError("cleaning responses must match this guest's active room visit")
+        elif self.active_housekeeping_cleaning is not None:
+            raise ValueError("active cleaning context requires its guest decision options")
         for option in self.options:
             if isinstance(option, IntentionChoiceOption):
                 continue
@@ -2403,6 +2531,38 @@ class DecisionPacket(TypedModel):
                         or option.target_location_id not in self.person.known_location_codes
                         or option.interrupts_activity != expected_interruption):
                     raise ValueError("pre-service meal wait must match this hungry guest's known upcoming opening")
+                continue
+            if (isinstance(option, DecisionOption)
+                    and option.kind in {"restaurant_meal_choice", "restaurant_consume_choice",
+                                        "restaurant_wait_choice"}
+                    and self.person.role == "staff"):
+                if self.contract_version < STAFF_MEAL_CONTRACT_VERSION:
+                    raise ValueError("staff restaurant choices require the staff meal contract")
+                if option.kind == "restaurant_meal_choice":
+                    activity = self.activity_definitions.get(ActivityName.ORDER_STANDARD_MEAL)
+                    if (self.person.staff_profile is None
+                            or self.person.staff_profile.duty_state not in
+                            (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT)
+                            or self.person.needs.get(PressureName.HUNGER.value, 0)
+                            < self.person.pressure_tolerances.get(
+                                PressureName.HUNGER,
+                                self.pressure_definitions[PressureName.HUNGER].offers_at,
+                            )
+                            or activity is None
+                            or not any(context.role == "staff"
+                                       and SettingName.DINING in context.settings
+                                       for context in activity.eligible_contexts)):
+                        raise ValueError("staff meal choice must match due hunger and an eligible dining window")
+                elif option.kind == "restaurant_consume_choice":
+                    activity = self.activity_definitions.get(ActivityName.CONSUME_STANDARD_MEAL)
+                    if (self.person.location_id != "restaurant" or activity is None
+                            or not any(context.role == "staff"
+                                       and SettingName.DINING in context.settings
+                                       for context in activity.eligible_contexts)):
+                        raise ValueError("staff meal consumption requires a ready meal at the restaurant")
+                elif (self.person.location_id != "restaurant"
+                      or option.target_location_id not in self.person.known_location_codes):
+                    raise ValueError("staff table choice requires a known return location from the restaurant")
                 continue
             if isinstance(option, DecisionOption) and option.kind == "travel_to_water":
                 if (option.intention_code != IntentionName.GET_WATER
@@ -2432,13 +2592,38 @@ class DecisionPacket(TypedModel):
                     raise ValueError("party meal proposals require a guest with an introduced party roster")
                 continue
             if isinstance(option, PressureDeferralOption):
+                if self.contract_version >= 42:
+                    available_pressures = {
+                        self.activity_definitions[ActivityName(candidate.activity_code)].pressure
+                        for candidate in self.options if isinstance(candidate, DecisionOption)
+                    }
+                    review_interval = (pressure_deferral_review_interval(
+                        self.person.pressure_deferrals.get(
+                            option.pressure, PressureDeferralState(),
+                        ).repeat_count,
+                    ) if option.pressure == PressureName.HUNGER else 3_600)
+                    if (option.pressure not in available_pressures
+                            or self.person.needs.get(option.pressure.value, 0)
+                            < self.person.pressure_tolerances.get(
+                                option.pressure,
+                                self.pressure_definitions[option.pressure].offers_at,
+                            )
+                            or self.person.pressure_deferrals.get(
+                                option.pressure, PressureDeferralState(),
+                            ).review_at not in (None, self.simulation_time)
+                            or option.review_interval_seconds != review_interval
+                            or option.review_at != self.simulation_time + review_interval):
+                        raise ValueError("pressure deferral must match an eligible v3 pressure review")
+                    continue
                 activity_options = [candidate for candidate in self.options
                                     if isinstance(candidate, DecisionOption)]
                 deferral_options = [candidate for candidate in self.options
                                     if isinstance(candidate, PressureDeferralOption)]
                 if (len(self.options) != 2 or len(deferral_options) != 1 or len(activity_options) != 1
                         or self.person.needs.get(option.pressure.value, 0)
-                        < self.pressure_definitions[option.pressure].offers_at
+                        < self.person.pressure_tolerances.get(
+                            option.pressure, self.pressure_definitions[option.pressure].offers_at,
+                        )
                         or self.person.pressure_deferrals.get(option.pressure, PressureDeferralState()).review_at
                         not in (None, self.simulation_time)):
                     raise ValueError("pressure deferral requires exactly two choices and one eligible activity "
@@ -2452,6 +2637,36 @@ class DecisionPacket(TypedModel):
                 if option.review_at != self.simulation_time + option.review_interval_seconds:
                     raise ValueError("pressure deferral review must follow the frozen decision time")
                 continue
+            if (self.contract_version >= 42 and isinstance(option, DecisionOption)
+                    and option.kind == "sleep_choice"):
+                fatigue_tolerance = self.person.pressure_tolerances.get(
+                    PressureName.FATIGUE,
+                    self.pressure_definitions[PressureName.FATIGUE].offers_at,
+                )
+                if self.person.role == "guest":
+                    destination = self.person.personal_room_code
+                    eligible = destination is not None
+                elif (self.person.role == "staff"
+                      and self.contract_version >= STAFF_SLEEP_CONTRACT_VERSION):
+                    destination = "staffroom"
+                    eligible = (
+                        self.person.staff_profile is not None
+                        and self.person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                    )
+                else:
+                    destination = None
+                    eligible = False
+                if (not eligible
+                        or option.activity_code != ActivityName.SLEEP.value
+                        or option.intention_code != IntentionName.REST
+                        or option.target_location_id != destination
+                        or option.expected_wake_at is None
+                        or option.expected_wake_at <= self.simulation_time
+                        or option.travel_seconds is None
+                        or not option.expected_wake_label
+                        or self.person.needs.get(PressureName.FATIGUE.value, 0) < fatigue_tolerance):
+                    raise ValueError("sleep choice must match this fatigued person's eligible rest destination")
+                continue
             if isinstance(option, MealSeatWaitOption):
                 continue
             if isinstance(option, RoomVisitAccessOption):
@@ -2464,6 +2679,8 @@ class DecisionPacket(TypedModel):
             if isinstance(option, RoomVisitResponseOption):
                 if self.person.role != "guest" or option.request_id not in visit_request_ids:
                     raise ValueError("room visit responses require this guest's own pending request")
+                continue
+            if isinstance(option, HousekeepingCleaningResponseOption):
                 continue
             if isinstance(option, StaffAccommodationRequestOption):
                 policy_known = any(

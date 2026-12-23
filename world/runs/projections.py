@@ -38,14 +38,31 @@ from world.time_format import clock_label
 
 
 
-def run_list_summaries():
-    """Return the bounded, newest-first API summary rows for the run picker."""
-    return [
+def run_list_summaries(*, limit=50, before_id=None, status=None,
+                       execution_version=None, provider=None, scenario_prefix=None):
+    """Return one bounded, newest-first page of Run summaries."""
+    runs = Run.objects.order_by("-id")
+    if before_id is not None:
+        runs = runs.filter(pk__lt=before_id)
+    if status is not None:
+        runs = runs.filter(status=status)
+    if execution_version is not None:
+        runs = runs.filter(execution_version=execution_version)
+    if provider is not None:
+        runs = runs.filter(provider=provider)
+    if scenario_prefix is not None:
+        runs = runs.filter(scenario__startswith=scenario_prefix)
+    page = list(runs[:limit + 1])
+    has_older = len(page) > limit
+    page = page[:limit]
+    summaries = [
         {
             "id": run.pk,
+            "execution_version": run.execution_version,
             "scenario": run.scenario,
             "status": run.status,
             "simulation_time": run.simulation_time,
+            "revision": run.revision,
             "clock": clock_label(run.simulation_time),
             "provider": run.provider,
             "seed": run.seed,
@@ -61,8 +78,14 @@ def run_list_summaries():
                 run.restaurant_tables.order_by("code").values_list("seat_capacity", flat=True)
             ),
         }
-        for run in Run.objects.order_by("-id")[:50]
+        for run in page
     ]
+    return {
+        "runs": summaries,
+        "has_older": has_older,
+        "next_before_id": summaries[-1]["id"] if has_older and summaries else None,
+        "limit": limit,
+    }
 
 
 

@@ -8,7 +8,7 @@ from world.codex import (
 )
 from world.knowledge.projections import project_understanding
 from world.history.person_history import PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT
-from world.models import StaffTask
+from world.models import Person, Run, StaffTask, V3ChoiceRequest, V3GuestRoomAssignment
 from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
@@ -78,10 +78,12 @@ def serialize_person(run, code, *, bounded_history=False):
         "staff_task": owned_task,
         "staff_task_offers": received_offers,
         "pressure_deferrals": person.pressure_deferrals,
+        "available_decisions": _available_decisions_for_person(run, person),
         "needs": {
             pressure: float(getattr(person, field))
             for field, pressure in NEED_MODEL_FIELDS.items()
         },
+        **_v3_sleep_projection(run, person),
         "traits": person.traits,
         "known_evidence": [item.model_dump(mode="json") for item in evidence],
         "known_understanding": [
@@ -93,3 +95,48 @@ def serialize_person(run, code, *, bounded_history=False):
     }
     result.update(history_projection)
     return result
+
+
+def _available_decisions_for_person(run, person):
+    if run.execution_version != Run.ExecutionVersion.V3:
+        return []
+    choice = V3ChoiceRequest.objects.filter(
+        run=run,
+        person=person,
+        source_revision=run.revision,
+        status=V3ChoiceRequest.Status.FROZEN,
+    ).first()
+    if choice is None:
+        return []
+    return [{
+        "id": option.get("id"),
+        "kind": option.get("kind"),
+        "label": option.get("label"),
+        "reason": option.get("reason"),
+    } for option in choice.packet.get("options", [])]
+
+
+def _v3_sleep_projection(run, person):
+    if run.execution_version != Run.ExecutionVersion.V3 or person.role != Person.Role.GUEST:
+        return {}
+    episode = person.v3_sleep_episodes.order_by("-selected_at", "-pk").first()
+    profile = None
+    if (person.fatigue_growth_per_hour is not None
+            and person.fatigue_tolerance is not None
+            and person.fatigue_recovery_seconds is not None):
+        profile = {
+            "growth_per_hour": float(person.fatigue_growth_per_hour),
+            "tolerance": float(person.fatigue_tolerance),
+            "recovery_seconds": person.fatigue_recovery_seconds,
+        }
+    assignment = V3GuestRoomAssignment.objects.filter(run=run, person=person).first()
+    sleep = None if episode is None else {
+        "kind": episode.kind,
+        "status": episode.status,
+        "selected_at": episode.selected_at,
+        "predicted_wake_at": episode.wake_due_at,
+        "wake_at": episode.wake_at,
+        "wake_reason": episode.wake_reason,
+        "door_dnd": bool(assignment and assignment.do_not_disturb),
+    }
+    return {"fatigue_profile": profile, "sleep": sleep}

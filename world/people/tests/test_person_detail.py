@@ -4,33 +4,16 @@ from django.db.models.deletion import RestrictedError
 from django.test import TestCase
 from django.urls import reverse
 
-from world.models import (Evidence, Person,
+from world.models import (Boundary, DecisionRequest, Evidence, Person,
                           Run, WorldEvent)
 from world.knowledge import EvidenceKind
-from world.services import (_current_evidence_for_people, _knowledge_for_people,
-                            create_run as _create_run,
-                            record_corrective_evidence)
-
-
-def create_run(*args, **kwargs):
-    """Use legacy Runs for direct-service fixtures in this API test module.
-
-    HTTP-created Runs and provider-attempt tests cover the version-1 contract.
-    These fixtures predate runtime ownership and exercise unrelated API/service
-    behavior through direct calls.
-    """
-    run = _create_run(*args, **kwargs)
-    Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
-    run.provider_attempt_contract_version = None
-    return run
+from world.knowledge.corrections import record_correction
+from world.people.knowledge_reads import _current_evidence_for_people, _knowledge_for_people
+from world.runs.tests.support import create_run
 
 class PersonDetailApiTests(TestCase):
     def test_person_detail_exposes_disputed_current_claim_with_both_sources(self):
-        created = self.client.post(reverse("runs:list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 22}),
-                                   content_type="application/json")
-        self.assertEqual(created.status_code, 201)
-        run = Run.objects.get(pk=created.json()["id"])
+        run = create_run(person_count=12, seed=22, provider="scripted")
         person = run.people.get(code="staff-manager")
         for value, source in (("closed", "weather_service"), ("open", "guest_rumor")):
             Evidence.objects.create(
@@ -50,7 +33,13 @@ class PersonDetailApiTests(TestCase):
     def test_correction_changes_current_view_without_mutating_frozen_packet_or_evidence(self):
         run = create_run(person_count=12, seed=21, provider="scripted")
         owner = Person.objects.get(run=run, code="staff-manager")
-        decision = owner.decisions.order_by("id").first()
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.FROZEN, base_revision=run.revision,
+        )
+        decision = DecisionRequest.objects.create(
+            boundary=boundary, person=owner, packet={"known_understanding": []},
+        )
         frozen_packet = decision.packet
         source_event = run.events.order_by("sequence").first()
         corrected = Evidence.objects.create(
@@ -63,7 +52,7 @@ class PersonDetailApiTests(TestCase):
             simulation_time=run.simulation_time, kind="road_status_correction",
             actors=[owner.code], payload={"corrects_source": corrected.source},
         )
-        replacement = record_corrective_evidence(
+        replacement = record_correction(
             run=run, owner=owner, event=event, corrects=corrected, value="closed",
             kind=EvidenceKind.REPORTED.value, source="official_correction",
             learned_at=run.simulation_time, effective_at=run.simulation_time - 1_200,
@@ -99,13 +88,13 @@ class PersonDetailApiTests(TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "one person's knowledge"):
-            record_corrective_evidence(
+            record_correction(
                 run=first, owner=owner, event=owner_event, corrects=original, value="closed",
                 kind=EvidenceKind.REPORTED.value, source="invalid-owner-correction",
                 learned_at=owner_event.simulation_time, effective_at=owner_event.simulation_time,
             )
         with self.assertRaisesRegex(ValueError, "one run"):
-            record_corrective_evidence(
+            record_correction(
                 run=first, owner=owner, event=owner_event, corrects=other_run_evidence, value="closed",
                 kind=EvidenceKind.REPORTED.value, source="invalid-run-correction",
                 learned_at=owner_event.simulation_time, effective_at=owner_event.simulation_time,
@@ -125,7 +114,7 @@ class PersonDetailApiTests(TestCase):
             simulation_time=run.simulation_time, kind="road_status_correction",
             actors=[owner.code], payload={},
         )
-        correction = record_corrective_evidence(
+        correction = record_correction(
             run=run, owner=owner, event=correction_event, corrects=original, value="closed",
             kind=EvidenceKind.REPORTED.value, source="official-correction",
             learned_at=run.simulation_time, effective_at=run.simulation_time,
@@ -137,10 +126,17 @@ class PersonDetailApiTests(TestCase):
 
     def test_current_claim_batch_is_one_owner_scoped_as_of_query(self):
         run = create_run(person_count=12, seed=20, provider="scripted")
-        expected_people = {"staff-manager", "staff-reception", "staff-reception-2"}
+        expected_people = {"staff-manager", "staff-head-chef", "cook-001"}
         people = list(run.people.filter(code__in=expected_people).order_by("id"))
         self.assertEqual({person.code for person in people}, expected_people)
         self.assertEqual(len(people), 3)
+        Evidence.objects.bulk_create([
+            Evidence(run=run, owner=person, subject_kind="world", subject_code="road",
+                     predicate="status", value="closed", kind=EvidenceKind.REPORTED.value,
+                     source="boundary_report", learned_at=run.simulation_time,
+                     effective_at=run.simulation_time)
+            for person in people
+        ])
 
         with self.assertNumQueries(1):
             claims = _current_evidence_for_people(run, people, run.simulation_time)
@@ -152,11 +148,7 @@ class PersonDetailApiTests(TestCase):
                                 for item in claims[person.code]))
 
     def test_person_detail_excludes_evidence_learned_after_simulation_time(self):
-        created = self.client.post(reverse("runs:list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 23}),
-                                   content_type="application/json")
-        self.assertEqual(created.status_code, 201)
-        run = Run.objects.get(pk=created.json()["id"])
+        run = create_run(person_count=12, seed=23, provider="scripted")
         person = run.people.order_by("id").first()
         Evidence.objects.create(run=run, owner=person, subject_kind="world", subject_code="road",
                                 predicate="status", value="closed", kind=EvidenceKind.REPORTED.value,
@@ -176,11 +168,7 @@ class PersonDetailApiTests(TestCase):
         self.assertEqual(evidence[0]["effective_at"], run.simulation_time)
 
     def test_candidate_evidence_batch_is_owner_scoped_time_bounded_and_capped(self):
-        created = self.client.post(reverse("runs:list"),
-                                   data=json.dumps({"provider": "scripted", "person_count": 12, "seed": 24}),
-                                   content_type="application/json")
-        self.assertEqual(created.status_code, 201)
-        run = Run.objects.get(pk=created.json()["id"])
+        run = create_run(person_count=12, seed=24, provider="scripted")
         people = list(run.people.order_by("id")[:2])
         as_of = run.simulation_time + 100
         for person in people:
