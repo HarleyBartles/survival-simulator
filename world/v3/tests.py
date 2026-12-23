@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 from django.db import close_old_connections, transaction
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
+from django.utils import timezone
 from uuid import uuid4
 from decimal import Decimal
 import json
@@ -8,7 +11,7 @@ from unittest.mock import patch
 import threading
 
 from world.models import (
-    Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand,
+    Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, RunRuntimeLease,
     V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent,
     V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, WorldEvent,
 )
@@ -1454,6 +1457,243 @@ class V3RunCreationTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(Run.objects.filter(v3_configuration__start__code="boolean-table-count").count(), 0)
+
+
+class V3LifecycleApiTests(TestCase):
+    def test_historical_v2_pause_and_resume_remain_read_only(self):
+        run = Run.objects.create(scenario="historical-pause-contract")
+
+        for route in ("runs:pause", "runs:resume"):
+            response = self.client.post(
+                reverse(route, args=[run.pk]), data="{}", content_type="application/json",
+                HTTP_IDEMPOTENCY_KEY=f"historical-{route}",
+            )
+            self.assertEqual(response.status_code, 409, response.json())
+            self.assertEqual(response.json()["error"], "historical_run_read_only")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_pending_pause_reserves_queue_against_later_advance(self):
+        run = create_run(
+            HotelStart("pause-queue-order", 64_800, 1, 4, 1),
+            HotelSettings(seed=813),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+
+        paused = self.client.post(
+            reverse("runs:pause", args=[run.pk]),
+            data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="pause-queue-order",
+        )
+
+        self.assertEqual(paused.status_code, 202, paused.json())
+        self.assertEqual(paused.json()["status"], RunCommand.Status.QUEUED)
+        advanced = self.client.post(
+            reverse("runs:advance", args=[run.pk]),
+            data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="advance-after-pause",
+        )
+
+        self.assertEqual(advanced.status_code, 409, advanced.json())
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), 1)
+        self.assertEqual(RunCommand.objects.get(run=run).kind, RunCommand.Kind.PAUSE)
+
+    def test_pause_receipt_survives_worker_replacement_and_resume_preserves_time(self):
+        run = create_run(
+            HotelStart("pause-resume-recovery", 64_800, 1, 4, 1),
+            HotelSettings(seed=814),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+        pause_response = self.client.post(
+            reverse("runs:pause", args=[run.pk]),
+            data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="pause-resume-recovery-pause",
+        )
+        self.assertEqual(pause_response.status_code, 202, pause_response.json())
+        pause_id = pause_response.json()["command_id"]
+        original_time = run.simulation_time
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+            self.assertEqual(detail.json()["worker_lease"]["status"], "active")
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        run.refresh_from_db()
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        self.assertEqual(detail.json()["worker_lease"]["status"], "unclaimed")
+        lease = RunRuntimeLease.objects.get(run=run)
+        lease.owner_id = uuid4()
+        lease.lease_expires_at = timezone.now() - timedelta(seconds=1)
+        lease.save(update_fields=["owner_id", "lease_expires_at"])
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        self.assertEqual(detail.json()["worker_lease"]["status"], "expired")
+        pause_command = RunCommand.objects.get(command_id=pause_id)
+        self.assertEqual(run.status, Run.Status.PAUSED)
+        self.assertEqual(run.simulation_time, original_time)
+        self.assertEqual(pause_command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(pause_command.result["status"], Run.Status.PAUSED)
+        blocked_advance = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="advance-while-paused",
+        )
+        self.assertEqual(blocked_advance.status_code, 409, blocked_advance.json())
+        self.assertEqual(blocked_advance.json()["error"], "run_paused")
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), 1)
+
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertFalse(replacement.run_once())
+            run.refresh_from_db()
+            self.assertEqual(run.status, Run.Status.PAUSED)
+            self.assertEqual(run.simulation_time, original_time)
+            resume_response = self.client.post(
+                reverse("runs:resume", args=[run.pk]),
+                data=json.dumps({"observation_end_seconds": original_time + 3600}),
+                content_type="application/json",
+                HTTP_IDEMPOTENCY_KEY="pause-resume-recovery-resume",
+            )
+            self.assertEqual(resume_response.status_code, 202, resume_response.json())
+            self.assertTrue(replacement.run_once())
+        finally:
+            replacement.close()
+
+        run.refresh_from_db()
+        resume_command = RunCommand.objects.get(command_id=resume_response.json()["command_id"])
+        self.assertEqual(run.status, Run.Status.RUNNING)
+        self.assertEqual(run.simulation_time, original_time)
+        self.assertEqual(run.observation_end_seconds, original_time + 3600)
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        self.assertEqual(detail.json()["observation_end_seconds"], original_time + 3600)
+        self.assertFalse(detail.json()["observation_window_ended"])
+        self.assertEqual(resume_command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(resume_command.result["simulation_time"], original_time)
+
+    def test_stale_fenced_owner_cannot_apply_resume(self):
+        from world.v3.worker import transition_run_lifecycle
+
+        run = create_run(
+            HotelStart("stale-resume-owner", 64_800, 1, 4, 1),
+            HotelSettings(seed=815),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.PAUSED)
+        response = self.client.post(
+            reverse("runs:resume", args=[run.pk]),
+            data="{}", content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="stale-resume-owner",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            command = claim_next_run_command(run.pk, worker.owner_id, worker.generation)
+            self.assertEqual(command.command_id.hex, response.json()["command_id"].replace("-", ""))
+            with self.assertRaises(RunRuntimeOwnershipError):
+                transition_run_lifecycle(
+                    run.pk, command.pk, command.kind, command.payload,
+                    owner_id=uuid4(), fencing_generation=worker.generation,
+                )
+            run.refresh_from_db()
+            self.assertEqual(run.status, Run.Status.PAUSED)
+            result = transition_run_lifecycle(
+                run.pk, command.pk, command.kind, command.payload,
+                owner_id=worker.owner_id, fencing_generation=worker.generation,
+            )
+        finally:
+            worker.close()
+        run.refresh_from_db()
+        self.assertEqual(run.status, Run.Status.RUNNING)
+        self.assertEqual(result["simulation_time"], run.simulation_time)
+
+    def test_resume_rejects_observation_end_that_is_not_in_the_future(self):
+        run = create_run(
+            HotelStart("invalid-resume-end", 64_800, 1, 4, 1),
+            HotelSettings(seed=816),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.PAUSED)
+        response = self.client.post(
+            reverse("runs:resume", args=[run.pk]),
+            data=json.dumps({"observation_end_seconds": run.simulation_time}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="invalid-resume-end",
+        )
+
+        self.assertEqual(response.status_code, 400, response.json())
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_observation_end_caps_the_next_boundary_and_pauses_the_run(self):
+        run = create_run(
+            HotelStart("observation-end-cap", 64_800, 1, 4, 1),
+            HotelSettings(seed=817),
+        )
+        end = run.simulation_time + 60
+        Run.objects.filter(pk=run.pk).update(
+            status=Run.Status.RUNNING, observation_end_seconds=end,
+        )
+        response = self.client.post(
+            reverse("runs:advance", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="observation-end-cap",
+        )
+        self.assertEqual(response.status_code, 202, response.json())
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        command = RunCommand.objects.get(command_id=response.json()["command_id"])
+        self.assertEqual(run.simulation_time, end)
+        self.assertEqual(run.status, Run.Status.PAUSED)
+        self.assertTrue(command.result["observation_window_ended"])
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+        self.assertTrue(detail.json()["observation_window_ended"])
+
+    def test_reached_observation_end_requires_explicit_resume_disposition(self):
+        run = create_run(
+            HotelStart("resume-observation-end", 64_800, 1, 4, 1),
+            HotelSettings(seed=818),
+        )
+        Run.objects.filter(pk=run.pk).update(
+            status=Run.Status.PAUSED, observation_end_seconds=run.simulation_time,
+        )
+        rejected = self.client.post(
+            reverse("runs:resume", args=[run.pk]), data="{}",
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="resume-end-missing",
+        )
+        self.assertEqual(rejected.status_code, 409, rejected.json())
+        self.assertEqual(rejected.json()["error"], "observation_window_ended")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+        continued = self.client.post(
+            reverse("runs:resume", args=[run.pk]),
+            data=json.dumps({"observation_end_seconds": None}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="resume-end-clear",
+        )
+        self.assertEqual(continued.status_code, 202, continued.json())
+
+    def test_specialized_resolve_routes_reject_commands_queued_after_pause(self):
+        run = create_run(
+            HotelStart("pause-specialized-resolve", 64_800, 1, 4, 1),
+            HotelSettings(seed=819),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+        submit_run_command(
+            run.pk, idempotency_key="pause-specialized-resolve",
+            kind=RunCommand.Kind.PAUSE,
+        )
+        commands_before = RunCommand.objects.filter(run=run).count()
+        payloads = (
+            {"action": "housekeeping_consent", "visit_id": 1, "person_id": 1, "response": "allow"},
+            {"action": "restaurant_departure", "order_id": 1, "person_id": 1},
+        )
+        for index, payload in enumerate(payloads):
+            response = self.client.post(
+                reverse("runs:resolve", args=[run.pk]), data=json.dumps(payload),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY=f"resolve-after-pause-{index}",
+            )
+            self.assertEqual(response.status_code, 409, response.json())
+            self.assertEqual(response.json()["error"], "pause_in_progress")
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), commands_before)
 
 
 class V3RestaurantTests(TestCase):

@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 46
+CONTRACT_VERSION = 47
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
@@ -892,7 +892,7 @@ class StaffProfile(TypedModel):
     job_code: StaffJobName
     title: str
     department: DepartmentName
-    reports_to: StaffSupervisor | None
+    reports_to: StaffSupervisor | None = None
     schedule_code: StaffScheduleName | None = None
     shift_code: StaffShiftName | None = None
     duty_state: StaffDutyStateName | None = None
@@ -994,7 +994,7 @@ CODEX = {
     "outcome": "The recorded result of resolving an activity or event.",
     "observation": "A fact a person directly perceived; being nearby is not proof they noticed it.",
     "report": "A sourced claim received from another person; it is not direct observation.",
-    "staff_profile": "A staff member's own catalogued job and department plus their one direct supervisor; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
+    "staff_profile": "A staff member's own catalogued job and department, with direct-supervisor identity when relevant to the decision; it grants no access, trust, hidden knowledge, task acceptance, or information about other workers' live state.",
     "staff_schedule": "This person's own canonical shift assignment, current duty state and remaining scheduled shift time; it exposes no coworker's roster or current state.",
     "staff_duty_state": "Off shift means the scheduled shift is not active; on shift means work time is active; break available means the person's scheduled voluntary break window is open. A break is never forced.",
     "remaining_shift_seconds": "Seconds remaining until this person's scheduled shift ends; absent while off duty.",
@@ -1682,9 +1682,7 @@ class PersonState(TypedModel):
             if profile.job_code == StaffJobName.HOTEL_MANAGER:
                 if profile.reports_to is not None:
                     raise ValueError("hotel manager must not have a direct supervisor")
-            else:
-                if profile.reports_to is None:
-                    raise ValueError("staff decision state must identify its direct supervisor")
+            elif profile.reports_to is not None:
                 if profile.reports_to.id == self.id:
                     raise ValueError("staff member cannot report to themself")
                 expected_supervisor = (StaffJobName.HEAD_CHEF if profile.job_code == StaffJobName.COOK

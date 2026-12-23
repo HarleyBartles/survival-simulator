@@ -95,6 +95,7 @@ def run_resolve(request, run_id):
 def _require_v3_housekeeping_action(run, payload):
     if run.execution_version != Run.ExecutionVersion.V3:
         raise DecisionError("wrong_execution_version", "Housekeeping requires a v3 Run")
+    _require_v3_resolve_allowed(run)
     from world.models import Person, V3HousekeepingVisit
 
     if not V3HousekeepingVisit.objects.filter(
@@ -109,6 +110,7 @@ def _require_v3_housekeeping_action(run, payload):
 def _require_v3_guest_departure(run, payload):
     if run.execution_version != Run.ExecutionVersion.V3:
         raise DecisionError("wrong_execution_version", "Restaurant departure requires a v3 Run")
+    _require_v3_resolve_allowed(run)
     from world.models import V3RestaurantOrder
 
     if not V3RestaurantOrder.objects.filter(
@@ -183,6 +185,7 @@ def _enqueue_run_command(request, run, kind, payload, *, validate=None):
 
 def _require_pending_decision_boundary(run):
     if run.execution_version == Run.ExecutionVersion.V3:
+        _require_v3_resolve_allowed(run)
         from world.v3.choices import next_choice_available
 
         if not next_choice_available(run):
@@ -198,6 +201,11 @@ def _require_pending_decision_boundary(run):
 
 def _require_advanceable(run):
     if run.execution_version == Run.ExecutionVersion.V3:
+        _require_v3_active(run)
+        if run.status == Run.Status.PAUSED:
+            raise DecisionError("run_paused", "Resume the v3 Run before advancing")
+        if _transition_pending(run, RunCommand.Kind.PAUSE):
+            raise DecisionError("pause_in_progress", "A Run pause command is already queued or running")
         from world.v3.choices import next_choice_available
 
         if next_choice_available(run):
@@ -214,12 +222,56 @@ def _require_advanceable(run):
 def _require_pauseable(run):
     if run.execution_version != Run.ExecutionVersion.V3:
         raise DecisionError("historical_run_read_only", "V2 Runs are available for historical reads only.")
-    raise DecisionError("v3_command_unavailable", "Pause is not implemented for v3 Runs yet.")
+    _require_v3_active(run)
+    if run.status == Run.Status.PAUSED:
+        raise DecisionError("run_paused", "The v3 Run is already paused")
+    if _transition_pending(run, RunCommand.Kind.PAUSE):
+        raise DecisionError("pause_in_progress", "A Run pause command is already queued or running")
 
 def _require_resumeable(run, payload):
     if run.execution_version != Run.ExecutionVersion.V3:
         raise DecisionError("historical_run_read_only", "V2 Runs are available for historical reads only.")
-    raise DecisionError("v3_command_unavailable", "Resume is not implemented for v3 Runs yet.")
+    if run.status != Run.Status.PAUSED:
+        raise DecisionError("run_not_paused", "Only a paused v3 Run can be resumed")
+    if _transition_pending(run, RunCommand.Kind.RESUME):
+        raise DecisionError("resume_in_progress", "A Run resume command is already queued or running")
+    end_reached = (
+        run.observation_end_seconds is not None
+        and run.simulation_time >= run.observation_end_seconds
+    )
+    if end_reached and "observation_end_seconds" not in payload:
+        raise DecisionError(
+            "observation_window_ended",
+            "Choose a later observation end or explicitly clear the observation end",
+        )
+    if "observation_end_seconds" in payload:
+        requested_end = payload["observation_end_seconds"]
+        if (requested_end is not None
+                and (type(requested_end) is not int or requested_end <= run.simulation_time)):
+            raise ValueError("observation_end_seconds must be null or an integer after the current simulation time")
+        if (not end_reached and run.observation_end_seconds is not None
+                and requested_end != run.observation_end_seconds):
+            raise DecisionError(
+                "observation_window_active",
+                "An active observation end can change only after its boundary is reached",
+            )
+
+def _require_v3_active(run):
+    if run.status == Run.Status.COMPLETE:
+        raise DecisionError("run_complete", "A complete v3 Run cannot accept lifecycle commands")
+
+def _require_v3_resolve_allowed(run):
+    _require_v3_active(run)
+    if run.status == Run.Status.PAUSED:
+        raise DecisionError("run_paused", "Resume the v3 Run before resolving decisions")
+    if _transition_pending(run, RunCommand.Kind.PAUSE):
+        raise DecisionError("pause_in_progress", "A Run pause command is already queued or running")
+
+def _transition_pending(run, kind):
+    return RunCommand.objects.filter(
+        run=run, kind=kind,
+        status__in=(RunCommand.Status.QUEUED, RunCommand.Status.RUNNING),
+    ).exists()
 
 @require_http_methods(["GET"])
 def run_command_status(request, run_id, command_id):

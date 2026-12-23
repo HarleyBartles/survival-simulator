@@ -94,6 +94,15 @@ class RunRuntimeWorker:
     def _execute(self, command):
         run = Run.objects.get(pk=self.run_id)
         if run.execution_version == Run.ExecutionVersion.V3:
+            if command.kind in (RunCommand.Kind.PAUSE, RunCommand.Kind.RESUME):
+                from world.v3.worker import transition_run_lifecycle
+
+                return transition_run_lifecycle(
+                    run.pk, command.pk, command.kind, command.payload,
+                    owner_id=self.owner_id, fencing_generation=self.generation,
+                )
+            if run.status == Run.Status.PAUSED:
+                raise DecisionError("run_paused", "A paused v3 Run cannot advance or resolve")
             if command.kind == RunCommand.Kind.ADVANCE:
                 from world.v3.worker import advance_one
 

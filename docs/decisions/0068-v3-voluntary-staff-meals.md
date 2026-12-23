@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-23
 - Supersedes: None
-- Amends: [ADR-0067](0067-v3-off-shift-staff-sleep.md)
+- Amends: [ADR-0067](0067-v3-off-shift-staff-sleep.md); amended by [ADR-0070](0070-v3-decision-scoped-supervisor-context.md)
 
 ## Context
 
@@ -21,7 +21,7 @@ Staff may choose the standard restaurant meal when their persisted hunger profil
 
 The meal uses the shared restaurant travel, seat, wait, cook, preparation, and ready-meal lifecycle. Each staff order persists the person's originating hotel location before travel. Consuming a prepared meal or choosing to leave a full-table queue starts a durable return journey to that location. The staff member remains at the restaurant until the route's original deadline commits; work eligibility then derives from the restored location.
 
-Staff pressure and restaurant timers are captured in the Run-locked SQL projection and reconstructed into the existing Run-owned SimPy environment. Staff meal packet semantics use contract version 46; older packet versions do not acquire staff restaurant-choice eligibility.
+Staff pressure and restaurant timers are captured in the Run-locked SQL projection and reconstructed into the existing Run-owned SimPy environment. Staff restaurant-choice eligibility begins at contract version 46; later packet changes may use a higher centralized contract version.
 
 ## Consequences
 

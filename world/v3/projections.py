@@ -1,5 +1,7 @@
 """Read projections for v3 Runs through the existing simulation shell."""
 
+from django.utils import timezone
+
 from world.codex import NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
 from world.history.event_history import _event_payload
 from world.map_layout import marker_grid_for
@@ -7,6 +9,7 @@ from world.models import (
     V3HousekeepingConsent,
     V3HousekeepingVisit,
     V3RestaurantOrder,
+    RunRuntimeLease,
 )
 from world.time_format import clock_label
 from world.v3.choices import next_choice_available
@@ -172,11 +175,28 @@ def serialize_run(run):
             "capacity": table.seat_capacity,
         })
     events = list(run.events.select_related("location").order_by("sequence"))[-150:]
+    lease = RunRuntimeLease.objects.filter(run=run).first()
+    now = timezone.now()
+    lease_status = (
+        "unclaimed" if lease is None or lease.owner_id is None else
+        "active" if lease.lease_expires_at is not None and lease.lease_expires_at > now else
+        "expired"
+    )
     return {
         "id": run.pk,
         "execution_version": run.execution_version,
         "scenario": run.scenario,
         "status": run.status,
+        "observation_end_seconds": run.observation_end_seconds,
+        "observation_window_ended": (
+            run.observation_end_seconds is not None
+            and run.simulation_time >= run.observation_end_seconds
+        ),
+        "worker_lease": {
+            "status": lease_status,
+            "heartbeat_at": lease.heartbeat_at.isoformat() if lease and lease.heartbeat_at else None,
+            "expires_at": lease.lease_expires_at.isoformat() if lease and lease.lease_expires_at else None,
+        },
         "seed": run.seed,
         "bootstrap_ruleset": run.bootstrap_ruleset,
         "provider": run.provider,

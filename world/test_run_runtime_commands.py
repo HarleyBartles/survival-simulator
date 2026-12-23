@@ -71,9 +71,13 @@ class RunCommandTakeoverDecisionTests(SimpleTestCase):
     def test_resolve_precondition_rejects_an_active_resolve(self):
         from world.runs.views import _require_pending_decision_boundary
 
-        run = SimpleNamespace(pk=11, execution_version=Run.ExecutionVersion.V3)
+        run = SimpleNamespace(
+            pk=11, execution_version=Run.ExecutionVersion.V3, status=Run.Status.RUNNING,
+        )
         command_manager = Mock()
-        command_manager.filter.return_value.exists.return_value = True
+        command_manager.filter.side_effect = lambda **kwargs: SimpleNamespace(
+            exists=lambda: kwargs["kind"] == RunCommand.Kind.RESOLVE,
+        )
         with (patch("world.v3.choices.next_choice_available", return_value=True),
               patch("world.runs.views.RunCommand.objects", command_manager)):
             with self.assertRaises(DecisionError) as raised:

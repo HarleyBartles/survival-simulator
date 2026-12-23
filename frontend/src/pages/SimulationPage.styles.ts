@@ -19,6 +19,7 @@ const SimulationPageFrame = styled.section`
 .time-readout span, .time-readout small { color: #82909a; font: 9px var(--mono); letter-spacing: .06em; }
 .time-readout strong { color: #1e3d53; font: 700 25px var(--mono); letter-spacing: -.06em; }
 .run-status { display: flex; align-items: center; gap: 7px; color: #677984; font-size: 11px; text-transform: capitalize; }
+.run-status small { color: #82909a; font: 9px var(--mono); text-transform: none; }
 .status-light { width: 7px; height: 7px; border-radius: 50%; background: #aab5bb; }
 .status-light.running { background: var(--green); box-shadow: 0 0 0 4px #e6f7f1; }
 .status-light.paused, .status-light.ready { background: var(--amber); box-shadow: 0 0 0 4px #fcf1df; }

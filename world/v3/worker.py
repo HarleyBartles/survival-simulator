@@ -1,7 +1,7 @@
 """V3 actor command handling for one Run owner."""
 
 from world.decision import DecisionError
-from world.models import Person, Run, V3ChoiceRequest, V3HousekeepingVisit, V3RestaurantOrder
+from world.models import Person, Run, RunCommand, V3ChoiceRequest, V3HousekeepingVisit, V3RestaurantOrder
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.persistence import runtime_from_sql_snapshot
 from world.v3.runtime import RunIdentity, RunRuntime
@@ -19,9 +19,76 @@ from world.run_runtime_commands import assert_run_lease_locked, complete_run_com
 from django.db import transaction
 
 
+def transition_run_lifecycle(run_id, command_id, kind, payload, *, owner_id, fencing_generation):
+    """Commit one fenced pause/resume transition with its durable receipt."""
+    with transaction.atomic():
+        run = Run.objects.select_for_update().get(pk=run_id)
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+        command = RunCommand.objects.select_for_update().get(pk=command_id, run=run)
+        if (command.status != RunCommand.Status.RUNNING
+                or command.owner_generation != fencing_generation):
+            raise DecisionError("command_not_owned", "Lifecycle command is not claimed by this worker")
+        if kind == RunCommand.Kind.PAUSE:
+            if run.status == Run.Status.COMPLETE:
+                raise DecisionError("run_complete", "A complete v3 Run cannot be paused")
+            if run.status == Run.Status.PAUSED:
+                raise DecisionError("run_paused", "The v3 Run is already paused")
+            run.status = Run.Status.PAUSED
+        elif kind == RunCommand.Kind.RESUME:
+            if run.status != Run.Status.PAUSED:
+                raise DecisionError("run_not_paused", "Only a paused v3 Run can be resumed")
+            end_reached = (
+                run.observation_end_seconds is not None
+                and run.simulation_time >= run.observation_end_seconds
+            )
+            if end_reached and "observation_end_seconds" not in payload:
+                raise DecisionError(
+                    "observation_window_ended",
+                    "Choose a later observation end or explicitly clear the observation end",
+                )
+            if "observation_end_seconds" in payload:
+                end = payload["observation_end_seconds"]
+                if (end is not None and (type(end) is not int or end <= run.simulation_time)):
+                    raise DecisionError(
+                        "invalid_observation_end",
+                        "Observation end must be an integer after the current simulation time",
+                    )
+                if (not end_reached and run.observation_end_seconds is not None
+                        and end != run.observation_end_seconds):
+                    raise DecisionError(
+                        "observation_window_active",
+                        "An active observation end can change only after its boundary is reached",
+                    )
+                run.observation_end_seconds = end
+                run.observation_boundary_pending_at = None
+            run.status = Run.Status.RUNNING
+        else:
+            raise DecisionError("unknown_lifecycle_command", "Unsupported v3 lifecycle command")
+        run.revision += 1
+        run.save(update_fields=[
+            "status", "revision", "observation_end_seconds",
+            "observation_boundary_pending_at",
+        ])
+        result = {
+            "status": run.status,
+            "simulation_time": run.simulation_time,
+            "revision": run.revision,
+        }
+        complete_run_command_locked(
+            run, command.pk, owner_id, fencing_generation, result,
+        )
+        return result
+
+
 def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_generation,
                 command_id: int):
     """Advance one v3 Run to its next durable preparation boundary."""
+    if (run.observation_end_seconds is not None
+            and run.observation_end_seconds <= run.simulation_time):
+        raise DecisionError(
+            "observation_window_ended",
+            "Resume with a later observation end or explicitly clear the observation end",
+        )
     if next_choice_available(run):
         raise DecisionError("person_choice_due", "Resolve the available v3 person choice before advancing")
     if (runtime is None or runtime.invalidated
@@ -77,6 +144,9 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     if runtime.next_sleep_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_sleep_due_at)
                         if due is not None])
+    if run.observation_end_seconds is not None:
+        if next_due is None or run.observation_end_seconds < next_due:
+            next_due = run.observation_end_seconds
     if next_due is None:
         raise DecisionError("no_v3_timed_work", "The v3 Run has no scheduled preparation boundary")
     runtime.advance_to(next_due)

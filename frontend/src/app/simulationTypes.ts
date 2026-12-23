@@ -46,6 +46,9 @@ export interface SimulationRun {
   execution_version?: string
   available_person_choice?: boolean
   status: string
+  worker_lease?: { status: 'unclaimed' | 'active' | 'expired'; heartbeat_at: string | null; expires_at: string | null }
+  observation_end_seconds?: number | null
+  observation_window_ended?: boolean
   scenario: string
   seed: number | string
   bootstrap_ruleset: string

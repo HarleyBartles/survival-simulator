@@ -28,4 +28,4 @@ Plan consolidation may be included in a substantive PR or delivered in a cleanup
 
 Keep plans with remaining, conditional, mixed, or unresolved work until each part has a clear disposition. Do not retire a plan merely because one PR shipped if its stated scope is broader or it still carries an active dependency.
 
-The approved local MCP follow-on is specified in [`../specs/v3-local-mcp-run-inspection.md`](../specs/v3-local-mcp-run-inspection.md) with its separate implementation plan in [`v3-local-mcp-run-inspection.md`](v3-local-mcp-run-inspection.md). It starts once in-flight first-hotel work reaches a safe checkpoint and is intended to finish before v3 cutover; it does not gate first-hotel acceptance or cutover.
+The local MCP Run inspection capability is delivered. Its durable behavior contract and setup instructions live in [`../specs/v3-local-mcp-run-inspection.md`](../specs/v3-local-mcp-run-inspection.md) and [`../runbooks/local-mcp-run-inspection.md`](../runbooks/local-mcp-run-inspection.md); its completed implementation plan has been retired after promotion. It is separate from v2 replacement and does not gate first-hotel acceptance or cutover.

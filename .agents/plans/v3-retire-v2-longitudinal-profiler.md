@@ -8,7 +8,7 @@
 
 **Tech Stack:** Django management command, Django tests, existing v3 Run API and fenced worker.
 
-**Spec:** [V3 fresh-branch implementation brief](Z:/_agent-scratch/survival-simulator/v3-new-session-implementation-brief.md), [V3 implementation clearance map](v3-clearance-map.md), [ADR-0060](../../docs/decisions/0060-v3-durable-run-runtime-and-guest-pressure.md), and [V3 first-hotel plan](v3-first-hotel-foundation.md).
+**Spec:** [V3 fresh-branch implementation brief](Z:/_agent-scratch/survival-simulator/v3-new-session-implementation-brief.md), [V3 implementation clearance map](v3-clearance-map.md), [ADR-0060](../../docs/decisions/0060-v3-durable-run-runtime-and-guest-pressure.md), and [first-hotel invariants](../../docs/v3/first-hotel-invariants.md).
 
 ## Scope and stop conditions
 

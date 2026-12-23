@@ -302,6 +302,8 @@ interface SimulationPageProps {
   runProviderDefinition: ProviderDefinition | undefined
   playing: boolean
   setPlaying: Dispatch<SetStateAction<boolean>>
+  transitionRun: () => Promise<void>
+  commandProgress: 'queued' | 'running' | null
   pendingCount: number
   resolve: () => Promise<void>
   advance: () => Promise<void>
@@ -338,7 +340,7 @@ interface SimulationPageProps {
 }
 export default function SimulationPage(props: SimulationPageProps) {
   const { run, createRun, busy, provider, providerBlocked, runProviderDefinition,
-    playing, setPlaying, pendingCount, resolve, advance, respondToRoomVisit,
+    playing, setPlaying, transitionRun, commandProgress, pendingCount, resolve, advance, respondToRoomVisit,
     error, setError, freshClaimedDecisions,
     canApplySavedAnswers, retryableDecisionCount, decisions, activities, floor, setFloor, selectPerson, selectedId,
     selectedPerson, selectedPersonDetail, updatePersonDetail, closePerson, eventPlaybackActive, playbackEvents,
@@ -356,11 +358,20 @@ export default function SimulationPage(props: SimulationPageProps) {
         <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider} · {run.meal_slot_capacity} SLOTS · {run.meal_preparation_seconds / 60} MIN/ORDER</div>
           <h1>First hotel</h1></div>
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
-        <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}</div>
+        <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}
+          {run.worker_lease && <small>worker lease {run.worker_lease.status}</small>}
+          {commandProgress && <small>lifecycle command {commandProgress}</small>}
+        </div>
         <div className="run-controls">
           <button className="control-button play-button" onClick={() => setPlaying(!playing)}
+            disabled={busy || run.status === 'complete' || run.status === 'paused' || run.execution_version !== 'v3'}>
+            {playing ? 'Ⅱ Stop auto-advance' : '▶ Auto-advance simulation'}
+          </button>
+          <button className="control-button" onClick={transitionRun}
             disabled={busy || run.status === 'complete' || run.execution_version !== 'v3'}>
-            {playing ? 'Ⅱ Pause auto-advance' : '▶ Auto-advance simulation'}
+            {run.status === 'paused'
+              ? run.observation_window_ended ? 'Continue without observation end' : 'Resume Run'
+              : 'Pause Run'}
           </button>
           <button className="control-button" onClick={pendingCount || run.available_person_choice ? resolve : advance}
             disabled={busy || playing || run.execution_version !== 'v3'

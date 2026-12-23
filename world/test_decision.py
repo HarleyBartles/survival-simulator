@@ -1179,6 +1179,31 @@ class DecisionProviderTests(SimpleTestCase):
         with self.assertRaisesRegex(ValidationError, "this person's pending offer"):
             DecisionPacket.model_validate(raw)
 
+    def test_offer_response_requires_the_direct_supervisor_context(self):
+        raw = task_packet().model_dump(mode="json")
+        raw["person"]["staff_profile"]["reports_to"] = None
+        raw["options"] = [{
+            "id": "offer:kitchen-prep:day-1:staff-cook-1",
+            "kind": "staff_task_offer",
+            "action": "accept",
+            "task_id": "kitchen-prep:day-1",
+            "task_code": "kitchen_preparation",
+            "task_status": "offered",
+            "owner_person_id": None,
+            "target_person_id": "staff-cook-1",
+            "target_location_id": "kitchen",
+            "target_location_name": "Kitchen",
+            "offered_by_person_id": "staff-head-chef",
+            "offer_expires_at": raw["simulation_time"] + 300,
+            "reason": "A supervisor offered this work.",
+            "label": "Accept kitchen preparation",
+            "estimated_duration_seconds": 1800,
+            "commitment": "shift_duty",
+        }]
+
+        with self.assertRaisesRegex(ValidationError, "this person's pending offer"):
+            DecisionPacket.model_validate(raw)
+
     def test_frozen_catalog_explains_local_water_semantics(self):
         raw = packet().model_dump(mode="json")
 

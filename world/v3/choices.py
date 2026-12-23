@@ -576,15 +576,11 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
     schedule, duty_state, remaining_shift = staff_duty_context(
         staff.staff_schedule_code, run.simulation_time,
     )
-    supervisor = (StaffSupervisor(
-        id=staff.supervisor.code, name=staff.supervisor.name,
-        job_code=StaffJobName(staff.supervisor.job_code),
-    ) if staff.supervisor_id else None)
     job = StaffJobName(staff.job_code)
     definition = STAFF_JOB_DEFINITIONS[job]
     profile = StaffProfile(
         job_code=job, title=definition.title, department=definition.department,
-        reports_to=supervisor, schedule_code=StaffScheduleName(staff.staff_schedule_code),
+        schedule_code=StaffScheduleName(staff.staff_schedule_code),
         shift_code=schedule.shift, duty_state=duty_state,
         remaining_shift_seconds=remaining_shift,
         break_start_seconds=schedule.break_start_seconds,

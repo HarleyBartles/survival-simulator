@@ -382,6 +382,9 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 )
             if at < run.simulation_time:
                 raise ValueError("v3 boundary cannot move simulation time backwards")
+            if (run.observation_end_seconds is not None
+                    and at > run.observation_end_seconds):
+                raise ValueError("v3 boundary cannot pass the Run observation end")
             _grow_person_hunger(run, at - run.simulation_time, at)
             _grow_person_fatigue(run, at - run.simulation_time, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
@@ -499,13 +502,23 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     episode = settle_sleep_boundary(episode_id, at=at)
                 settled_sleep.append({"episode_id": episode.pk, "status": episode.status,
                                       "wake_due_at": episode.wake_due_at})
+            observation_window_ended = (
+                run.observation_end_seconds is not None
+                and at == run.observation_end_seconds
+            )
+            if observation_window_ended:
+                run.status = Run.Status.PAUSED
             run.revision += 1
-            run.save(update_fields=["revision"])
+            fields = ["revision"]
+            if observation_window_ended:
+                fields.append("status")
+            run.save(update_fields=fields)
             result = {
                 "id": run.pk,
                 "revision": run.revision,
                 "decision_state_version": run.decision_state_version,
                 "simulation_time": at,
+                "observation_window_ended": observation_window_ended,
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
