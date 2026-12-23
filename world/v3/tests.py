@@ -2608,6 +2608,13 @@ class V3HousekeepingTests(TestCase):
         arrived = arrive_at_room(visit.pk, visit.arrived_at)
         consented = respond_to_visit(arrived.pk, guest.pk, "allow", arrived.arrived_at)
         complete_cleaning(consented.pk, consented.cleaning_due_at)
+        cleaning_started = run.events.get(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=consented.pk,
+        )
+        cleaning_completed = run.events.get(
+            kind="v3.housekeeping.cleaning_completed", payload__visit_id=consented.pk,
+        )
+        self.assertEqual(cleaning_completed.causal_event_sequence, cleaning_started.sequence)
 
         next_choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)
 
@@ -2706,7 +2713,14 @@ class V3HousekeepingTests(TestCase):
              "v3.housekeeping.cleaning_started", "v3.housekeeping.cleaning_completed"],
         )
         self.assertEqual(work_events[1].causal_event_sequence, work_events[0].sequence)
-        self.assertEqual(work_events[-1].causal_event_sequence, cleaning_started.sequence)
+        guest_continue = self.run.events.get(
+            person=self.guest,
+            kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+            payload__visit_id=visit.pk,
+        )
+        self.assertEqual(guest_continue.causal_event_sequence, cleaning_started.sequence)
+        self.assertEqual(work_events[-1].causal_event_sequence, guest_continue.sequence)
+        self.assertEqual(work_events[-1].payload["choice_request_id"], response_choice.pk)
         self.assertTrue(retained)
 
     def test_housekeeper_chooses_category_then_engine_selects_most_overdue_room(self):
@@ -2895,6 +2909,12 @@ class V3HousekeepingTests(TestCase):
         self.run.simulation_time = visit.cleaning_due_at
         self.run.save(update_fields=["simulation_time"])
         complete_cleaning(visit.pk, visit.cleaning_due_at)
+        cleaning_started = self.run.events.get(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+        )
+        completion = self.run.events.get(
+            kind="v3.housekeeping.cleaning_completed", payload__visit_id=visit.pk,
+        )
         self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
         sleep_choice = freeze_guest_choice(self.run.pk, self.guest.pk)
         self.assertTrue(any(
@@ -2904,6 +2924,9 @@ class V3HousekeepingTests(TestCase):
             person=self.guest, kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
         )
         self.assertEqual(event.payload["choice_request_id"], choice.pk)
+        self.assertEqual(event.causal_event_sequence, cleaning_started.sequence)
+        self.assertEqual(completion.causal_event_sequence, event.sequence)
+        self.assertEqual(completion.payload["choice_request_id"], choice.pk)
 
     def test_replacement_owner_restores_housekeeping_arrival_timer_from_sql(self):
         first_worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)

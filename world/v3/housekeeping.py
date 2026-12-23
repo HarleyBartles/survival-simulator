@@ -277,12 +277,25 @@ def complete_cleaning(visit_id: int, at: int) -> V3HousekeepingVisit:
     task.completed_at = at
     task.owner = visit.housekeeper
     task.save(update_fields=["status", "completed_at", "owner"])
+    continue_event = run.events.filter(
+        kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+        payload__visit_id=visit.pk,
+    ).order_by("sequence").first()
+    cleaning_started = run.events.filter(
+        kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+    ).order_by("sequence").first()
+    if cleaning_started is None:
+        raise HousekeepingRuleError("cleaning completion has no durable start event")
+    causal_event = continue_event or cleaning_started
     append_event(
         run, "v3.housekeeping.cleaning_completed", at=at,
         person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
         location_id=visit.obligation.room_id,
         payload={"visit_id": visit.pk, "obligation_id": task.pk,
-                 "room_code": task.room.code},
+                 "room_code": task.room.code,
+                 **({"choice_request_id": continue_event.payload.get("choice_request_id")}
+                    if continue_event is not None else {})},
+        causal_event_sequence=causal_event.sequence,
     )
     return visit
 
@@ -361,12 +374,18 @@ def let_cleaning_finish(visit_id: int, occupant_id: int, at: int,
             or occupant.location_id != visit.obligation.room_id
             or visit.housekeeper.location_id != visit.obligation.room_id):
         raise HousekeepingRuleError("only the current room occupant can answer active cleaning")
+    cleaning_started = run.events.filter(
+        kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+    ).order_by("sequence").first()
+    if cleaning_started is None:
+        raise HousekeepingRuleError("cleaning response has no durable start event")
     append_event(
         run, "v3.housekeeping.guest_allowed_cleaning_to_continue", at=at,
         person_id=occupant.pk, actors=(occupant.code, visit.housekeeper.code),
         location_id=visit.obligation.room_id,
         payload={"visit_id": visit.pk, "housekeeper_code": visit.housekeeper.code,
                  "choice_request_id": choice_request_id},
+        causal_event_sequence=cleaning_started.sequence,
     )
     return visit
 

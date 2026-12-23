@@ -69,6 +69,26 @@ def test_setup_requires_mysql_client_tools_before_touching_worktree_resources(
     assert not (root / ".worktree-local.json").exists()
 
 
+def test_bootstrap_requires_mysql_client_tools_before_installing_dependencies(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _identity = worktree
+    install = Mock()
+    setup = Mock()
+    monkeypatch.setattr(lifecycle.shutil, "which", lambda _executable: None)
+    monkeypatch.setattr(lifecycle, "install_dependencies", install)
+    monkeypatch.setattr(lifecycle, "setup_worktree", setup)
+
+    with pytest.raises(
+        lifecycle.WorktreeEnvironmentError,
+        match="MySQL client tools are missing from PATH: mysql, mysqldump",
+    ):
+        lifecycle.bootstrap_worktree(root)
+
+    install.assert_not_called()
+    setup.assert_not_called()
+
+
 def test_new_environment_generates_private_credentials_and_distinct_ports(
     worktree: tuple[Path, dict[str, object]],
 ) -> None:
