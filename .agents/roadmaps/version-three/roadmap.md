@@ -12,6 +12,8 @@ The exit is not reached until the first-hotel implementation is coherent, failur
 
 These are ordered candidates, not approved executable work. Before opening each slice, verify the current code and evidence, define owner-visible behavior and recovery, and write a capability-sized plan.
 
+The user has separately authorized local MCP Run inspection and boundary control once active first-hotel work reaches a safe checkpoint. Its six-tool scope is planned in [`../../plans/v3-local-mcp-run-inspection.md`](../../plans/v3-local-mcp-run-inspection.md); it should proceed alongside v3 work and finish before cutover, without adding a first-hotel acceptance gate.
+
 1. Reception and accommodation: person-driven arrival, room availability and assignment, truthful unavailable states, and read access to saved historical scenario summaries. The first cut names unsupported creation/configuration controls and returns an explicit API response.
 2. Everyday needs and social/group journeys: broaden beyond the implemented hunger and fatigue pressures only where representative first-hotel evidence supports the next model. Group meal invitations and shared outcomes need explicit personal knowledge and recovery rules.
 3. Notice and outbreak behaviors: design and implement only after their person-level causal inputs, decisions and historical boundaries are established.
