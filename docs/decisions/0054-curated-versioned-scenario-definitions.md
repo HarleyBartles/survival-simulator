@@ -23,14 +23,14 @@ Define scenarios as curated, code-authored, immutable, versioned presets. Each d
 
 Classify definitions by purpose and setup visibility. Ordinary setup shows product presets only. Study and fixture/diagnostic definitions remain available through their explicit existing tooling or creation paths but are hidden from ordinary setup. Preserve all existing scenario codes and the meaning of existing Runs.
 
-Keep Sandbox settings as separately named typed Run inputs under ADR-0051; they are not scenario factors or a generic settings bag. Definition version identifies the recipe; bootstrap/generation ruleset version identifies the realization procedure. A future persistence stage may pin the recipe version for new Runs. Historical Runs without evidence for a specific definition version must be displayed as unversioned, never assigned the current catalog version by inference.
+Keep Sandbox settings as separately named typed Run inputs under ADR-0051; they are not scenario factors or a generic settings bag. Definition version identifies the recipe; bootstrap/generation ruleset version identifies the realization procedure. New v3 first-hotel Runs pin the recipe version in `scenario_manifest`. Historical Runs without evidence for a specific definition version must be displayed as unversioned, never assigned the current catalog version by inference.
 
 Matched study arms share the common random streams required by their pairing design. Stream changes and study-arm persistence belong to separately reviewed generation/study work; this decision does not change current RNG behavior or authorize a study Run.
 
 ## Consequences
 
 - Setup metadata and scenario purpose have one typed, reviewable source. The scenario-configuration endpoint defaults to product presets for setup and accepts an explicit tooling audience for existing profilers; its response schema remains unchanged.
-- Existing codes, scenario construction and Run history remain compatible. Catalog adoption does not itself pin definition versions or reinterpret old Runs.
-- Version persistence, generation-stream changes, richer setup controls and study adoption remain sequenced follow-up work with their own JITs and behavior evidence.
+- Existing codes, scenario construction and Run history remain compatible. New v3 `first_hotel` Runs pin definition version `1`; catalog adoption does not reinterpret old Runs.
+- Generation-stream changes, richer setup controls and study adoption remain sequenced follow-up work with their own JITs and behavior evidence.
 - Pydantic validates structure, but existing domain validation and database constraints remain authoritative for scenario-specific invariants.
 - Curated code authorship limits runtime flexibility. That is an intentional cost until a concrete product requirement justifies user-authored composition.

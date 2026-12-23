@@ -31,7 +31,7 @@
 ## Task 1: Define the curated v3 first-hotel preset
 
 **Files:**
-- Modify: `world/scenario_contract.py`
+- Modify: `world/scenarios/contracts.py`
 - Modify: `world/scenarios/catalog.py`
 - Modify: `world/v3/hotel.py`
 - Test: `world/scenarios/tests/test_scenario_catalog.py`
@@ -39,28 +39,29 @@
 
 **Interfaces:** Add `ScenarioName.FIRST_HOTEL = "first_hotel"`, a product/setup preset version `"1"`, and a setup projection containing `{code, label, version}`. Keep the existing first-hotel start time, roster defaults and settings options.
 
-- [ ] Write `test_first_hotel_preset_is_product_setup_definition` to assert the exact code, label, version, purpose and setup visibility; write `test_v3_setup_exposes_versioned_first_hotel_identity` to assert the exact identity object and schema version `2`.
-- [ ] Run those tests and confirm they fail because the preset and setup identity do not exist.
-- [ ] Implement the typed preset and setup projection without exposing any tooling preset.
-- [ ] Run the catalog and setup tests.
+- [x] Write `test_first_hotel_preset_is_product_setup_definition` to assert the exact code, label, version, purpose and setup visibility; write `test_v3_setup_exposes_versioned_first_hotel_identity` to assert the exact identity object and schema version `2`.
+- [x] Run those tests and confirm they fail because the preset and setup identity do not exist.
+- [x] Implement the typed preset and setup projection without exposing any tooling preset.
+- [x] Run the catalog and setup tests.
 
 ## Task 2: Pin the scenario identity when creating a v3 Run
 
 **Files:**
 - Modify: `world/runs/setup/views.py`
 - Modify: `world/v3/persistence.py`
+- Modify: `world/v3/projections.py`
 - Test: `world/v3/tests.py`
 - Test: `world/scenarios/tests/test_scenario_manifest.py`
 - Test: `world/runs/tests/test_run_configuration_api.py`
 
 **Interfaces:** The public v3 create route accepts the advertised `start.code` only. `create_run` resolves a catalog preset and persists `scenario_manifest_for_preset(preset)` on new product Runs. Existing internal test starts that have no catalog preset remain usable as isolated fixtures and do not acquire inferred manifests.
 
-- [ ] Write `test_v3_creation_persists_first_hotel_manifest_and_settings` to assert stable `Run.scenario == "first_hotel"`, manifest `{schema_version: 1, scenario_code: "first_hotel", definition_version: "1"}`, separate bootstrap ruleset, and effective settings.
-- [ ] Write `test_v3_create_rejects_unknown_or_tooling_scenario_without_run` to assert HTTP 400 and unchanged Run count for both inputs.
-- [ ] Write `test_existing_v3_run_without_manifest_remains_unversioned` to assert a preexisting v3 row with a null manifest stays null in detail output.
-- [ ] Run the new tests and confirm the product identity/manifest assertions fail on current code.
-- [ ] Implement public start validation and manifest persistence through the existing catalog and manifest helpers; add no migration.
-- [ ] Run the focused Django tests and verify historical reads remain unchanged.
+- [x] Write `test_v3_creation_persists_first_hotel_manifest_and_settings` to assert stable `Run.scenario == "first_hotel"`, manifest `{schema_version: 1, scenario_code: "first_hotel", definition_version: "1"}`, separate bootstrap ruleset, and effective settings.
+- [x] Write `test_v3_create_rejects_unknown_or_tooling_scenario_without_run` to assert HTTP 400 and unchanged Run count for both inputs.
+- [x] Write `test_existing_v3_run_without_manifest_remains_unversioned` to assert a preexisting v3 row with a null manifest stays null in detail output.
+- [x] Run the new tests and confirm the product identity/manifest assertions fail on current code.
+- [x] Implement public start validation and manifest persistence through the existing catalog and manifest helpers; add no migration.
+- [x] Run the focused Django tests and verify historical reads remain unchanged.
 
 ## Task 3: Expose and enforce the setup contract in the client
 
@@ -76,10 +77,10 @@
 
 **Interfaces:** V3 setup schema version `2` carries the scenario identity object. The client uses its stable code in create requests and its label in the existing start display. OpenAPI records the restricted v3 start code and the persisted Run manifest.
 
-- [ ] Update API validator tests to reject old/malformed setup versions and accept the exact version-2 first-hotel payload.
-- [ ] Update the setup UI to submit `first_hotel`; keep seed as a separate Run input.
-- [ ] Validate OpenAPI and frontend tests, typecheck and lint.
-- [ ] Update ADR-0054 consequences and both feature maps to record that new v3 starts pin scenario identity while older Runs without recipe evidence remain unversioned.
+- [x] Update API validator tests to reject old/malformed setup versions and accept the exact version-2 first-hotel payload.
+- [x] Update the setup UI to submit `first_hotel`; keep seed as a separate Run input.
+- [x] Validate OpenAPI and frontend tests, typecheck and lint.
+- [x] Update ADR-0054 consequences and the v2 feature map to record that new v3 starts pin scenario identity while older Runs without recipe evidence remain unversioned; the v3 roadmap already identifies this sub-slice and its limits.
 
 ## Verification and stop conditions
 

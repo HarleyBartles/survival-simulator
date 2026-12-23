@@ -22,6 +22,8 @@ from world.run_runtime_commands import (
     assert_run_lease_locked,
     complete_run_command_locked,
 )
+from world.scenarios.catalog import resolve_scenario
+from world.scenarios.manifest import scenario_manifest_for_preset
 from world.v3.boundary import BoundaryOutcome
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
 from world.v3.runtime import RunIdentity, RunRuntime
@@ -187,10 +189,12 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
 @transaction.atomic
 def create_run(start: HotelStart, settings: HotelSettings) -> Run:
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
+    preset = resolve_scenario(start.code)
     run = Run.objects.create(
         execution_version=Run.ExecutionVersion.V3,
         provider_attempt_contract_version=2,
         scenario=start.code,
+        scenario_manifest=(scenario_manifest_for_preset(preset) if preset is not None else None),
         v3_configuration={
             "contract": "v3.declared_hotel.v1",
             "start": {

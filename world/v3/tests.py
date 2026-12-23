@@ -1423,7 +1423,7 @@ class V3RunCreationTests(TestCase):
             reverse("runs:create-v3"),
             data=json.dumps({
                 "start": {
-                    "code": "api-hotel", "start_time": 70000,
+                    "code": "first_hotel", "start_time": 70000,
                     "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
                 },
                 "settings": {"seed": 712, "restaurant_tables": 2},
@@ -1434,6 +1434,13 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(response.status_code, 201, response.json())
         run = Run.objects.get(pk=response.json()["id"])
         self.assertEqual(run.execution_version, Run.ExecutionVersion.V3)
+        self.assertEqual(run.scenario, "first_hotel")
+        self.assertEqual(run.scenario_manifest, {
+            "schema_version": 1,
+            "scenario_code": "first_hotel",
+            "definition_version": "1",
+        })
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 9)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
@@ -1441,6 +1448,7 @@ class V3RunCreationTests(TestCase):
         detail = self.client.get(reverse("runs:detail", args=[run.pk]))
         self.assertEqual(detail.status_code, 200, detail.json())
         self.assertEqual(detail.json()["execution_version"], Run.ExecutionVersion.V3)
+        self.assertEqual(detail.json()["scenario_manifest"], run.scenario_manifest)
         self.assertEqual(detail.json()["people"][0]["location_id"], "lobby")
         self.assertEqual(len(detail.json()["locations"]), run.locations.count())
         self.assertTrue(all("door" in connection for connection in detail.json()["connections"]))

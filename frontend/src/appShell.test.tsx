@@ -81,7 +81,8 @@ test('simulation shell and its single playback loop survive dashboard navigation
     ] })
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
     if (url === '/api/runs/v3/setup/') return jsonResponse({
-      schema_version: 1,
+      schema_version: 2,
+      scenario: { code: 'first_hotel', label: 'First hotel', version: '1' },
       start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
       guest_count_options: [1, 4, 12],
       settings: {
@@ -158,7 +159,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(await screen.findByRole('option', { name: /Run 43/ })).toBeInTheDocument()
     expect(createBodies[0]).toEqual({
       provider: 'jev',
-      start: { code: 'first-hotel-7315', start_time: 64800, guest_count: 4,
+      start: { code: 'first_hotel', start_time: 64800, guest_count: 4,
         cook_count: 4, housekeeper_count: 2 },
       settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900,
         restaurant_tables: 2, seed: 7315 },

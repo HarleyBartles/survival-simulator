@@ -139,7 +139,8 @@ const djangoProviderCatalog = {
 }
 
 const v3RunSetup = {
-  schema_version: 1,
+  schema_version: 2,
+  scenario: { code: 'first_hotel', label: 'First hotel', version: '1' },
   start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
   guest_count_options: [1, 4, 12],
   settings: {
@@ -170,7 +171,7 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
   vi.stubGlobal('fetch', fetchMock)
 
   await expect(createRun({ provider: 'scripted',
-    start: { code: 'first-hotel-42', start_time: 64_800, guest_count: 4, cook_count: 4, housekeeper_count: 2 },
+    start: { code: 'first_hotel', start_time: 64_800, guest_count: 4, cook_count: 4, housekeeper_count: 2 },
     settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900, restaurant_tables: 2, seed: 42 },
   })).resolves.toEqual(run)
 
@@ -178,7 +179,7 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
     method: 'POST',
     body: JSON.stringify({
       provider: 'scripted',
-      start: { code: 'first-hotel-42', start_time: 64_800, guest_count: 4,
+      start: { code: 'first_hotel', start_time: 64_800, guest_count: 4,
         cook_count: 4, housekeeper_count: 2 },
       settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900,
         restaurant_tables: 2, seed: 42 },
@@ -284,6 +285,15 @@ test('v3 setup parser accepts the current Django first-hotel contract', async ()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(v3RunSetup)))
 
   await expect(getV3RunSetup()).resolves.toEqual(v3RunSetup)
+})
+
+test('v3 setup parser rejects the previous unversioned scenario contract', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ ...v3RunSetup, schema_version: 1 }))
+    .mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
+      scenario: { ...v3RunSetup.scenario, version: '2' },
+    })))
+  await expect(getV3RunSetup()).rejects.toThrow('invalid response')
+  await expect(getV3RunSetup()).rejects.toThrow('invalid response')
 })
 
 test('provider and v3 setup parsers keep malformed fields rejected', async () => {

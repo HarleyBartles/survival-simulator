@@ -732,7 +732,7 @@ components:
           type: object
           required: [code, start_time, guest_count, cook_count, housekeeper_count]
           properties:
-            code: { type: string, minLength: 1 }
+            code: { type: string, const: first_hotel }
             start_time: { type: integer, minimum: 0 }
             guest_count: { type: integer, minimum: 1 }
             cook_count: { type: integer, minimum: 1 }
@@ -749,9 +749,17 @@ components:
       additionalProperties: false
     V3RunSetup:
       type: object
-      required: [schema_version, start, guest_count_options, settings]
+      required: [schema_version, scenario, start, guest_count_options, settings]
       properties:
-        schema_version: { type: integer, const: 1 }
+        schema_version: { type: integer, const: 2 }
+        scenario:
+          type: object
+          required: [code, label, version]
+          properties:
+            code: { type: string, const: first_hotel }
+            label: { type: string, const: First hotel }
+            version: { type: string, const: '1' }
+          additionalProperties: false
         start:
           type: object
           required: [start_time, cook_count, housekeeper_count]
