@@ -33,9 +33,10 @@ def run_resolve(request, run_id):
         body = _body(request)
         if "provider" in body:
             raise DecisionError("provider_fixed_to_run", "Decision provider is fixed when a run is created")
-        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "housekeeping_start":
+        if (run.execution_version == Run.ExecutionVersion.V3
+                and body.get("action") in {"housekeeping_start", "housekeeping_stop"}):
             raise DecisionError("person_choice_required",
-                                "Housekeeping begins from the housekeeper's own D1 work choice")
+                                "Housekeeping work and guest stop choices use the affected person's D1 choice")
         if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "housekeeping_consent":
             action = body["action"]
             allowed = {"action", "visit_id", "person_id", "response"}
@@ -48,16 +49,6 @@ def run_resolve(request, run_id):
             command = _enqueue_run_command(
                 request, run, RunCommand.Kind.RESOLVE, body,
                 validate=lambda locked_run: _require_v3_housekeeping_action(locked_run, body),
-            )
-            return JsonResponse(command, status=202)
-        if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "housekeeping_stop":
-            if (set(body) != {"action", "visit_id", "person_id"}
-                    or type(body.get("visit_id")) is not int
-                    or type(body.get("person_id")) is not int):
-                raise ValueError("housekeeping_stop requires integer visit_id and person_id")
-            command = _enqueue_run_command(
-                request, run, RunCommand.Kind.RESOLVE, body,
-                validate=lambda locked_run: _require_v3_housekeeping_stop(locked_run, body),
             )
             return JsonResponse(command, status=202)
         if run.execution_version == Run.ExecutionVersion.V3 and body.get("action") == "restaurant_departure":
@@ -107,19 +98,6 @@ def _require_v3_guest_departure(run, payload):
         raise DecisionError("restaurant_order_unavailable",
                             "Guest has no meal currently being prepared")
 
-
-def _require_v3_housekeeping_stop(run, payload):
-    if run.execution_version != Run.ExecutionVersion.V3:
-        raise DecisionError("wrong_execution_version", "Housekeeping requires a v3 Run")
-    from world.models import V3HousekeepingVisit
-
-    if not V3HousekeepingVisit.objects.filter(
-            pk=payload["visit_id"], run=run,
-            status=V3HousekeepingVisit.Status.CLEANING,
-            obligation__room__v3_guest_assignments__person_id=payload["person_id"],
-    ).exists():
-        raise DecisionError("housekeeping_stop_unavailable",
-                            "Guest has no cleaner actively working in their room")
 
 @csrf_exempt
 @require_http_methods(["POST"])

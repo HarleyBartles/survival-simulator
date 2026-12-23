@@ -168,20 +168,18 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
         guest = next((person for person in guests
                       if person.pk not in active_sleepers
-                      and ((person.location_id == person.v3_room_assignment.room_id
-                            and guest_hunger_choice_due(person, run.simulation_time))
-                           or (sleep_choice_due(person, run.simulation_time)
-                               and sleep_route_available(person)))
-                      and not V3RestaurantOrder.objects.filter(
-                          run=run, person=person,
-                          status__in=(V3RestaurantOrder.Status.TRAVELLING,
-                                      V3RestaurantOrder.Status.RETURNING,
-                                      V3RestaurantOrder.Status.WAIT_CHOICE,
-                                      V3RestaurantOrder.Status.WAITING,
-                                      V3RestaurantOrder.Status.SEATED,
-                                      V3RestaurantOrder.Status.PREPARING,
-                                      V3RestaurantOrder.Status.READY),
-                      ).exists()), None)
+                      and _guest_choice_due(person, run)
+                      and (_guest_can_stop_cleaning(person, run)
+                           or not V3RestaurantOrder.objects.filter(
+                               run=run, person=person,
+                               status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                                           V3RestaurantOrder.Status.RETURNING,
+                                           V3RestaurantOrder.Status.WAIT_CHOICE,
+                                           V3RestaurantOrder.Status.WAITING,
+                                           V3RestaurantOrder.Status.SEATED,
+                                           V3RestaurantOrder.Status.PREPARING,
+                                           V3RestaurantOrder.Status.READY),
+                           ).exists())), None)
         if guest is None:
             return None
         choice = freeze_guest_choice(run.pk, guest.pk)
@@ -229,12 +227,31 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
     current_run = Run.objects.get(pk=run.pk)
     sync_restaurant_timers(runtime, current_run)
+    from world.v3.housekeeping import sync_housekeeping_timers
+
+    sync_housekeeping_timers(runtime, current_run)
     sync_person_hunger_timers(runtime, current_run)
     from world.v3.sleep import sync_person_fatigue_timers
     from world.v3.sleep import sync_sleep_timers
     sync_person_fatigue_timers(runtime, current_run)
     sync_sleep_timers(runtime, current_run)
     return runtime, result
+
+
+def _guest_choice_due(person: Person, run: Run) -> bool:
+    if (person.location_id == person.v3_room_assignment.room_id
+            and guest_hunger_choice_due(person, run.simulation_time)):
+        return True
+    if (sleep_choice_due(person, run.simulation_time)
+            and sleep_route_available(person)):
+        return True
+    return _guest_can_stop_cleaning(person, run)
+
+
+def _guest_can_stop_cleaning(person: Person, run: Run) -> bool:
+    from world.v3.housekeeping import active_cleaning_visit_for_occupant
+
+    return active_cleaning_visit_for_occupant(run, person) is not None
 
 
 def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
@@ -287,23 +304,18 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 def housekeeping_command_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                              fencing_generation, command_id: int, payload: dict):
-    """Commit one housekeeper work choice, access response, or guest stop request."""
+    """Commit one occupant response to a delivered housekeeping access request."""
     from world.v3.housekeeping import (
-        request_cleaning_stop, respond_to_visit, sync_housekeeping_timers,
+        respond_to_visit, sync_housekeeping_timers,
     )
 
     with transaction.atomic():
         current = Run.objects.select_for_update().get(pk=run.pk)
         assert_run_lease_locked(current.pk, owner_id, fencing_generation)
-        if payload.get("action") == "housekeeping_stop":
-            visit = request_cleaning_stop(
-                payload["visit_id"], payload["person_id"], current.simulation_time,
-            )
-        else:
-            visit = respond_to_visit(
-                payload["visit_id"], payload["person_id"], payload["response"],
-                current.simulation_time,
-            )
+        visit = respond_to_visit(
+            payload["visit_id"], payload["person_id"], payload["response"],
+            current.simulation_time,
+        )
         detail = {"visit_id": visit.pk, "visit_status": visit.status,
                   "cleaning_due_at": visit.cleaning_due_at,
                   "exit_due_at": visit.exit_due_at}

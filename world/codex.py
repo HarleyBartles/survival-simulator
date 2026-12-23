@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIO
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 43
+CONTRACT_VERSION = 44
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 CONTRACT_ID = "hotel-person-decision"
@@ -593,6 +593,11 @@ class RoomVisitResponseStatusName(StrEnum):
     ALLOWED = "allowed"
     REFUSED = "refused"
     IGNORED = "ignored"
+
+
+class HousekeepingCleaningResponseActionName(StrEnum):
+    ASK_TO_LEAVE = "ask_to_leave"
+    LET_FINISH = "let_finish"
 
 
 class RoomVisitEventName(StrEnum):
@@ -2060,6 +2065,23 @@ class RoomVisitResponseOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class HousekeepingCleaningContext(TypedModel):
+    visit_id: StrictInt = Field(gt=0)
+    room_code: StrictStr
+    housekeeper_code: StrictStr
+    cleaning_due_at: StrictInt = Field(gt=0)
+
+
+class HousekeepingCleaningResponseOption(TypedModel):
+    id: str
+    kind: Literal["housekeeping_cleaning_response"]
+    visit_id: StrictInt = Field(gt=0)
+    action: HousekeepingCleaningResponseActionName
+    reason: str
+    label: str
+    estimated_duration_seconds: Literal[0] = 0
+
+
 class PartyMealProposalContext(TypedModel):
     service_window: MealWindowName
     opening_at: StrictInt = Field(gt=0)
@@ -2367,11 +2389,13 @@ class DecisionPacket(TypedModel):
     staff_work_definitions: dict[StaffWorkName, StaffWorkDefinition] = Field(default_factory=dict)
     room_visit_requests: list[RoomVisitPrompt] = Field(default_factory=list, max_length=255)
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
+    active_housekeeping_cleaning: HousekeepingCleaningContext | None = None
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
     options: list[IntentionChoiceOption | PreServiceMealWaitOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
+                  HousekeepingCleaningResponseOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
                   StaffRoomReleaseOption | StaffRoomCoallocationOption |
@@ -2465,6 +2489,19 @@ class DecisionPacket(TypedModel):
         visit_request_ids = {request.request_id for request in self.room_visit_requests}
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
+        cleaning_options = [option for option in self.options
+                            if isinstance(option, HousekeepingCleaningResponseOption)]
+        if cleaning_options:
+            context = self.active_housekeeping_cleaning
+            if (self.contract_version < 44 or self.person.role != "guest"
+                    or context is None or self.person.location_id != context.room_code
+                    or {option.visit_id for option in cleaning_options} != {context.visit_id}
+                    or {option.action for option in cleaning_options}
+                    != {HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
+                        HousekeepingCleaningResponseActionName.LET_FINISH}):
+                raise ValueError("cleaning responses must match this guest's active room visit")
+        elif self.active_housekeeping_cleaning is not None:
+            raise ValueError("active cleaning context requires its guest decision options")
         for option in self.options:
             if isinstance(option, IntentionChoiceOption):
                 continue
@@ -2590,6 +2627,8 @@ class DecisionPacket(TypedModel):
             if isinstance(option, RoomVisitResponseOption):
                 if self.person.role != "guest" or option.request_id not in visit_request_ids:
                     raise ValueError("room visit responses require this guest's own pending request")
+                continue
+            if isinstance(option, HousekeepingCleaningResponseOption):
                 continue
             if isinstance(option, StaffAccommodationRequestOption):
                 policy_known = any(

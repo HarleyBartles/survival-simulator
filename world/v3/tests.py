@@ -48,6 +48,7 @@ from world.v3.choices import (
     freeze_choice,
     freeze_cook_choice,
     freeze_guest_choice,
+    next_choice_available,
     resolve_frozen_choice,
 )
 from world.test_decision import packet as valid_d1_packet
@@ -2654,6 +2655,18 @@ class V3HousekeepingTests(TestCase):
             )
             self.assertEqual(consent.status_code, 202, consent.json())
             self.assertTrue(worker.run_once())
+            cleaner_response = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-continue",
+            )
+            self.assertEqual(cleaner_response.status_code, 202, cleaner_response.json())
+            self.assertTrue(worker.run_once())
+            response_choice = V3ChoiceRequest.objects.get(
+                run=self.run, person=self.guest, status=V3ChoiceRequest.Status.APPLIED,
+                packet__active_housekeeping_cleaning__visit_id=visit.pk,
+            )
+            self.assertEqual(response_choice.answer["answer"]["option_id"],
+                             f"housekeeping-continue:{visit.pk}")
             second = self.client.post(
                 reverse("runs:advance", args=[self.run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-housekeeping-complete",
@@ -2757,14 +2770,39 @@ class V3HousekeepingTests(TestCase):
             self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
             self.assertEqual(self.housekeeper.location_id, visit.obligation.room_id)
 
-            stop = self.client.post(
+            bypass = self.client.post(
                 reverse("runs:resolve", args=[self.run.pk]),
                 data=json.dumps({"action": "housekeeping_stop", "visit_id": visit.pk,
                                  "person_id": self.guest.pk}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-bypass",
+            )
+            self.assertEqual(bypass.status_code, 409, bypass.json())
+            self.assertEqual(bypass.json()["error"], "person_choice_required")
+            self.assertFalse(RunCommand.objects.filter(
+                run=self.run, idempotency_key="housekeeping-stop-bypass",
+            ).exists())
+            self.assertTrue(next_choice_available(self.run))
+            stop = self.client.post(
+                reverse("runs:resolve", args=[self.run.pk]), data="{}",
                 content_type="application/json", HTTP_IDEMPOTENCY_KEY="housekeeping-stop-request",
             )
             self.assertEqual(stop.status_code, 202, stop.json())
-            self.assertTrue(worker.run_once())
+            class StopChoiceProvider:
+                def choose(self, packet):
+                    return ChoiceAnswer(
+                        request_id=packet.request_id,
+                        option_id=f"housekeeping-stop:{visit.pk}", provider="scripted",
+                    ), {"provider": "scripted"}
+
+            with patch("world.v3.choices.provider_for", return_value=StopChoiceProvider()):
+                self.assertTrue(worker.run_once())
+            choice = V3ChoiceRequest.objects.get(run=self.run, person=self.guest)
+            self.assertEqual(
+                {option["id"] for option in choice.packet["options"]},
+                {f"housekeeping-stop:{visit.pk}", f"housekeeping-continue:{visit.pk}"},
+            )
+            self.assertEqual(choice.answer["answer"]["option_id"],
+                             f"housekeeping-stop:{visit.pk}")
             visit.refresh_from_db()
             self.housekeeper.refresh_from_db()
             exit_due = visit.exit_due_at
@@ -2793,10 +2831,10 @@ class V3HousekeepingTests(TestCase):
             self.assertEqual(visit.status, V3HousekeepingVisit.Status.STOPPED)
             self.assertEqual(self.housekeeper.location.code, "lobby")
             self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
-            self.assertTrue(self.run.events.filter(
+            stop_event = self.run.events.get(
                 person=self.guest, kind="v3.housekeeping.cleaner_stop_requested",
-                causal_event_sequence__isnull=False,
-            ).exists())
+            )
+            self.assertEqual(stop_event.payload["choice_request_id"], choice.pk)
             housekeeper_events = list(
                 self.run.events.filter(person=self.housekeeper).order_by("sequence")
             )
@@ -2804,11 +2842,68 @@ class V3HousekeepingTests(TestCase):
                              "v3.housekeeping.cleaner_exited_after_stop")
             self.assertEqual(
                 housekeeper_events[-1].causal_event_sequence,
-                housekeeper_events[-2].sequence,
+                stop_event.sequence,
             )
+            self.assertEqual(housekeeper_events[-1].payload["choice_request_id"], choice.pk)
             self.assertTrue(worker.runtime is not None and not worker.runtime.invalidated)
         finally:
             worker.close()
+
+    def test_guest_can_let_active_cleaning_continue_without_repeated_stop_prompt(self):
+        from world.v3.choices import next_choice_available
+        from world.v3.housekeeping import active_cleaning_visit_for_occupant, start_room_visit
+        from world.v3.housekeeping import complete_cleaning
+
+        self.guest.fatigue = self.guest.fatigue_tolerance
+        self.guest.save(update_fields=["fatigue"])
+        claimed = claim_room_obligation(
+            self.run.pk, self.housekeeper.pk, self.run.simulation_time,
+        )
+        visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.run.simulation_time)
+        visit = arrive_at_room(visit.pk, visit.arrived_at)
+        self.run.simulation_time = visit.arrived_at
+        self.run.save(update_fields=["simulation_time"])
+        visit = respond_to_visit(visit.pk, self.guest.pk, "allow", visit.arrived_at)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(active_cleaning_visit_for_occupant(self.run, self.guest).pk, visit.pk)
+
+        choice = freeze_guest_choice(self.run.pk, self.guest.pk)
+        option_ids = {option["id"] for option in choice.packet["options"]}
+        self.assertEqual(
+            option_ids,
+            {f"housekeeping-stop:{visit.pk}", f"housekeeping-continue:{visit.pk}"},
+        )
+        self.assertFalse(any(option_id.startswith("sleep:") for option_id in option_ids))
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {
+            "option_id": f"housekeeping-continue:{visit.pk}",
+            "request_id": choice.packet["request_id"],
+            "provider": "scripted",
+        }}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, order, _ = apply_guest_choice(choice.pk)
+
+        visit.refresh_from_db()
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertIsNone(order)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertIsNone(active_cleaning_visit_for_occupant(self.run, self.guest))
+        self.assertFalse(next_choice_available(Run.objects.get(pk=self.run.pk)))
+        with self.assertRaisesMessage(DecisionError, "Guest has no current restaurant journey choice"):
+            freeze_guest_choice(self.run.pk, self.guest.pk)
+        self.run.simulation_time = visit.cleaning_due_at
+        self.run.save(update_fields=["simulation_time"])
+        complete_cleaning(visit.pk, visit.cleaning_due_at)
+        self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
+        sleep_choice = freeze_guest_choice(self.run.pk, self.guest.pk)
+        self.assertTrue(any(
+            option["id"].startswith("sleep:") for option in sleep_choice.packet["options"]
+        ))
+        event = self.run.events.get(
+            person=self.guest, kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+        )
+        self.assertEqual(event.payload["choice_request_id"], choice.pk)
 
     def test_replacement_owner_restores_housekeeping_arrival_timer_from_sql(self):
         first_worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)

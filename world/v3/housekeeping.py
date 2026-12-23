@@ -288,7 +288,29 @@ def complete_cleaning(visit_id: int, at: int) -> V3HousekeepingVisit:
 
 
 @transaction.atomic
-def request_cleaning_stop(visit_id: int, occupant_id: int, at: int) -> V3HousekeepingVisit:
+def active_cleaning_visit_for_occupant(run: Run, occupant: Person) -> V3HousekeepingVisit | None:
+    """Find the active visit visible to a guest physically back in their room."""
+    if occupant.role != Person.Role.GUEST or occupant.location_id is None:
+        return None
+    visit = V3HousekeepingVisit.objects.select_related(
+        "obligation__room", "housekeeper",
+    ).filter(
+        run=run, status=V3HousekeepingVisit.Status.CLEANING,
+        obligation__room_id=occupant.location_id,
+        obligation__room__v3_guest_assignments__person=occupant,
+        housekeeper__location_id=occupant.location_id,
+    ).order_by("cleaning_started_at", "pk").first()
+    if visit is not None and run.events.filter(
+            person=occupant, kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+            payload__visit_id=visit.pk,
+    ).exists():
+        return None
+    return visit
+
+
+@transaction.atomic
+def request_cleaning_stop(visit_id: int, occupant_id: int, at: int,
+                          *, choice_request_id: int | None = None) -> V3HousekeepingVisit:
     """Honor an occupant's stop request, then time the cleaner's actual exit."""
     initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
@@ -316,7 +338,35 @@ def request_cleaning_stop(visit_id: int, occupant_id: int, at: int) -> V3Houseke
         actors=(occupant.code, visit.housekeeper.code),
         location_id=visit.obligation.room_id,
         payload={"visit_id": visit.pk, "exit_route": route,
-                 "exit_due_at": visit.exit_due_at},
+                 "exit_due_at": visit.exit_due_at,
+                 **({"choice_request_id": choice_request_id}
+                    if choice_request_id is not None else {})},
+    )
+    return visit
+
+
+@transaction.atomic
+def let_cleaning_finish(visit_id: int, occupant_id: int, at: int,
+                        *, choice_request_id: int) -> V3HousekeepingVisit:
+    """Record the occupant's choice to let the current cleaning continue."""
+    initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().select_related(
+        "obligation__room", "housekeeper",
+    ).get(pk=visit_id, run=run)
+    occupant = Person.objects.select_for_update().get(pk=occupant_id, run=run)
+    if (at != run.simulation_time
+            or visit.status != V3HousekeepingVisit.Status.CLEANING
+            or occupant.role != Person.Role.GUEST
+            or occupant.location_id != visit.obligation.room_id
+            or visit.housekeeper.location_id != visit.obligation.room_id):
+        raise HousekeepingRuleError("only the current room occupant can answer active cleaning")
+    append_event(
+        run, "v3.housekeeping.guest_allowed_cleaning_to_continue", at=at,
+        person_id=occupant.pk, actors=(occupant.code, visit.housekeeper.code),
+        location_id=visit.obligation.room_id,
+        payload={"visit_id": visit.pk, "housekeeper_code": visit.housekeeper.code,
+                 "choice_request_id": choice_request_id},
     )
     return visit
 
@@ -340,12 +390,19 @@ def finish_housekeeper_exit(visit_id: int, at: int) -> V3HousekeepingVisit:
     visit.exit_due_at = None
     visit.save(update_fields=["status", "exit_due_at"])
     _release_obligation(visit.obligation_id)
+    stop_event = run.events.filter(
+        kind="v3.housekeeping.cleaner_stop_requested", payload__visit_id=visit.pk,
+    ).order_by("-sequence").first()
+    if stop_event is None:
+        raise HousekeepingRuleError("cleaner exit has no durable guest stop request")
     append_event(
         run, "v3.housekeeping.cleaner_exited_after_stop", at=at,
         person_id=housekeeper.pk,
         actors=(housekeeper.code,), location_id=lobby.pk,
         payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
-                 "room_available": True},
+                 "room_available": True,
+                 "choice_request_id": stop_event.payload.get("choice_request_id")},
+        causal_event_sequence=stop_event.sequence,
     )
     return visit
 
