@@ -319,7 +319,7 @@ class V3PersonBelief(models.Model):
                                           related_name="generated_beliefs")
     ordinal = models.PositiveSmallIntegerField()
     claim = models.CharField(max_length=600)
-    uncertainty = models.DecimalField(max_digits=4, decimal_places=3)
+    uncertainty = models.DecimalField(max_digits=19, decimal_places=18)
     source_ids = models.JSONField(default=list)
     source_input_digest = models.CharField(max_length=64)
     model_code = models.CharField(max_length=64)

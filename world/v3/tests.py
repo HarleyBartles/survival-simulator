@@ -517,7 +517,7 @@ class V3RunCreationTests(TestCase):
             "input_digest": _packet_digest(source_input), "input": source_input,
             "narration": {
                 "beliefs": [{"claim": "You expect the restaurant to be calm right now.",
-                             "uncertainty": 0.4, "source_ids": ["situation"],
+                             "uncertainty": 0.123456, "source_ids": ["situation"],
                              "revision_of": None}],
                 "retractions": [],
             },
@@ -530,11 +530,13 @@ class V3RunCreationTests(TestCase):
         stored = V3PersonBelief.objects.get(origin_choice=choice, owner=guest)
         self.assertEqual(stored.origin_submission_id, submission.pk)
         self.assertEqual(stored.source_ids, ["situation"])
+        self.assertEqual(stored.uncertainty, Decimal("0.123456"))
         next_choice = freeze_choice(run.pk, guest.pk, choice.packet)
         next_packet = DecisionPacket.model_validate(next_choice.packet)
         self.assertEqual(len(next_packet.personal_beliefs), 1)
         self.assertEqual(next_packet.personal_beliefs[0].id, str(stored.pk))
         self.assertEqual(next_packet.personal_beliefs[0].claim, stored.claim)
+        self.assertAlmostEqual(next_packet.personal_beliefs[0].uncertainty, 0.123456)
         next_choice.status = V3ChoiceRequest.Status.ANSWERED
         next_choice.answer = {"answer": {"option_id": "meal:standard"}}
         invocation = ProviderInvocation.objects.create(
@@ -557,7 +559,8 @@ class V3RunCreationTests(TestCase):
             "packet_digest": _packet_digest(next_choice.packet),
             "input_digest": _packet_digest(next_source_input), "input": next_source_input,
             "narration": {
-                "beliefs": [{"claim": stored.claim, "uncertainty": 0.4,
+                "beliefs": [{"claim": stored.claim,
+                             "uncertainty": float(stored.uncertainty),
                              "source_ids": [f"belief:{stored.pk}"], "revision_of": None}],
                 "retractions": [],
             },
