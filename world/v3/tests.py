@@ -450,6 +450,40 @@ class V3RunCreationTests(TestCase):
         self.assertNotIn("other-owner-private-marker", detail.content.decode())
         self.assertNotIn("first-owner-belief-6", person_detail.content.decode())
 
+    def test_legacy_run_projection_does_not_expose_v3_person_belief_rows(self):
+        from world.models import (
+            ProviderInvocation, ProviderSubmission, V3ChoiceRequest, V3PersonBelief,
+        )
+        from world.scenario import create_storm_hotel_run
+
+        run = create_storm_hotel_run(person_count=12, seed=2881, provider="scripted")
+        guest = run.people.get(code="guest-001")
+        choice = V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=0, packet={"request_id": "legacy-boundary"},
+        )
+        invocation = ProviderInvocation.objects.create(
+            run=run, v3_choice_request=choice, source_revision=choice.source_revision,
+            ordinal=1, owner_generation=1, claim_token=str(uuid4()),
+            requested_provider="ollama", status=ProviderInvocation.Status.COMPLETED,
+        )
+        submission = ProviderSubmission.objects.create(
+            invocation=invocation, ordinal=1,
+            task=ProviderSubmission.Task.PERSON_PRESENTATION,
+            provider=ProviderSubmission.Provider.OLLAMA, owner_generation=1,
+            model_code="v3_narrator_qwen3_5_4b", status=ProviderSubmission.Status.ANSWERED,
+        )
+        V3PersonBelief.objects.create(
+            run=run, owner=guest, origin_choice=choice, origin_submission=submission,
+            ordinal=1, claim="legacy-private-belief-marker", uncertainty=Decimal("0.4"),
+            source_ids=["situation"], source_input_digest="a" * 64,
+            model_code="qwen", prompt_version="test", simulation_time=run.simulation_time,
+        )
+        detail = self.client.get(reverse("runs:detail", args=[run.pk]))
+
+        self.assertEqual(detail.status_code, 200, detail.json())
+        self.assertNotIn("personal_beliefs", detail.json())
+        self.assertNotIn("legacy-private-belief-marker", detail.content.decode())
+
     def test_applied_qwen_belief_reaches_the_same_persons_next_decision(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
         from world.v3.presentation import _packet_digest
