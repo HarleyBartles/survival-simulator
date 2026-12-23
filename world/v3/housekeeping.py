@@ -342,6 +342,11 @@ def request_cleaning_stop(visit_id: int, occupant_id: int, at: int,
     )
     if route is None or travel_seconds <= 0:
         raise HousekeepingRuleError("the cleaner cannot safely exit the guest room")
+    cleaning_started = run.events.filter(
+        kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+    ).order_by("sequence").first()
+    if cleaning_started is None:
+        raise HousekeepingRuleError("cleaner stop has no durable cleaning start event")
     visit.status = V3HousekeepingVisit.Status.EXITING
     visit.exit_due_at = at + travel_seconds
     visit.save(update_fields=["status", "exit_due_at"])
@@ -354,6 +359,7 @@ def request_cleaning_stop(visit_id: int, occupant_id: int, at: int,
                  "exit_due_at": visit.exit_due_at,
                  **({"choice_request_id": choice_request_id}
                     if choice_request_id is not None else {})},
+        causal_event_sequence=cleaning_started.sequence,
     )
     return visit
 

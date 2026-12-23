@@ -2849,6 +2849,10 @@ class V3HousekeepingTests(TestCase):
                 person=self.guest, kind="v3.housekeeping.cleaner_stop_requested",
             )
             self.assertEqual(stop_event.payload["choice_request_id"], choice.pk)
+            cleaning_started = self.run.events.get(
+                kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+            )
+            self.assertEqual(stop_event.causal_event_sequence, cleaning_started.sequence)
             housekeeper_events = list(
                 self.run.events.filter(person=self.housekeeper).order_by("sequence")
             )
