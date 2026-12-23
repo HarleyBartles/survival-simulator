@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from world.models import Boundary, DecisionRequest, RestaurantTable, Run
-from world.services import DECISION_CLAIM_LEASE
+from world.runs.pending_decisions import DECISION_CLAIM_LEASE
 from .support import create_run
 
 
@@ -70,8 +70,16 @@ class RunConfigurationApiTests(TestCase):
 
     def test_run_detail_explains_fresh_and_expired_decision_claims(self):
         run = create_run(person_count=12, seed=20261233, provider="scripted")
-        boundary = run.boundaries.get(status=Boundary.Status.FROZEN)
-        fresh, stale, pending = list(boundary.decisions.order_by("id")[:3])
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.FROZEN, base_revision=run.revision,
+        )
+        people = list(run.people.order_by("id")[:3])
+        decisions = [DecisionRequest.objects.create(
+            boundary=boundary, person=person,
+            packet={"person": {"id": person.code}, "options": []},
+        ) for person in people]
+        fresh, stale, pending = decisions
         now = timezone.now()
         fresh.claimed_at = now - timedelta(seconds=30)
         fresh.status = DecisionRequest.Status.CLAIMED

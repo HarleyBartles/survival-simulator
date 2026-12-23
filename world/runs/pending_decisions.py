@@ -1,12 +1,27 @@
 """Pending-decision response projections for Run detail."""
 
+from datetime import timedelta
+
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
-from world.decision_claims import _decision_claim_state
 from world.decision_packet_fingerprint import _decision_packet_fingerprint
 from world.models import DecisionRequest
+from world.provider_catalog import DECISION_CLAIM_LEASE_SECONDS
+
+
+DECISION_CLAIM_LEASE = timedelta(seconds=DECISION_CLAIM_LEASE_SECONDS)
+
+
+def _decision_claim_state(decision, now=None):
+    """Project the legacy decision claim without importing its retired writer."""
+    now = now or timezone.now()
+    age = (max(0, int((now - decision.claimed_at).total_seconds()))
+           if decision.claimed_at is not None else None)
+    stale = (decision.status == DecisionRequest.Status.CLAIMED
+             and (decision.claimed_at is None or now - decision.claimed_at > DECISION_CLAIM_LEASE))
+    return age, stale
 
 
 def _latest_applied_decisions(latest_boundary, person_ids):

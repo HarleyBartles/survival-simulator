@@ -4,12 +4,12 @@ from django.db.models.deletion import RestrictedError
 from django.test import TestCase
 from django.urls import reverse
 
-from world.models import (Evidence, Person,
+from world.models import (Boundary, DecisionRequest, Evidence, Person,
                           Run, WorldEvent)
 from world.knowledge import EvidenceKind
-from world.services import (_current_evidence_for_people, _knowledge_for_people,
-                            create_run as _create_run,
-                            record_corrective_evidence)
+from world.knowledge.corrections import record_correction
+from world.people.knowledge_reads import _current_evidence_for_people, _knowledge_for_people
+from world.scenario import create_storm_hotel_run
 
 
 def create_run(*args, **kwargs):
@@ -19,7 +19,7 @@ def create_run(*args, **kwargs):
     These fixtures predate runtime ownership and exercise unrelated API/service
     behavior through direct calls.
     """
-    run = _create_run(*args, **kwargs)
+    run = create_storm_hotel_run(*args, **kwargs)
     Run.objects.filter(pk=run.pk).update(provider_attempt_contract_version=None)
     run.provider_attempt_contract_version = None
     return run
@@ -46,7 +46,13 @@ class PersonDetailApiTests(TestCase):
     def test_correction_changes_current_view_without_mutating_frozen_packet_or_evidence(self):
         run = create_run(person_count=12, seed=21, provider="scripted")
         owner = Person.objects.get(run=run, code="staff-manager")
-        decision = owner.decisions.order_by("id").first()
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.FROZEN, base_revision=run.revision,
+        )
+        decision = DecisionRequest.objects.create(
+            boundary=boundary, person=owner, packet={"known_understanding": []},
+        )
         frozen_packet = decision.packet
         source_event = run.events.order_by("sequence").first()
         corrected = Evidence.objects.create(
@@ -59,7 +65,7 @@ class PersonDetailApiTests(TestCase):
             simulation_time=run.simulation_time, kind="road_status_correction",
             actors=[owner.code], payload={"corrects_source": corrected.source},
         )
-        replacement = record_corrective_evidence(
+        replacement = record_correction(
             run=run, owner=owner, event=event, corrects=corrected, value="closed",
             kind=EvidenceKind.REPORTED.value, source="official_correction",
             learned_at=run.simulation_time, effective_at=run.simulation_time - 1_200,
@@ -95,13 +101,13 @@ class PersonDetailApiTests(TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "one person's knowledge"):
-            record_corrective_evidence(
+            record_correction(
                 run=first, owner=owner, event=owner_event, corrects=original, value="closed",
                 kind=EvidenceKind.REPORTED.value, source="invalid-owner-correction",
                 learned_at=owner_event.simulation_time, effective_at=owner_event.simulation_time,
             )
         with self.assertRaisesRegex(ValueError, "one run"):
-            record_corrective_evidence(
+            record_correction(
                 run=first, owner=owner, event=owner_event, corrects=other_run_evidence, value="closed",
                 kind=EvidenceKind.REPORTED.value, source="invalid-run-correction",
                 learned_at=owner_event.simulation_time, effective_at=owner_event.simulation_time,
@@ -121,7 +127,7 @@ class PersonDetailApiTests(TestCase):
             simulation_time=run.simulation_time, kind="road_status_correction",
             actors=[owner.code], payload={},
         )
-        correction = record_corrective_evidence(
+        correction = record_correction(
             run=run, owner=owner, event=correction_event, corrects=original, value="closed",
             kind=EvidenceKind.REPORTED.value, source="official-correction",
             learned_at=run.simulation_time, effective_at=run.simulation_time,

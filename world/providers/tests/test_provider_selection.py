@@ -5,8 +5,8 @@ import httpx
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from world.models import Run
-from world.services import create_run
+from world.models import Boundary, DecisionRequest, Run
+from world.scenario import create_storm_hotel_run
 
 
 class ProviderSelectionTests(TestCase):
@@ -39,8 +39,16 @@ class ProviderSelectionTests(TestCase):
         self.assertEqual(response.json()["error"], "invalid_provider")
 
     def test_person_detail_projects_provider_attempts_only_for_the_request_owner(self):
-        run = create_run(person_count=12, seed=7, provider="scripted")
-        decision = run.boundaries.get(status="frozen").decisions.order_by("id").first()
+        run = create_storm_hotel_run(person_count=12, seed=7, provider="scripted")
+        owner = run.people.order_by("id").first()
+        boundary = Boundary.objects.create(
+            run=run, sequence=1, simulation_time=run.simulation_time,
+            status=Boundary.Status.APPLIED, base_revision=run.revision,
+        )
+        decision = DecisionRequest.objects.create(
+            boundary=boundary, person=owner, status=DecisionRequest.Status.APPLIED,
+            packet={"person": {"id": owner.code}, "options": []},
+        )
         decision.provider_evidence = {
             "requested_provider": "system_one",
             "attempts": [

@@ -1,7 +1,7 @@
 # V3 first hotel foundation and paired service journeys
 
 - Status: active implementation plan for `codex/v3-simpy`
-- Base: `367b70cf` (current reviewed head before the snapshot/provider race slice)
+- Base: `9752754e` (recovery/provider concurrency checkpoint)
 
 ## Outcome
 
@@ -14,7 +14,7 @@ Deliver the first coherent v3 path inside Django/React: a declared seeded hotel,
 3. Implement guest pressure as durable per-person state. Acceptance: stable seeded rate/tolerance, exact remainder growth at committed boundaries, individually scheduled crossings even without other work, D1 context and meal/deferral options, pressure definitions that match the individual rate and tolerance without conflicting shared thresholds, later reconsideration, and no duplicate growth after recovery.
 4. Complete restaurant and kitchen journey. Acceptance: guest chooses and travels from assigned room to seating, orders the single all-day standard meal, qualified cook makes a D1 choice, preparation settles at original due time, cook absence burns while diner departure alone does not, and ready meal can be consumed. Each transition appears in person-scoped causal history; guest meal choice and cook work acceptance link to their initiating D1 requests. Exercise API and fenced worker paths with interruption/restart.
 5. Complete housekeeping in the same first-hotel capability. Acceptance: housekeeper chooses a work category, engine picks the highest-priority reachable room deterministically, occupants can see and answer access requests in the existing React person panel, private access and consent/DND are enforced, guest stop requests preserve actual cleaner occupancy until a recoverable exit boundary, and outcomes appear in person-scoped causal history. The accepted work event links to the initiating D1 request; an occupant response links to the access request; and consented cleaning start links to the occupant response.
-6. Adapt React surfaces and truthful unavailable states. Keep ADRs and canonical v3 contracts current; enumerate deferred scope and the next capability. Remove obsolete v2 execution code and coupled tests when replacement boundaries and historical consumers are proven.
+6. Adapt React surfaces and truthful unavailable states. Keep ADRs and canonical v3 contracts current; enumerate deferred scope and the next capability. The traced v2 engine/service/runtime/advance chain and its coupled behavior suites have now been removed; the remaining clearance is bootstrap/scenario policy, provider-attempt legacy write branches, dormant domain packages, and read-only diagnostics. Retain the shell, historical serializers, studies, migrations and user data while assessing those remaining consumers.
 
 ## Ownership and stop conditions
 

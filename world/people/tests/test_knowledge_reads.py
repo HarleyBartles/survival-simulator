@@ -6,7 +6,6 @@ from world.codex import NoticeEventName
 from world.models import Evidence, Person, WorldEvent
 from world.scenario import create_storm_hotel_run
 from world.people.knowledge_reads import _notice_interpretations_for_people
-from world.services import freeze_decisions
 
 
 class NoticeInterpretationProjectionTests(TestCase):
@@ -141,14 +140,3 @@ class NoticeInterpretationProjectionTests(TestCase):
         )[owner.code]
 
         self.assertEqual(projection.beliefs, [])
-
-    def test_staff_freeze_receives_empty_notice_projection(self):
-        run = create_storm_hotel_run(person_count=12, seed=2302, provider="scripted")
-        staff = run.people.get(code="staff-manager")
-
-        boundary = freeze_decisions(run, person_codes=[staff.code])
-
-        packet = boundary.decisions.get(person=staff).packet
-        self.assertEqual(packet["notice_interpretations"], {
-            "beliefs": [], "has_older_interpretations": False,
-        })
