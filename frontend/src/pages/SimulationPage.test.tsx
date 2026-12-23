@@ -154,13 +154,33 @@ test('an occupant can answer the visible v3 housekeeping request from the person
   }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={queryClient}>
-    <PersonDetailHarness {...pageProps} selectedPerson={v3Person}
+    <PersonDetailHarness {...pageProps} run={{ ...run, execution_version: 'v3' }} selectedPerson={v3Person}
       respondToRoomVisit={respondToRoomVisit} />
   </QueryClientProvider>)
 
   await user.click(screen.getByRole('button', { name: 'Allow entry' }))
 
   expect(respondToRoomVisit).toHaveBeenCalledWith(19, 71, 'allow')
+  queryClient.clear()
+})
+
+test('a historical pending housekeeping request is labeled read only', () => {
+  const v2Person = {
+    ...person,
+    room_visit: {
+      id: '19', visit_id: 19, person_id: 71, room: 'Guest room 1',
+      status: 'access_pending', role: 'occupant', response: 'pending',
+      requested_at: 110, deadline_at: 410, requester_name: 'Housekeeper 1',
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} run={{ ...run, execution_version: 'v2' }}
+      selectedPerson={v2Person} />
+  </QueryClientProvider>)
+
+  expect(screen.queryByRole('button', { name: 'Allow entry' })).not.toBeInTheDocument()
+  expect(screen.getByText('This historical housekeeping request is read only.')).toBeVisible()
   queryClient.clear()
 })
 

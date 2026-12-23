@@ -76,11 +76,12 @@ function PlaybackPersonState({ runId, person, event, isPlaying, locations }: {
 }
 
 function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHousekeepingResponse,
-  busy }: {
+  executionVersion, busy }: {
   person?: SimulationRun['people'][number]
   detail: PersonDetail | null
   onClose: () => void
   runId: number
+  executionVersion?: SimulationRun['execution_version']
   onDetailUpdate: (updater: React.SetStateAction<PersonDetail | null>) => void
   onHousekeepingResponse: (visitId: number, personId: number,
     response: 'allow' | 'refuse' | 'ignore') => Promise<void>
@@ -258,14 +259,19 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
           ? `${roomVisit.status.replaceAll('_', ' ')} · deadline ${formatClock(roomVisit.deadline_at)}`
           : `${roomVisit.response.replaceAll('_', ' ')} · from ${roomVisit.requester_name}`}</span>
         {roomVisit.role === 'occupant' && ['pending', 'ignored'].includes(roomVisit.response)
-          && roomVisitId !== undefined && roomVisitPersonId !== undefined && <div className="room-visit-actions">
-            <span>The housekeeper is asking to enter. Choose whether to allow access.</span>
-            <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'allow')}
-              disabled={busy}>Allow entry</button>
-            <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'refuse')}
-              disabled={busy}>Refuse entry</button>
-            <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'ignore')}
-              disabled={busy}>Ignore for now</button>
+          && <div className="room-visit-actions">
+            {executionVersion === 'v3' && roomVisitId !== undefined && roomVisitPersonId !== undefined
+              ? <>
+                <span>The housekeeper is asking to enter. Choose whether to allow access.</span>
+                <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'allow')}
+                  disabled={busy}>Allow entry</button>
+                <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'refuse')}
+                  disabled={busy}>Refuse entry</button>
+                <button onClick={() => onHousekeepingResponse(roomVisitId, roomVisitPersonId, 'ignore')}
+                  disabled={busy}>Ignore for now</button>
+              </>
+              : <span>This {executionVersion === 'v2' ? 'historical ' : ''}
+                housekeeping request is read only.</span>}
           </div>}
         {roomVisit.role === 'occupant' && roomVisit.response === 'cleaning'
           && <div className="room-visit-actions">
@@ -566,7 +572,8 @@ export default function SimulationPage(props: SimulationPageProps) {
           </div>
         </section>
         <aside className="side-column">
-          <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} person={selectedPerson}
+          <PersonPanel key={`${run.id}:${selectedId}`} runId={run.id} executionVersion={run.execution_version}
+            person={selectedPerson}
             detail={selectedPersonDetail} onDetailUpdate={updatePersonDetail}
             onHousekeepingResponse={respondToRoomVisit}
             busy={busy} onClose={closePerson} />

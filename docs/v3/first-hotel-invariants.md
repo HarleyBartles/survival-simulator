@@ -39,4 +39,4 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 - A sleeping guest's assigned room has DND. The housekeeper may select a due obligation once, checks the sign on arrival, does not knock, records the visit as not done, and moves on. That obligation is excluded from further eligibility while DND remains enabled and is reconsidered after DND clears.
 - A guest may ask an active cleaner to stop. The cleaner remains physically in the room until a durable exit boundary, then moves out and the unfinished obligation becomes available again. Recovery reconstructs that exit timer from SQL.
 
-The first-hotel scope is still in implementation. Completion requires person-driven housekeeping choice, access and cleaning outcomes, interruption recovery, representative live-run evidence, full CI, and independent final review.
+The first-hotel capability is delivered on `codex/v3-simpy`. Its live-run, recovery, review, and CI evidence, plus the operator-facing cutover inventory, are tracked in the [version-three roadmap](../../.agents/roadmaps/version-three/roadmap.md). This contract continues to govern the delivered first-hotel behavior.

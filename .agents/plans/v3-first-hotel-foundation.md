@@ -1,6 +1,6 @@
 # V3 first hotel foundation and paired service journeys
 
-- Status: active implementation plan for `codex/v3-simpy`
+- Status: delivered capability; retained for PR #380 cutover readiness on `codex/v3-simpy`
 - Code base for remaining steps: refresh against the current branch head before the next implementation slice.
 
 ## Outcome
@@ -36,7 +36,7 @@ Project SQL state is authoritative. Snapshot collection assumes MySQL `READ COMM
 
 ### Active staff meal and sleep slice
 
-- Slice boundary: deterministic staff pressure, off-shift sleep, and voluntary staff meals use the same person-scoped pressure and worker seams. Staff meal choice, shared restaurant flow, durable return route, and return timer projection are implemented and exercised through the API with replacement-worker recovery. Representative persisted provider evidence now exists in Run59 (overnight sleep and DND) and Run75 (System One cleaner-stop choice and replacement-worker recovery). Run73 exposed a missing provider criteria mapping for the v3 cleaner response; the mapping now describes the distinct stop and finish outcomes, with failure-first unit coverage. The remaining first-hotel gate is the evidence-backed final v2 clear-down review, followed by fresh review and exact-head CI for the final diff.
+- Slice boundary: deterministic staff pressure, off-shift sleep, and voluntary staff meals use the same person-scoped pressure and worker seams. Staff meal choice, shared restaurant flow, durable return route, and return timer projection are implemented and exercised through the API with replacement-worker recovery. Representative persisted provider evidence exists in Run59 (overnight sleep and DND) and Run75 (System One cleaner-stop choice and replacement-worker recovery). Run73 exposed a missing provider criteria mapping for the v3 cleaner response; the mapping now describes the distinct stop and finish outcomes, with failure-first unit coverage. The first-hotel capability gates are met: the v2 clear-down disposition has current consumer tracing, independent review found no actionable source findings, and all required hosted checks passed on the exact head. The roadmap's concrete cutover inventory remains the operator-facing readiness checklist and must be rechecked against the candidate head before cutover.
 
 - Shared mechanics: retain one profile and durable lifecycle per person. Guest seed draws remain byte-for-byte stable; staff draws use a distinct purpose key and their persisted profile is the only authority for staff pressure thresholds.
 - Eligibility: `staff_duty_context` is the schedule authority. Meal choices require a due staff hunger threshold and either `BREAK_AVAILABLE` or `OFF_SHIFT`; sleep choices require due fatigue and `OFF_SHIFT`. A break is only an eligibility window and is not a command to leave work.
