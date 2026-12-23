@@ -85,7 +85,7 @@
 - Test: full MCP package tests and relevant existing API command/projection tests.
 
 - [x] Document explicit worktree/API binding, schema mismatch recovery, local client configuration, and how to stop the MCP process in `.agents/runbooks/local-mcp-run-inspection.md`.
-- [x] Run focused MCP and API tests, API contract validation, and the broader v3/decision behavior suite; exact-head CI remains pending after push.
+- [x] Run focused MCP and API tests, API contract validation, and the broader v3/decision behavior suite; exact-head hosted CI passed on the pushed implementation and contract-test head.
 - [x] Run one local existing-Run inspection and one queued-to-complete advance through MCP; preserve the Run and its evidence under local simulation operations policy.
 - [x] Confirm the process does not launch or supervise the simulation worker and that all history output stays within configured bounds.
 
