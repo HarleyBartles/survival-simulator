@@ -1430,7 +1430,7 @@ def _relevant_room_evidence(run: Run, guest: Person, options: list) -> list:
 
 def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) -> list:
     """Return this owner's schedule fact only when a meal choice makes it relevant."""
-    if (run.scenario_manifest.get("definition_version") != "5"
+    if ((run.scenario_manifest or {}).get("definition_version") != "5"
             or not any(option.kind in {"restaurant_meal_choice", "restaurant_consume_choice"}
                        for option in options)):
         return []
