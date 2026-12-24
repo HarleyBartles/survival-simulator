@@ -104,7 +104,7 @@
 
 **Interfaces:** Qwen receives a person's own saved schedule Evidence only when the frozen situation or already-eligible meal choice makes the hours relevant. Reuse the existing narrator Evidence filter and meal schedule typed meaning. SQL remains authoritative for schedule lookup, eligibility, activity deadline, order, resource claim, and outcome.
 
-- [ ] Add falsifiable narration tests: known schedule appears for a relevant meal choice; an unknown, other-person, or internal Run schedule is not substituted into the scene; irrelevant choices receive no schedule dump.
+- [x] Add falsifiable narration tests: known schedule appears for a relevant meal choice; an unknown, other-person, or internal Run schedule is not substituted into the scene; irrelevant choices receive no schedule dump.
 - [ ] Add recovery tests replacing the worker during pre-service travel/wait, at exact open/close, and during a seated order; assert one persisted deadline and no duplicate event or outcome.
 - [ ] Add a legacy packet/recovery test proving definitions 3 and 4 continue without schedule terms or behavior changes.
 - [ ] Implement relevance-gated owner Evidence projection and reconstruct all new deadlines from a coherent Run-locked snapshot under existing fencing.

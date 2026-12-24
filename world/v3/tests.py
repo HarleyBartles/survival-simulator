@@ -257,6 +257,20 @@ class V3RunCreationTests(TestCase):
             item.predicate for item in narrator_input(unknown_packet).evidence
         })
 
+        irrelevant_run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8244),
+        )
+        irrelevant_guest = irrelevant_run.people.get(code="guest-003")
+        irrelevant_guest.hunger = 0
+        irrelevant_guest.fatigue = irrelevant_guest.fatigue_tolerance
+        irrelevant_guest.save(update_fields=["hunger", "fatigue"])
+        irrelevant_packet = DecisionPacket.model_validate(
+            freeze_guest_choice(irrelevant_run.pk, irrelevant_guest.pk).packet,
+        )
+        self.assertNotIn("meal_service_schedule", {
+            item.predicate for item in narrator_input(irrelevant_packet).evidence
+        })
+
     def test_staggered_arrival_and_each_checkin_recover_independently(self):
         from world.v3.checkin import accept_checkin, request_checkin
         from world.v3.choices import eligible_receptionists_for_checkin
