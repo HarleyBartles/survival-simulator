@@ -44,7 +44,7 @@
 
 **Interfaces:** Add `run_supports_off_duty_cook_volunteer(run) -> bool`, true only for a v3 first-hotel Run pinned to `v3.declared_hotel.v2`. Add `V3CookWorkDeferral` with `order`, `cook`, one-to-one `choice`, and `deferred_at`; enforce one decline per `(order, cook)` in SQL. New `create_run` results pin the v2 ruleset. Do not reinterpret existing v1 Runs or change their manifest, meal windows, or projections.
 
-- [ ] **Step 1: Write failing ruleset and storage tests.** Assert a newly created v3 Run pins v2, a v1 first-hotel Run does not support voluntary cook work, and v2 does. With a v1-pinned Run, an off-duty kitchen cook plus seated demand must not make `next_choice_available` true through the volunteer path or produce a volunteer choice. Assert SQL rejects duplicate `(order, cook)` declines and that a decline retains its originating choice.
+- [ ] **Step 1: Write failing ruleset and storage tests.** Assert a newly created v3 Run pins v2, a v1 first-hotel Run does not support voluntary cook work, and v2 does. Assert SQL rejects duplicate `(order, cook)` declines and that a decline retains its originating choice.
 - [ ] **Step 2: Run focused tests and verify they fail** because the helper/model/ruleset are absent.
 - [ ] **Step 3: Implement the ruleset gate, Run creation identity, and durable decline model/migration.** Keep scenario definition versions and historical rows unchanged.
 - [ ] **Step 4: Run focused tests and verify they pass.**
@@ -59,7 +59,7 @@
 
 **Interfaces:** Add a cook commitment resolver that returns `SHIFT_DUTY`, `VOLUNTARY`, or no eligibility from the current Run ruleset, canonical schedule, location, active journeys, and live demand. On-shift cooks retain existing demand-backed choices. For off-duty cooks, freeze `StaffWorkOption` accept and per-order defer options with `commitment=VOLUNTARY`, `remaining_shift_seconds=None`, and only seated orders that cook has not declined. When an off-duty cook already has eligible personal pressure choices, include the volunteer options in that same frozen person packet and route the selected typed option to its existing personal or cooking apply path. When there is no eligible personal pressure action, a volunteer packet may contain only the real work and explicit decline alternatives.
 
-- [ ] **Step 1: Write failing eligibility and packet tests.** Cover no demand, non-kitchen location, incompatible active journey, prior per-order decline, on-duty duty classification, off-duty voluntary classification, and an off-duty cook's due personal action coexisting in the same frozen packet.
+- [ ] **Step 1: Write failing eligibility and packet tests.** Cover no demand, non-kitchen location, incompatible active journey, prior per-order decline, on-duty duty classification, off-duty voluntary classification, and an off-duty cook's due personal action coexisting in the same frozen packet. Pair a v2 positive worker case with a v1-pinned negative case using the same seated demand and off-duty cook; prove the v1 worker path cannot expose or freeze volunteer work while v2 can.
 - [ ] **Step 2: Run the focused tests and verify they fail** on current on-shift-only eligibility, task-only packet construction, and missing decline options.
 - [ ] **Step 3: Implement the engine-owned eligibility and packet composition.** Preserve stable cook/order ordering and all existing D1 candidate identity rules.
 - [ ] **Step 4: Run the focused tests and verify they pass.**
