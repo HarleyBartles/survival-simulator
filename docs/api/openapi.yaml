@@ -156,22 +156,30 @@ paths:
     description: Loopback-only durable Run creation lookup for ambiguous local MCP requests.
     x-local-only: true
     x-authentication: none
-    get:
-      operationId: getV3RunByCreationIdempotencyKey
-      summary: Reconcile a v3 Run creation by its stable key
+    post:
+      operationId: reconcileV3RunCreationByIdempotencyKey
+      summary: Verify that an ambiguous creation key belongs to this effective configuration
+      description: Read-only and loopback-only. The payload is validated through the same application contract as Run creation.
+      x-csrf-exempt: true
       parameters:
-        - name: idempotency_key
-          in: query
+        - name: Idempotency-Key
+          in: header
           required: true
           schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/V3RunCreateRequest' }
       responses:
         '200':
-          description: Persisted Run created under the supplied key.
+          description: Existing Run matches the effective request payload.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/V3RunCreationReceipt' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DomainConflict' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/v3/:
     post:

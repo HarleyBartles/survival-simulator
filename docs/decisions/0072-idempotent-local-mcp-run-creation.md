@@ -13,13 +13,13 @@ The local MCP already supports bounded Run inspection and advance-command submis
 
 Add `get_run_setup` and `create_run` as a separate MCP capability. The setup tool reads the current v3 setup and provider catalogs. The creation tool validates against that setup, then submits to the existing v3 API, whose existing application validation remains authoritative.
 
-For keyed creation, the API canonicalizes the validated effective configuration and stores a unique key and its payload hash with the Run inside one database transaction. A matching replay returns the original persisted Run. Reusing the key with a different effective configuration returns a conflict. A loopback-only lookup returns the Run for a key so the adapter can reconcile a lost POST response. If lookup is unavailable, the adapter may replay only the same key and payload; unresolved outcomes are reported as `unknown` without a Run ID.
+For keyed creation, the API canonicalizes the validated effective configuration and stores a unique key and its payload hash with the Run inside one database transaction. A matching replay returns the original persisted Run. Reusing the key with a different effective configuration returns a conflict. A loopback-only reconciliation route accepts the same request payload, validates it through the same application contract, and returns the Run only when its canonical hash matches the key. If reconciliation is unavailable, the adapter may replay only the same key and payload; unresolved outcomes are reported as `unknown` without a Run ID.
 
 The local MCP identity includes a versioned creation-idempotency capability. The adapter verifies API identity, current schema, and that capability before mutation. The API operation creates only persisted initial Run state. It does not start a worker, call a provider, advance time, resolve decisions, or submit a command. MCP calls remain subject to the host's normal tool approval and policy.
 
 ## Consequences
 
 - Runs created without an idempotency key through existing callers retain their prior behavior.
-- A key is unique within one configured database. Callers must retain the original key and effective configuration when reconciling uncertainty.
+- A key is unique within one configured database. Callers must retain the original key and effective configuration when reconciling uncertainty; key-only lookup is insufficient to prove a match.
 - The receipt reports the real persisted Run identity, initial status, simulation time, revision, worker lease observation, and effective configuration.
 - Setup and creation have acceptance separate from inspection and advance-command behavior.

@@ -196,10 +196,11 @@ class McpServerToolTests(SimpleTestCase):
         def handler(request):
             if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
                 return self._creation_identity(request)
-            if request.method == "POST":
+            if request.method == "POST" and request.url.path == "/api/runs/v3/":
                 posts.append(request)
                 raise httpx.ReadTimeout("response lost", request=request)
-            if request.url.path.endswith("by-idempotency-key/"):
+            if request.method == "POST" and request.url.path.endswith("by-idempotency-key/"):
+                self.assertEqual(request.headers["Idempotency-Key"], "mcp-create-92")
                 return json_response(request, {
                     "id": 92, "execution_version": "v3", "scenario": "first_hotel",
                     "provider": "scripted", "status": "ready", "simulation_time": 64_800,
@@ -227,7 +228,7 @@ class McpServerToolTests(SimpleTestCase):
             nonlocal post_count
             if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
                 return self._creation_identity(request)
-            if request.method == "POST":
+            if request.method == "POST" and request.url.path == "/api/runs/v3/":
                 post_count += 1
                 raise httpx.ReadTimeout("response lost", request=request)
             return json_response(request, {"error": "not_found"}, status=404)
@@ -244,6 +245,38 @@ class McpServerToolTests(SimpleTestCase):
             "error": "creation_outcome_unknown",
         })
         self.assertEqual(post_count, 2)
+
+    async def test_lost_post_conflict_is_reconciled_as_conflict_not_success(self):
+        create_posts = 0
+        reconcile_posts = 0
+
+        def handler(request):
+            nonlocal create_posts, reconcile_posts
+            if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
+                return self._creation_identity(request)
+            if request.method == "POST" and request.url.path == "/api/runs/v3/":
+                create_posts += 1
+                raise httpx.ReadTimeout("response lost", request=request)
+            if request.method == "POST" and request.url.path.endswith("by-idempotency-key/"):
+                reconcile_posts += 1
+                return json_response(request, {
+                    "error": "idempotency_key_conflict",
+                    "message": "key belongs to another effective configuration",
+                }, status=409)
+            self.fail(f"unexpected request {request.method} {request.url}")
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            with self.assertRaises(McpApiError) as raised:
+                await api.create_run({"start": {"guest_count": 2}, "settings": {}},
+                                     "mcp-create-conflict-after-timeout")
+        finally:
+            await api.close()
+
+        self.assertEqual(raised.exception.code, "idempotency_key_conflict")
+        self.assertEqual(create_posts, 1)
+        self.assertEqual(reconcile_posts, 1)
 
     async def test_creation_requires_advertised_idempotency_capability_before_post(self):
         seen = []

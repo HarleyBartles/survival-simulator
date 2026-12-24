@@ -274,7 +274,7 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                       fencing_generation, command_id: int):
-    """Resolve one hungry guest's intention choice and start its travel timer."""
+    """Resolve one guest's due personal action, arrival, or reception choice."""
     choice = V3ChoiceRequest.objects.filter(
         run=run, person__role=Person.Role.GUEST,
         status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),

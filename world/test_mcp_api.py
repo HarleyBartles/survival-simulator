@@ -155,7 +155,7 @@ class BoundedRunListApiTests(TestCase):
 
 
 class RunCommandLookupByKeyTests(TestCase):
-    def test_v3_creation_can_be_reconciled_by_idempotency_key_only_from_loopback(self):
+    def test_v3_creation_reconciliation_checks_payload_and_is_loopback_only(self):
         payload = {
             "start": {"code": "first_hotel", "start_time": 64_800,
                       "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
@@ -166,21 +166,30 @@ class RunCommandLookupByKeyTests(TestCase):
             HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
         )
 
-        found = self.client.get(
-            reverse("runs:v3-by-idempotency-key"),
-            {"idempotency_key": "mcp-create-lookup"},
+        reconciled = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
         )
-        hidden = self.client.get(
-            reverse("runs:v3-by-idempotency-key"),
-            {"idempotency_key": "mcp-create-lookup"},
+        changed_payload = {
+            **payload, "settings": {**payload["settings"], "seed": 88033},
+        }
+        conflict = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=changed_payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
+        )
+        hidden_reconcile = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
             REMOTE_ADDR="203.0.113.9",
         )
 
         self.assertEqual(created.status_code, 201, created.json())
-        self.assertEqual(found.status_code, 200, found.json())
-        self.assertTrue(found.json()["idempotent_replay"])
-        self.assertEqual(found.json()["id"], created.json()["id"])
-        self.assertEqual(hidden.status_code, 404)
+        self.assertEqual(reconciled.status_code, 200, reconciled.json())
+        self.assertTrue(reconciled.json()["idempotent_replay"])
+        self.assertEqual(reconciled.json()["id"], created.json()["id"])
+        self.assertEqual(conflict.status_code, 409, conflict.json())
+        self.assertEqual(conflict.json()["error"], "idempotency_key_conflict")
+        self.assertEqual(hidden_reconcile.status_code, 404)
 
     def test_command_status_can_be_reconciled_by_idempotency_key(self):
         run = create_run(

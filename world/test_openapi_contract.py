@@ -205,17 +205,17 @@ class OpenApiResponseContractTests(TestCase):
             HTTP_IDEMPOTENCY_KEY="openapi-v3-creation-receipt",
         )
         replay_body = self.assert_json_contract(replay, "/api/runs/v3/", "post", 200)
-        lookup = self.client.get(
-            reverse("runs:v3-by-idempotency-key"),
-            {"idempotency_key": "openapi-v3-creation-receipt"},
+        reconciled = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="openapi-v3-creation-receipt",
         )
-        lookup_body = self.assert_json_contract(
-            lookup, "/api/runs/v3/by-idempotency-key/", "get", 200,
+        reconciled_body = self.assert_json_contract(
+            reconciled, "/api/runs/v3/by-idempotency-key/", "post", 200,
         )
 
         self.assertEqual(replay_body["id"], body["id"])
         self.assertTrue(replay_body["idempotent_replay"])
-        self.assertEqual(lookup_body["id"], body["id"])
+        self.assertEqual(reconciled_body["id"], body["id"])
 
 
 

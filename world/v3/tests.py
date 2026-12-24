@@ -953,6 +953,44 @@ class V3RunCreationTests(TestCase):
         finally:
             release_run_lease(run.pk, replacement_owner, replacement_generation)
 
+    def test_paused_checkin_can_resume_after_guest_patience_deadline(self):
+        from world.v3.checkin import accept_checkin, pause_checkin, receptionist_is_present, request_checkin
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 70_100, 4, 4, 1),
+                         HotelSettings(seed=813), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="checkin-paused-after-patience", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            guest = run.people.get(code="guest-001")
+            first = run.people.get(code="receptionist-002")
+            successor = run.people.get(code="receptionist-003")
+            checkin = accept_checkin(
+                run, first, request_checkin(run, guest, run.simulation_time), run.simulation_time,
+            )
+            checkin = pause_checkin(
+                run, checkin, checkin.service_due_at - 100, reason="shift_end",
+            )
+            resume_at = checkin.patience_deadline + 1
+            self.assertTrue(receptionist_is_present(successor, resume_at))
+
+            checkin = accept_checkin(run, successor, checkin, resume_at)
+
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(checkin.receptionist_id, successor.pk)
+            self.assertEqual(checkin.service_due_at, resume_at + checkin.remaining_service_seconds)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
     def test_absent_receptionist_cannot_complete_service_until_handoff_acceptance(self):
         from world.v3.checkin import accept_checkin, request_checkin
         from world.v3.worker import advance_one, resolve_receptionist_one

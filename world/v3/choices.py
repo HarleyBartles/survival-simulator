@@ -1864,7 +1864,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
 
 def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                        command_id=None) -> tuple[V3ChoiceRequest, V3RestaurantOrder | None, dict]:
-    """Commit the guest's meal choice and start a routed journey."""
+    """Commit one frozen guest action and its durable domain transition."""
     from world.v3.restaurant import (
         accept_table_wait, begin_restaurant_journey, leave_table_decision,
     )

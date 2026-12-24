@@ -99,21 +99,62 @@ def _idempotency_conflict():
 
 
 @csrf_exempt
-@require_http_methods(["GET"])
+@require_http_methods(["POST"])
 def v3_run_by_creation_key(request):
     from world.mcp_identity import is_loopback_request
 
     if not is_loopback_request(request):
         return JsonResponse({"error": "not_found"}, status=404)
-    keys = request.GET.getlist("idempotency_key")
-    if len(keys) != 1 or not 1 <= len(keys[0]) <= 128 or keys[0].strip() != keys[0]:
-        return JsonResponse({
-            "error": "invalid_request", "message": "A single valid idempotency_key is required",
-        }, status=400)
-    run = Run.objects.filter(creation_idempotency_key=keys[0]).first()
+    key = request.headers.get("Idempotency-Key")
+    try:
+        if key is None or not 1 <= len(key) <= 128 or key.strip() != key:
+            raise ValueError("Idempotency-Key must contain 1 to 128 characters without surrounding spaces")
+        _, _, _, payload_hash = _validated_v3_creation(_body(request), key)
+    except (TypeError, DecisionError, ValueError) as error:
+        return _error(error)
+    run = Run.objects.filter(creation_idempotency_key=key).first()
     if run is None:
         return JsonResponse({"error": "not_found"}, status=404)
+    if run.creation_payload_hash != payload_hash:
+        return _idempotency_conflict()
     return _v3_creation_response(run, status=200, replay=True)
+
+
+def _validated_v3_creation(body, key):
+    if not {"start", "settings"} <= set(body) or set(body) - {"start", "settings", "provider"}:
+        raise ValueError("v3 Run creation requires start and settings, with optional provider")
+    provider = body.get("provider", DEFAULT_DECISION_PROVIDER.value)
+    if not isinstance(provider, str) or provider not in {
+            code.value for code in DECISION_PROVIDER_CATALOG}:
+        raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
+    start_data = body["start"]
+    settings_data = body["settings"]
+    if not isinstance(start_data, dict) or not isinstance(settings_data, dict):
+        raise ValueError("start and settings must be objects")
+    if set(start_data) != {
+            "code", "start_time", "guest_count", "cook_count", "housekeeper_count",
+    }:
+        raise ValueError("start must declare code, start_time, guest_count, cook_count, and housekeeper_count")
+    if set(settings_data) - {
+            "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
+    }:
+        raise ValueError("settings contain unsupported v3 fields")
+    preset = resolve_scenario(start_data.get("code"))
+    if (preset is None or preset.code != ScenarioName.FIRST_HOTEL
+            or preset.purpose != "product" or "setup" not in preset.audiences):
+        raise ValueError("start.code must be a supported v3 product start")
+    start = HotelStart(**start_data)
+    settings = HotelSettings(**settings_data)
+    if key is not None and (
+            not 1 <= len(key) <= 128 or key.strip() != key):
+        raise ValueError("Idempotency-Key must contain 1 to 128 characters without surrounding spaces")
+    canonical = json.dumps({
+        "provider": provider,
+        "start": asdict(start),
+        "settings": asdict(settings),
+    }, sort_keys=True, separators=(",", ":"))
+    payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return start, settings, provider, payload_hash
 
 
 @csrf_exempt
@@ -123,40 +164,7 @@ def create_v3_run(request):
     key = request.headers.get("Idempotency-Key")
     payload_hash = None
     try:
-        body = _body(request)
-        if not {"start", "settings"} <= set(body) or set(body) - {"start", "settings", "provider"}:
-            raise ValueError("v3 Run creation requires start and settings, with optional provider")
-        provider = body.get("provider", DEFAULT_DECISION_PROVIDER.value)
-        if not isinstance(provider, str) or provider not in {
-                code.value for code in DECISION_PROVIDER_CATALOG}:
-            raise DecisionError("invalid_provider", "Provider must be selected from the decision provider catalog")
-        start_data = body["start"]
-        settings_data = body["settings"]
-        if not isinstance(start_data, dict) or not isinstance(settings_data, dict):
-            raise ValueError("start and settings must be objects")
-        if set(start_data) != {
-                "code", "start_time", "guest_count", "cook_count", "housekeeper_count",
-        }:
-            raise ValueError("start must declare code, start_time, guest_count, cook_count, and housekeeper_count")
-        if set(settings_data) - {
-                "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
-        }:
-            raise ValueError("settings contain unsupported v3 fields")
-        preset = resolve_scenario(start_data.get("code"))
-        if (preset is None or preset.code != ScenarioName.FIRST_HOTEL
-                or preset.purpose != "product" or "setup" not in preset.audiences):
-            raise ValueError("start.code must be a supported v3 product start")
-        start = HotelStart(**start_data)
-        settings = HotelSettings(**settings_data)
-        if key is not None and (
-                not 1 <= len(key) <= 128 or key.strip() != key):
-            raise ValueError("Idempotency-Key must contain 1 to 128 characters without surrounding spaces")
-        canonical = json.dumps({
-            "provider": provider,
-            "start": asdict(start),
-            "settings": asdict(settings),
-        }, sort_keys=True, separators=(",", ":"))
-        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        start, settings, provider, payload_hash = _validated_v3_creation(_body(request), key)
         if key is not None:
             existing = Run.objects.filter(creation_idempotency_key=key).first()
             if existing is not None:

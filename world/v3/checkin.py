@@ -73,7 +73,9 @@ def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: 
         run=run, status=V3GuestCheckIn.Status.SERVICING,
     ).exclude(pk=checkin.pk).exists():
         raise CheckInRuleError("another check-in service is active")
-    if checkin.run_id != run.pk or at >= checkin.patience_deadline:
+    if (checkin.run_id != run.pk
+            or (checkin.status == V3GuestCheckIn.Status.WAITING
+                and at >= checkin.patience_deadline)):
         raise CheckInRuleError("check-in request is expired or belongs to another Run")
     if checkin.status not in (V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED):
         raise CheckInRuleError("check-in request is not available to accept or resume")

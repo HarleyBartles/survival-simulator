@@ -86,12 +86,13 @@ class SimulationApi:
                 raise
 
         try:
-            existing = await self._get(
-                "/api/runs/v3/by-idempotency-key/",
-                params={"idempotency_key": idempotency_key},
+            existing = await self._request(
+                "POST", "/api/runs/v3/by-idempotency-key/", headers=headers, json=payload,
             )
             return {**existing, "reconciled": True}
         except McpApiError as error:
+            if error.code == "idempotency_key_conflict":
+                raise
             if error.code != "not_found":
                 return {"status": "unknown", "idempotency_key": idempotency_key,
                         "error": "creation_outcome_unknown"}
@@ -103,12 +104,13 @@ class SimulationApi:
             if error.code != "api_unavailable":
                 raise
         try:
-            existing = await self._get(
-                "/api/runs/v3/by-idempotency-key/",
-                params={"idempotency_key": idempotency_key},
+            existing = await self._request(
+                "POST", "/api/runs/v3/by-idempotency-key/", headers=headers, json=payload,
             )
             return {**existing, "reconciled": True}
-        except McpApiError:
+        except McpApiError as error:
+            if error.code == "idempotency_key_conflict":
+                raise
             return {"status": "unknown", "idempotency_key": idempotency_key,
                     "error": "creation_outcome_unknown"}
 
