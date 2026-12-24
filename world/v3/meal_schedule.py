@@ -73,6 +73,18 @@ def is_meal_service_close_boundary(run, at: int) -> bool:
     return any(window["end_seconds"] == second_of_day for window in windows.values())
 
 
+def is_meal_service_open_at(run, at: int) -> bool:
+    """Whether a definition-5 service window includes this local second."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return False
+    second_of_day = at % SECONDS_PER_DAY
+    return any(window["start_seconds"] <= second_of_day < window["end_seconds"]
+               for window in windows.values())
+
+
 def next_meal_service_close_after(run, after: int) -> int | None:
     """Return the next strict close instant using this Run's saved definition."""
     from world.scenario_contract import SECONDS_PER_DAY
@@ -88,4 +100,22 @@ def next_meal_service_close_after(run, after: int) -> int | None:
         return next_close
     return (day + 1) * SECONDS_PER_DAY + min(
         window["end_seconds"] for window in windows.values()
+    )
+
+
+def next_meal_service_open_after(run, after: int) -> int | None:
+    """Return the next strict opening instant using this Run's saved definition."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return None
+    day = after // SECONDS_PER_DAY
+    openings = [day * SECONDS_PER_DAY + window["start_seconds"]
+                for window in windows.values()]
+    next_opening = min((opening for opening in openings if opening > after), default=None)
+    if next_opening is not None:
+        return next_opening
+    return (day + 1) * SECONDS_PER_DAY + min(
+        window["start_seconds"] for window in windows.values()
     )
