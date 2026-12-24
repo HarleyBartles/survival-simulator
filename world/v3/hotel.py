@@ -121,7 +121,7 @@ def setup_configuration_payload() -> dict:
     if preset is None:
         raise RuntimeError("the first-hotel scenario preset is not registered")
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "scenario": {
             "code": preset.code.value,
             "label": preset.label,
@@ -131,6 +131,11 @@ def setup_configuration_payload() -> dict:
             "start_time": FIRST_HOTEL_START_TIME,
             "cook_count": FIRST_HOTEL_COOK_COUNT,
             "housekeeper_count": FIRST_HOTEL_HOUSEKEEPER_COUNT,
+            "receptionist_count": 3,
+        },
+        "arrival_policy": {
+            "seconds_after_start": 1800,
+            "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
         },
         "guest_count_options": list(FIRST_HOTEL_GUEST_COUNT_OPTIONS),
         "settings": {

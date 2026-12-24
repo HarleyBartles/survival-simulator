@@ -19,6 +19,7 @@ class LocalMcpIdentityApiTests(TestCase):
             "database_name": connection.settings_dict["NAME"],
             "engine": "simpy",
             "schema": "current",
+            "capabilities": {"v3_run_creation_idempotency": 1},
         })
 
     def test_identity_is_not_exposed_to_non_loopback_callers(self):
@@ -154,6 +155,33 @@ class BoundedRunListApiTests(TestCase):
 
 
 class RunCommandLookupByKeyTests(TestCase):
+    def test_v3_creation_can_be_reconciled_by_idempotency_key_only_from_loopback(self):
+        payload = {
+            "start": {"code": "first_hotel", "start_time": 64_800,
+                      "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+            "settings": {"seed": 88032},
+        }
+        created = self.client.post(
+            reverse("runs:create-v3"), data=payload, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
+        )
+
+        found = self.client.get(
+            reverse("runs:v3-by-idempotency-key"),
+            {"idempotency_key": "mcp-create-lookup"},
+        )
+        hidden = self.client.get(
+            reverse("runs:v3-by-idempotency-key"),
+            {"idempotency_key": "mcp-create-lookup"},
+            REMOTE_ADDR="203.0.113.9",
+        )
+
+        self.assertEqual(created.status_code, 201, created.json())
+        self.assertEqual(found.status_code, 200, found.json())
+        self.assertTrue(found.json()["idempotent_replay"])
+        self.assertEqual(found.json()["id"], created.json()["id"])
+        self.assertEqual(hidden.status_code, 404)
+
     def test_command_status_can_be_reconciled_by_idempotency_key(self):
         run = create_run(
             HotelStart("mcp-command-lookup", 0, 1, 4, 1),

@@ -1,0 +1,239 @@
+"""Durable guest check-in transitions for first-hotel definition 3."""
+
+from world.codex import StaffJobName, staff_duty_context, StaffDutyStateName
+from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
+from world.models import (
+    Evidence, Person, Run, V3GuestCheckIn, V3GuestRoomAssignment,
+    V3ScheduledGuestArrival,
+)
+from world.scenarios.manifest import run_supports_first_hotel_checkin
+from world.v3.events import append_event
+
+
+SERVICE_SECONDS = 300
+PATIENCE_SECONDS = 900
+ROOM_TRAVEL_SECONDS = 60
+
+
+class CheckInRuleError(ValueError):
+    """A check-in transition is not supported by the current Run state."""
+
+
+def request_checkin(run: Run, guest: Person, at: int) -> V3GuestCheckIn:
+    """Create one purposeful, bounded lobby wait for an arrived guest."""
+    if not run_supports_first_hotel_checkin(run):
+        raise CheckInRuleError("Run does not support first-hotel check-in")
+    if (guest.run_id != run.pk or guest.role != Person.Role.GUEST
+            or guest.location.code != "lobby"
+            or V3GuestRoomAssignment.objects.filter(person=guest).exists()):
+        raise CheckInRuleError("guest is not an arrived, unassigned lobby guest")
+    if not V3ScheduledGuestArrival.objects.filter(
+        run=run, person=guest, status=V3ScheduledGuestArrival.Status.ARRIVED,
+    ).exists():
+        raise CheckInRuleError("guest has not arrived in this Run")
+    if V3GuestCheckIn.objects.filter(
+        run=run, guest=guest,
+        status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
+                    V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
+    ).exists():
+        raise CheckInRuleError("guest already has an active check-in")
+    request_order = (V3GuestCheckIn.objects.filter(run=run).order_by("-request_order")
+                     .values_list("request_order", flat=True).first() or 0) + 1
+    checkin = V3GuestCheckIn.objects.create(
+        run=run,
+        guest=guest,
+        request_order=request_order,
+        requested_at=at,
+        patience_deadline=at + PATIENCE_SECONDS,
+        remaining_service_seconds=SERVICE_SECONDS,
+    )
+    append_event(
+        run, "v3.guest.checkin_requested", at=at,
+        person_id=guest.pk, actors=(guest.code,), location_id=guest.location_id,
+        payload={"checkin_id": checkin.pk, "request_order": request_order,
+                 "patience_deadline": checkin.patience_deadline},
+    )
+    return checkin
+
+
+def receptionist_is_present(receptionist: Person, at: int) -> bool:
+    if (receptionist.role != Person.Role.STAFF
+            or receptionist.job_code != StaffJobName.RECEPTIONIST.value
+            or receptionist.location.code != "lobby"):
+        return False
+    _, duty, _ = staff_duty_context(receptionist.staff_schedule_code, at)
+    return duty == StaffDutyStateName.ON_SHIFT
+
+
+def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: int) -> V3GuestCheckIn:
+    """Reserve a ready room and start service after a Receptionist's choice."""
+    if not receptionist_is_present(receptionist, at):
+        raise CheckInRuleError("Receptionist must be on shift and at the lobby")
+    if V3GuestCheckIn.objects.filter(
+        run=run, status=V3GuestCheckIn.Status.SERVICING,
+    ).exclude(pk=checkin.pk).exists():
+        raise CheckInRuleError("another check-in service is active")
+    if checkin.run_id != run.pk or at >= checkin.patience_deadline:
+        raise CheckInRuleError("check-in request is expired or belongs to another Run")
+    if checkin.status not in (V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED):
+        raise CheckInRuleError("check-in request is not available to accept or resume")
+    reserved_ids = V3GuestCheckIn.objects.filter(
+        run=run, status__in=(V3GuestCheckIn.Status.SERVICING, V3GuestCheckIn.Status.PAUSED,
+                            V3GuestCheckIn.Status.TRAVELLING, V3GuestCheckIn.Status.COMPLETE),
+    ).exclude(pk=checkin.pk).exclude(reserved_room_id__isnull=True).values_list(
+        "reserved_room_id", flat=True,
+    )
+    room = run.locations.filter(code__startswith="room-").exclude(
+        v3_guest_assignments__run=run,
+    ).exclude(pk__in=reserved_ids).order_by("code").first()
+    if checkin.reserved_room_id is not None:
+        room = checkin.reserved_room
+    if room is None:
+        raise CheckInRuleError("no ready room is available")
+    checkin.reserved_room = room
+    checkin.receptionist = receptionist
+    checkin.status = V3GuestCheckIn.Status.SERVICING
+    checkin.service_started_at = checkin.service_started_at or at
+    checkin.service_due_at = at + checkin.remaining_service_seconds
+    checkin.save(update_fields=[
+        "reserved_room", "receptionist", "status", "service_started_at", "service_due_at",
+    ])
+    append_event(
+        run, "v3.guest.checkin_service_started", at=at,
+        person_id=checkin.guest_id,
+        actors=(receptionist.code, checkin.guest.code), location_id=receptionist.location_id,
+        payload={"checkin_id": checkin.pk, "remaining_service_seconds": checkin.remaining_service_seconds},
+    )
+    return checkin
+
+
+def pause_checkin(run: Run, checkin: V3GuestCheckIn, at: int, *, reason: str) -> V3GuestCheckIn:
+    """Release the Receptionist and preserve service time at an interruption."""
+    if checkin.status != V3GuestCheckIn.Status.SERVICING or checkin.service_due_at is None:
+        raise CheckInRuleError("check-in service is not active")
+    if at > checkin.service_due_at or (
+            at == checkin.service_due_at and reason != "receptionist_absent"):
+        raise CheckInRuleError("completed service must settle before it is paused")
+    receptionist = checkin.receptionist
+    remaining = max(0, checkin.service_due_at - at)
+    checkin.status = V3GuestCheckIn.Status.PAUSED
+    checkin.receptionist = None
+    checkin.service_due_at = None
+    checkin.remaining_service_seconds = remaining
+    checkin.save(update_fields=[
+        "status", "receptionist", "service_due_at", "remaining_service_seconds",
+    ])
+    append_event(
+        run, "v3.guest.checkin_service_paused", at=at,
+        person_id=checkin.guest_id,
+        actors=((receptionist.code, checkin.guest.code) if receptionist else (checkin.guest.code,)),
+        location_id=checkin.guest.location_id,
+        payload={"checkin_id": checkin.pk, "reason": reason,
+                 "remaining_service_seconds": remaining},
+    )
+    return checkin
+
+
+def pause_reception_service_before_departure(run: Run, receptionist: Person, at: int) -> None:
+    """Settle an exact-time finish or pause before the owner starts travel away from reception."""
+    checkin = V3GuestCheckIn.objects.select_for_update().select_related(
+        "guest", "receptionist", "reserved_room",
+    ).filter(
+        run=run, receptionist=receptionist, status=V3GuestCheckIn.Status.SERVICING,
+    ).first()
+    if checkin is None:
+        return
+    if checkin.service_due_at == at:
+        settle_checkin_service(run, checkin, at)
+        return
+    if checkin.service_due_at is None or checkin.service_due_at < at:
+        raise CheckInRuleError("active service deadline is inconsistent with Run time")
+    pause_checkin(run, checkin, at, reason="receptionist_departed")
+
+
+def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3GuestCheckIn:
+    """Complete attended service and communicate the reserved room to its guest."""
+    if (checkin.status != V3GuestCheckIn.Status.SERVICING
+            or checkin.service_due_at != at or checkin.receptionist_id is None):
+        raise CheckInRuleError("check-in service is not due")
+    receptionist = checkin.receptionist
+    attended_at_completion = receptionist_is_present(receptionist, at)
+    if not attended_at_completion and receptionist.location.code == "lobby" and at > 0:
+        schedule, current_duty, _ = staff_duty_context(receptionist.staff_schedule_code, at)
+        _, previous_duty, previous_remaining = staff_duty_context(
+            receptionist.staff_schedule_code, at - 1,
+        )
+        attended_at_completion = (
+            previous_duty == StaffDutyStateName.ON_SHIFT
+            and (previous_remaining == 1
+                 or (current_duty == StaffDutyStateName.BREAK_AVAILABLE
+                     and at % 86_400 == schedule.break_start_seconds))
+        )
+    if not attended_at_completion:
+        pause_checkin(run, checkin, at, reason="receptionist_absent")
+        return checkin
+    room = checkin.reserved_room
+    if room is None:
+        raise CheckInRuleError("active check-in has no reserved room")
+    assignment = V3GuestRoomAssignment.objects.create(
+        run=run, person=checkin.guest, room=room, assigned_at=at,
+    )
+    event = append_event(
+        run, "v3.guest.checkin_completed", at=at,
+        person_id=checkin.guest_id,
+        actors=(receptionist.code, checkin.guest.code), location_id=receptionist.location_id,
+        payload={"checkin_id": checkin.pk, "room_code": room.code,
+                 "communicated_by": receptionist.code},
+    )
+    Evidence.objects.create(
+        run=run, owner=checkin.guest,
+        subject_kind=EvidenceSubjectKind.WORLD.value,
+        subject_code=room.code,
+        predicate=EvidencePredicate.PERSONAL_ROOM_ASSIGNMENT.value,
+        value={"room_code": room.code},
+        kind=EvidenceKind.REPORTED.value,
+        source="v3.guest.checkin_completed",
+        learned_at=at, effective_at=at, event=event,
+    )
+    checkin.status = V3GuestCheckIn.Status.TRAVELLING
+    checkin.receptionist = None
+    checkin.service_due_at = None
+    checkin.remaining_service_seconds = 0
+    checkin.travel_due_at = at + ROOM_TRAVEL_SECONDS
+    checkin.save(update_fields=[
+        "status", "receptionist", "service_due_at", "remaining_service_seconds", "travel_due_at",
+    ])
+    return checkin
+
+
+def arrive_in_room(run: Run, checkin: V3GuestCheckIn, at: int) -> V3GuestCheckIn:
+    if checkin.status != V3GuestCheckIn.Status.TRAVELLING or checkin.travel_due_at != at:
+        raise CheckInRuleError("guest room travel is not due")
+    checkin.guest.location = checkin.reserved_room
+    checkin.guest.save(update_fields=["location"])
+    checkin.status = V3GuestCheckIn.Status.COMPLETE
+    checkin.travel_due_at = None
+    checkin.completed_at = at
+    checkin.save(update_fields=["status", "travel_due_at", "completed_at"])
+    append_event(
+        run, "v3.guest.arrived_at_room", at=at,
+        person_id=checkin.guest_id, actors=(checkin.guest.code,),
+        location_id=checkin.reserved_room_id,
+        payload={"checkin_id": checkin.pk, "room_code": checkin.reserved_room.code},
+    )
+    return checkin
+
+
+def expire_checkin_wait(run: Run, checkin: V3GuestCheckIn, at: int) -> V3GuestCheckIn:
+    if checkin.status != V3GuestCheckIn.Status.WAITING or checkin.patience_deadline != at:
+        raise CheckInRuleError("check-in wait is not due")
+    checkin.status = V3GuestCheckIn.Status.EXPIRED
+    checkin.closed_at = at
+    checkin.save(update_fields=["status", "closed_at"])
+    append_event(
+        run, "v3.guest.checkin_wait_expired", at=at,
+        person_id=checkin.guest_id, actors=(checkin.guest.code,),
+        location_id=checkin.guest.location_id,
+        payload={"checkin_id": checkin.pk, "requested_at": checkin.requested_at},
+    )
+    return checkin

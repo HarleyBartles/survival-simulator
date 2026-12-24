@@ -190,6 +190,9 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
     route, travel_seconds = _shortest_route(run, person.location_id, destination.pk)
     if route is None:
         raise ValueError("sleep destination is unreachable")
+    if person.job_code == "receptionist" and person.location.code == "lobby":
+        from world.v3.checkin import pause_reception_service_before_departure
+        pause_reception_service_before_departure(run, person, run.simulation_time)
     selected_at = run.simulation_time
     arrival_at = selected_at + travel_seconds
     fatigue_at_arrival_value, fatigue_at_arrival_remainder = grow_fatigue(

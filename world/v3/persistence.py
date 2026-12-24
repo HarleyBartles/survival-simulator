@@ -17,6 +17,7 @@ from world.models import (
     V3HousekeepingObligation,
     V3HousekeepingVisit,
     V3RestaurantOrder,
+    V3GuestCheckIn,
     V3SleepEpisode,
     V3WaterJourney,
 )
@@ -215,22 +216,36 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
 
 
 @transaction.atomic
-def create_run(start: HotelStart, settings: HotelSettings) -> Run:
+def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definition_version=None) -> Run:
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
+    if scenario_definition_version is not None and preset is not None:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3"}:
+            raise ValueError("scenario definition override is unsupported")
+        preset = preset.model_copy(update={"version": scenario_definition_version})
+    checkin_enabled = bool(
+        preset is not None and preset.code.value == "first_hotel" and preset.version == "3"
+    )
+    if checkin_enabled and start.guest_count not in {1, 4, 12}:
+        raise ValueError("first-hotel definition 3 supports guest counts 1, 4, or 12")
+    scheduled_guest_codes = {"guest-001", "guest-002"} if checkin_enabled and start.guest_count > 1 else set()
     run = Run.objects.create(
         execution_version=Run.ExecutionVersion.V3,
         provider_attempt_contract_version=2,
         scenario=start.code,
         scenario_manifest=(scenario_manifest_for_preset(preset) if preset is not None else None),
         v3_configuration={
-            "contract": "v3.declared_hotel.v1",
+            "contract": "v3.first_hotel.v3" if checkin_enabled else "v3.declared_hotel.v1",
             "start": {
                 "start_time": start.start_time,
                 "guest_count": start.guest_count,
                 "cook_count": start.cook_count,
                 "housekeeper_count": start.housekeeper_count,
             },
+            **({"arrival_policy": {
+                "seconds_after_start": 1800,
+                "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
+            }} if checkin_enabled else {}),
             "effective_settings": {
                 "meal_preparation_seconds": settings.meal_preparation_seconds,
                 "room_cleaning_seconds": settings.room_cleaning_seconds,
@@ -300,7 +315,32 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-head-chef"),
     )
-    for index in range(1, start.guest_count + 1):
+    if checkin_enabled:
+        reception_rota = (
+            StaffScheduleName.R_DAY_RECEPTION,
+            StaffScheduleName.R_SWING_RECEPTION,
+            StaffScheduleName.R_NIGHT_RECEPTION,
+        )
+        for index, schedule in enumerate(reception_rota, start=1):
+            Person.objects.create(
+                run=run,
+                code=f"receptionist-{index:03d}",
+                name=f"Receptionist {index}",
+                role=Person.Role.STAFF,
+                job_code=StaffJobName.RECEPTIONIST.value,
+                staff_schedule_code=schedule.value,
+                supervisor=manager,
+                age=30,
+                gender="unspecified",
+                location=locations["lobby"],
+                **thirst_fields,
+                **_staff_pressure_fields(settings.seed, f"receptionist-{index:03d}"),
+            )
+    in_house_indices = [
+        index for index in range(1, start.guest_count + 1)
+        if f"guest-{index:03d}" not in scheduled_guest_codes
+    ]
+    for index in in_house_indices:
         room = locations[f"room-{index:03d}"]
         guest_code = f"guest-{index:03d}"
         hunger_profile = profile_for(settings.seed, guest_code)
@@ -322,6 +362,30 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         V3HousekeepingObligation.objects.create(
             run=run, room=room, due_at=start.start_time,
         )
+    if checkin_enabled:
+        from world.models import V3ScheduledGuestArrival
+
+        for arrival_order, code in enumerate(sorted(scheduled_guest_codes), start=1):
+            hunger_profile = profile_for(settings.seed, code)
+            fatigue_profile = fatigue_profile_for(settings.seed, code)
+            V3ScheduledGuestArrival.objects.create(
+                run=run,
+                guest_code=code,
+                arrival_order=arrival_order,
+                due_at=start.start_time + 1800,
+                profile={
+                    "name": f"Guest {int(code[-3:])}",
+                    "age": 30,
+                    "gender": "unspecified",
+                    "hunger_growth_per_hour": str(hunger_profile.growth_per_hour),
+                    "hunger_tolerance": str(hunger_profile.tolerance),
+                    "fatigue_growth_per_hour": str(fatigue_profile.growth_per_hour),
+                    "fatigue_tolerance": str(fatigue_profile.tolerance),
+                    "fatigue_recovery_seconds": fatigue_profile.recovery_seconds,
+                    "thirst_growth_per_hour": "0.06000" if hydration_enabled else None,
+                },
+                status=V3ScheduledGuestArrival.Status.PENDING,
+            )
     for index in range(1, start.housekeeper_count + 1):
         Person.objects.create(
             run=run, code=f"housekeeper-{index:03d}", name=f"Housekeeper {index}",
@@ -349,6 +413,9 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         )
     if hydration_enabled:
         _seed_scenario_water_source_knowledge(run)
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    if run_supports_first_hotel_checkin(run):
+        _seed_initial_room_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
@@ -384,6 +451,28 @@ def _seed_scenario_water_source_knowledge(run: Run) -> None:
             )
             for location in sources
         ])
+
+
+def _seed_initial_room_knowledge(run: Run) -> None:
+    """Record each in-house guest's own room as an initial scenario fact."""
+    Evidence.objects.bulk_create([
+        Evidence(
+            run=run,
+            owner=assignment.person,
+            subject_kind=EvidenceSubjectKind.WORLD.value,
+            subject_code=assignment.room.code,
+            predicate=EvidencePredicate.PERSONAL_ROOM_ASSIGNMENT.value,
+            value={"room_code": assignment.room.code},
+            kind=EvidenceKind.GENERATED.value,
+            source="first_hotel_definition_v3",
+            learned_at=run.simulation_time,
+            effective_at=run.simulation_time,
+            event=None,
+        )
+        for assignment in V3GuestRoomAssignment.objects.filter(
+            run=run,
+        ).select_related("person", "room").order_by("person__code")
+    ])
 
 
 def _staff_pressure_fields(seed: int, person_code: str) -> dict:
@@ -492,6 +581,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             arrived_orders = []
             settled_orders = []
             wait_deadline_due = False
+            arrived_guests = []
             for order in orders:
                 if order.status == V3RestaurantOrder.Status.WAITING:
                     wait_deadline_due = True
@@ -537,6 +627,91 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 from world.v3.restaurant import allocate_waiters
 
                 allocate_waiters(run, at)
+            arrivals = list(run.v3_scheduled_guest_arrivals.select_for_update().filter(
+                status="pending", due_at=at,
+            ).order_by("arrival_order", "guest_code"))
+            if arrivals:
+                from world.v3.events import append_event
+
+                lobby = run.locations.get(code="lobby")
+                for arrival in arrivals:
+                    profile = arrival.profile
+                    guest = Person.objects.create(
+                        run=run,
+                        code=arrival.guest_code,
+                        name=profile["name"],
+                        role=Person.Role.GUEST,
+                        age=profile["age"],
+                        gender=profile["gender"],
+                        location=lobby,
+                        hunger=0,
+                        hunger_growth_per_hour=profile["hunger_growth_per_hour"],
+                        hunger_tolerance=profile["hunger_tolerance"],
+                        hunger_growth_remainder=0,
+                        fatigue_growth_per_hour=profile["fatigue_growth_per_hour"],
+                        fatigue_tolerance=profile["fatigue_tolerance"],
+                        fatigue_recovery_seconds=profile["fatigue_recovery_seconds"],
+                        fatigue_growth_remainder=0,
+                        thirst_growth_per_hour=profile["thirst_growth_per_hour"],
+                        thirst_growth_remainder=0 if profile["thirst_growth_per_hour"] is not None else None,
+                    )
+                    event = append_event(
+                        run, "v3.guest.arrived", at=at, person_id=guest.pk,
+                        actors=(guest.code,), location_id=lobby.pk,
+                        payload={"arrival_id": arrival.pk, "arrival_order": arrival.arrival_order},
+                    )
+                    arrival.person = guest
+                    arrival.status = "arrived"
+                    arrival.arrived_at = at
+                    arrival.next_checkin_prompt_at = at
+                    arrival.save(update_fields=[
+                        "person", "status", "arrived_at", "next_checkin_prompt_at",
+                    ])
+                    arrived_guests.append({"person_id": guest.pk, "event_sequence": event.sequence})
+            prompted_arrivals = list(run.v3_scheduled_guest_arrivals.select_for_update().filter(
+                status="arrived", next_checkin_prompt_at=at,
+            ).order_by("arrival_order"))
+            for arrival in prompted_arrivals:
+                arrival.next_checkin_prompt_at = None
+                arrival.save(update_fields=["next_checkin_prompt_at"])
+            from world.v3.checkin import (
+                arrive_in_room, expire_checkin_wait, pause_checkin,
+                receptionist_is_present, settle_checkin_service,
+            )
+            settled_checkins = []
+            due_checkins = list(V3GuestCheckIn.objects.select_for_update().filter(
+                run=run,
+            ).filter(
+                Q(status=V3GuestCheckIn.Status.WAITING, patience_deadline=at)
+                | Q(status=V3GuestCheckIn.Status.SERVICING, service_due_at=at)
+                | Q(status=V3GuestCheckIn.Status.TRAVELLING, travel_due_at=at)
+                | Q(status=V3GuestCheckIn.Status.SERVICING,
+                    receptionist__isnull=False,
+                    receptionist__location__code="lobby"),
+            ).select_related("guest", "receptionist", "reserved_room").order_by("request_order"))
+            for checkin in due_checkins:
+                if checkin.status == V3GuestCheckIn.Status.WAITING:
+                    if checkin.patience_deadline == at:
+                        expire_checkin_wait(run, checkin, at)
+                        settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
+                elif checkin.status == V3GuestCheckIn.Status.TRAVELLING:
+                    if checkin.travel_due_at == at:
+                        arrive_in_room(run, checkin, at)
+                        settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
+                elif checkin.service_due_at == at:
+                    settle_checkin_service(run, checkin, at)
+                    settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
+                elif not receptionist_is_present(checkin.receptionist, at):
+                    from world.codex import StaffDutyStateName, staff_duty_context
+                    _, duty, _ = staff_duty_context(
+                        checkin.receptionist.staff_schedule_code, at,
+                    )
+                    pause_checkin(
+                        run, checkin, at,
+                        reason=("shift_ended" if duty == StaffDutyStateName.OFF_SHIFT
+                                else "break_started"),
+                    )
+                    settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
             from world.v3.housekeeping import (
                 arrive_at_room,
                 complete_cleaning,
@@ -613,6 +788,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
+                "arrived_guests": arrived_guests,
+                "settled_checkins": settled_checkins,
                 "settled_water": settled_water,
                 "hunger_boundaries": sorted(due_hunger),
                 "fatigue_boundaries": sorted(due_fatigue),

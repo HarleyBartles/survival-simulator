@@ -13,8 +13,10 @@ import threading
 from world.models import (
     Boundary, Connection, Evidence, Location, Person, RestaurantTable, Run, RunCommand,
     RunRuntimeLease,
+    V3ScheduledGuestArrival,
     V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3SleepEpisode,
-    V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, V3WaterJourney,
+    V3GuestCheckIn, V3GuestCheckInDeferral, V3HousekeepingObligation, V3HousekeepingVisit,
+    V3RestaurantOrder, V3WaterJourney,
     WorldEvent,
 )
 from world.knowledge import EvidenceKind, EvidenceSubjectKind
@@ -43,7 +45,7 @@ from world.v3.housekeeping import (
 from world.v3.persistence import (
     collect_runtime_snapshot,
     commit_preparation_boundary,
-    create_run,
+    create_run as _create_run,
     runtime_from_sql_snapshot,
     runtime_snapshot_is_current,
 )
@@ -64,6 +66,13 @@ from world.v3.choices import (
 from world.v3.water import settle_water_journey
 from world.test_decision import packet as valid_d1_packet
 from world.run_runtime_worker import RunRuntimeWorker
+
+
+def create_run(start, settings, **kwargs):
+    """Keep preexisting v3 mechanics fixtures pinned to their saved v2 contract."""
+    if start.code == "first_hotel" and "scenario_definition_version" not in kwargs:
+        kwargs["scenario_definition_version"] = "2"
+    return _create_run(start, settings, **kwargs)
 
 
 class V3ThirstArithmeticTests(TestCase):
@@ -89,6 +98,1122 @@ class V3ThirstArithmeticTests(TestCase):
 
 
 class V3RunCreationTests(TestCase):
+    def test_definition_three_persists_frozen_arrivals_after_the_run_start(self):
+        start = HotelStart("first_hotel", 70_000, 4, 4, 1)
+        run = create_run(start, HotelSettings(seed=809), scenario_definition_version="3")
+
+        self.assertEqual(set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
+                         {"guest-003", "guest-004"})
+        arrivals = list(V3ScheduledGuestArrival.objects.filter(run=run).order_by("arrival_order"))
+        self.assertEqual([item.guest_code for item in arrivals], ["guest-001", "guest-002"])
+        self.assertEqual([item.due_at for item in arrivals], [71_800, 71_800])
+        self.assertTrue(all(item.status == V3ScheduledGuestArrival.Status.PENDING
+                            and item.person_id is None for item in arrivals))
+        self.assertTrue(all(item.profile["hunger_growth_per_hour"]
+                            and item.profile["fatigue_recovery_seconds"] for item in arrivals))
+        self.assertEqual(set(run.v3_guest_room_assignments.values_list("room__code", flat=True)),
+                         {"room-003", "room-004"})
+        self.assertEqual(set(run.v3_housekeeping_obligations.values_list("room__code", flat=True)),
+                         {"room-003", "room-004"})
+        receptionists = list(run.people.filter(job_code="receptionist").order_by("code"))
+        self.assertEqual([person.staff_schedule_code for person in receptionists], [
+            "r_day_reception", "r_swing_reception", "r_night_reception",
+        ])
+        self.assertTrue(all(person.supervisor.code == "staff-manager"
+                            and person.location.code == "lobby" for person in receptionists))
+
+    def test_scheduled_arrival_materializes_once_after_worker_reconstruction(self):
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                         HotelSettings(seed=808), scenario_definition_version="3")
+        first_owner = uuid4()
+        first_generation = acquire_run_lease(run.pk, first_owner)
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=first_owner, fencing_generation=first_generation,
+        )
+        release_run_lease(run.pk, first_owner, first_generation)
+
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="first-arrival-boundary", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            runtime, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            self.assertEqual(result["simulation_time"], 71_800)
+            self.assertEqual(len(result["arrived_guests"]), 2)
+            arrivals = list(V3ScheduledGuestArrival.objects.filter(run=run).order_by("arrival_order"))
+            self.assertTrue(all(item.status == V3ScheduledGuestArrival.Status.ARRIVED
+                                and item.arrived_at == 71_800 and item.person_id for item in arrivals))
+            self.assertEqual(set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
+                             {"guest-001", "guest-002", "guest-003", "guest-004"})
+            self.assertEqual(run.events.filter(kind="v3.guest.arrived").count(), 2)
+            self.assertEqual(run.v3_guest_room_assignments.count(), 2)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_definition_three_bootstraps_owner_room_knowledge_without_checkin_events(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                         HotelSettings(seed=811), scenario_definition_version="3")
+
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        for guest in guests:
+            assignment = guest.v3_room_assignment
+            facts = list(Evidence.objects.filter(
+                run=run,
+                owner=guest,
+                predicate="personal_room_assignment",
+            ))
+            self.assertEqual(len(facts), 1)
+            self.assertEqual(facts[0].value, {"room_code": assignment.room.code})
+            self.assertEqual(facts[0].source, "first_hotel_definition_v3")
+            self.assertEqual(facts[0].learned_at, run.simulation_time)
+            self.assertEqual(facts[0].effective_at, run.simulation_time)
+            self.assertIsNone(facts[0].event_id)
+
+        first, second = guests
+        self.assertNotEqual(first.v3_room_assignment.room.code, second.v3_room_assignment.room.code)
+        self.assertFalse(Evidence.objects.filter(
+            owner=first,
+            predicate="personal_room_assignment",
+            value__room_code=second.v3_room_assignment.room.code,
+        ).exists())
+
+        from world.v3.projections import serialize_run
+        projection = serialize_run(run)
+        self.assertEqual(projection["guest_counts"], {
+            "expected": 4, "present": 2, "pending_arrivals": 2,
+        })
+        projected = {person["code"]: person for person in projection["people"]}
+        self.assertTrue(all("personal_room_code" not in person for person in projected.values()))
+        self.assertNotIn("guest-001", projected)
+        from world.people.projections import serialize_person
+        owner_detail = serialize_person(run, "guest-003")
+        own_room_facts = [item for item in owner_detail["known_evidence"]
+                          if item["predicate"] == "personal_room_assignment"]
+        self.assertEqual([item["value"] for item in own_room_facts],
+                         [{"room_code": "room-003"}])
+
+    def test_qwen_receives_only_relevant_owner_room_knowledge(self):
+        from world.v3.narrator_contract import narrator_input
+
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1),
+                         HotelSettings(seed=810), scenario_definition_version="3")
+        guest = run.people.get(code="guest-001")
+        guest.fatigue = guest.fatigue_tolerance
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["fatigue", "hunger"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
+        room_fact = next(item for item in packet.known_evidence
+                         if item.predicate == "personal_room_assignment")
+        facts = narrator_input(packet)
+        self.assertEqual(room_fact.value["room_code"], guest.v3_room_assignment.room.code)
+        self.assertTrue(any(
+            item.predicate == "personal_room_assignment"
+            and item.value == {"room_code": guest.v3_room_assignment.room.code}
+            for item in facts.evidence
+        ))
+
+        unknown_run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1),
+                                 HotelSettings(seed=807), scenario_definition_version="3")
+        unknown_guest = unknown_run.people.get(code="guest-001")
+        unknown_guest.hunger = unknown_guest.hunger_tolerance
+        unknown_guest.fatigue = unknown_guest.fatigue_tolerance
+        unknown_guest.save(update_fields=["hunger", "fatigue"])
+        Evidence.objects.filter(
+            owner=unknown_guest, predicate="personal_room_assignment",
+        ).delete()
+        without_communication = freeze_guest_choice(unknown_run.pk, unknown_guest.pk)
+        unknown_packet = DecisionPacket.model_validate(without_communication.packet)
+        self.assertIsNone(unknown_packet.person.personal_room_code)
+        self.assertNotIn("personal_room_assignment", {
+            item.predicate for item in narrator_input(unknown_packet).evidence
+        })
+
+        stale_run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                               HotelSettings(seed=801), scenario_definition_version="3")
+        stale_guest = stale_run.people.get(code="guest-003")
+        known_room_code = stale_guest.v3_room_assignment.room.code
+        changed_room = stale_run.locations.exclude(code=known_room_code).filter(
+            code__startswith="room-",
+        ).order_by("code").first()
+        stale_guest.fatigue = 0
+        stale_guest.hunger = stale_guest.hunger_tolerance
+        stale_guest.save(update_fields=["fatigue", "hunger"])
+        assignment = stale_guest.v3_room_assignment
+        assignment.room = changed_room
+        assignment.save(update_fields=["room"])
+        stale_guest.location = changed_room
+        stale_guest.save(update_fields=["location"])
+        self.assertNotEqual(assignment.room.code, known_room_code)
+        stale_choice = freeze_guest_choice(stale_run.pk, stale_guest.pk)
+        stale_packet = DecisionPacket.model_validate(stale_choice.packet)
+        self.assertEqual(stale_packet.person.personal_room_code, known_room_code)
+        self.assertEqual(next(
+            item.value["room_code"] for item in stale_packet.known_evidence
+            if item.predicate == "personal_room_assignment"
+        ), known_room_code)
+        self.assertTrue(any(
+            item.predicate == "personal_room_assignment"
+            and item.value == {"room_code": known_room_code}
+            for item in narrator_input(stale_packet).evidence
+        ))
+
+    def test_checkin_reservation_is_private_until_receptionist_communicates_room(self):
+        from world.v3.checkin import (
+            accept_checkin, arrive_in_room, request_checkin, settle_checkin_service,
+        )
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                         HotelSettings(seed=806), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="arrival-before-checkin", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            self.assertEqual(result["simulation_time"], 66_600)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        run.refresh_from_db()
+        guest = run.people.get(code="guest-001")
+        receptionist = run.people.get(code="receptionist-002")
+        from world.v3.choices import freeze_arriving_guest_choice
+        from world.v3.narrator_contract import narrator_input
+        frozen_arrival = DecisionPacket.model_validate(
+            freeze_arriving_guest_choice(run.pk, guest.pk).packet,
+        )
+        narrated_arrival = narrator_input(frozen_arrival)
+        self.assertEqual(narrated_arrival.guest_checkin_situation.request_status, "not_requested")
+        self.assertEqual({option.kind for option in narrated_arrival.options}, {"guest_checkin"})
+        self.assertNotIn("personal_room_assignment",
+                         {item.predicate for item in narrated_arrival.evidence})
+        request = request_checkin(run, guest, run.simulation_time)
+        with self.assertRaisesRegex(ValueError, "on shift"):
+            accept_checkin(run, run.people.get(code="receptionist-001"), request, run.simulation_time)
+        request = accept_checkin(run, receptionist, request, run.simulation_time)
+        self.assertEqual(request.status, V3GuestCheckIn.Status.SERVICING)
+        self.assertEqual(request.reserved_room.code, "room-001")
+        self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+        self.assertFalse(Evidence.objects.filter(
+            owner=guest, predicate="personal_room_assignment",
+        ).exists())
+        self.assertNotIn("personal_room_assignment",
+                         {item.predicate for item in narrator_input(frozen_arrival).evidence})
+
+        completed_at = request.service_due_at
+        request = settle_checkin_service(run, request, completed_at)
+        self.assertEqual(request.status, V3GuestCheckIn.Status.TRAVELLING)
+        assignment = V3GuestRoomAssignment.objects.get(person=guest)
+        self.assertEqual(assignment.room.code, "room-001")
+        fact = Evidence.objects.get(owner=guest, predicate="personal_room_assignment")
+        self.assertEqual(fact.value, {"room_code": "room-001"})
+        self.assertEqual(fact.kind, EvidenceKind.REPORTED.value)
+        self.assertEqual(fact.event.kind, "v3.guest.checkin_completed")
+        self.assertEqual(fact.learned_at, completed_at)
+
+        run.simulation_time = completed_at
+        run.save(update_fields=["simulation_time"])
+
+        request = arrive_in_room(run, request, request.travel_due_at)
+        run.simulation_time = request.completed_at
+        run.save(update_fields=["simulation_time"])
+        guest.refresh_from_db()
+        self.assertEqual(request.status, V3GuestCheckIn.Status.COMPLETE)
+        self.assertEqual(guest.location.code, "room-001")
+        guest.fatigue = guest.fatigue_tolerance
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["fatigue", "hunger"])
+        run.revision += 1
+        run.save(update_fields=["revision"])
+        from world.v3.narrator_contract import narrator_input
+        communicated_choice = freeze_guest_choice(run.pk, guest.pk)
+        communicated_packet = DecisionPacket.model_validate(communicated_choice.packet)
+        self.assertEqual(communicated_packet.person.personal_room_code, "room-001")
+        self.assertTrue(any(
+            item.predicate == "personal_room_assignment"
+            and item.value == {"room_code": "room-001"}
+            for item in narrator_input(communicated_packet).evidence
+        ))
+
+    def test_arrival_request_and_receptionist_acceptance_are_separate_d1_choices(self):
+        from world.v3.worker import resolve_guest_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                         HotelSettings(seed=805), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="checkin-arrival-boundary", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, arrived = __import__("world.v3.worker", fromlist=["advance_one"]).advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            self.assertEqual(arrived["simulation_time"], 66_600)
+            run.refresh_from_db()
+            guest = run.people.get(code="guest-001")
+            from world.v3.choices import freeze_arriving_guest_choice
+            arrival_packet = DecisionPacket.model_validate(
+                freeze_arriving_guest_choice(run.pk, guest.pk).packet,
+            )
+            _body, criteria = build_decision_body(arrival_packet, "d1:3b-v2-32768")
+            self.assertEqual(set(criteria), {"checkin:request", "checkin:defer"})
+
+            class CheckInChoiceProvider:
+                reception_options = []
+
+                def choose(self, packet):
+                    if packet.person.staff_profile is None:
+                        option_id = "checkin:request"
+                    else:
+                        self.reception_options = [option.id for option in packet.options]
+                        option_id = next(option.id for option in packet.options
+                                         if option.id.startswith("accept-checkin:"))
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=option_id, provider="scripted",
+                    ), {}
+
+            provider = CheckInChoiceProvider()
+            with patch("world.v3.choices.provider_for", return_value=provider):
+                _, guest_result = resolve_guest_one(
+                    run, runtime=None, owner_id=owner, fencing_generation=generation,
+                    command_id=None,
+                )
+                guest = run.people.get(code="guest-001")
+                checkin = V3GuestCheckIn.objects.get(guest=guest)
+                self.assertEqual(guest_result["checkin_status"], V3GuestCheckIn.Status.WAITING)
+                self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+                self.assertIsNone(checkin.receptionist_id)
+                from world.people.projections import serialize_person
+                self.assertEqual(
+                    serialize_person(run, guest.code)["guest_check_in"],
+                    {"status": "waiting", "wait_deadline": checkin.patience_deadline},
+                )
+                from world.reception.projections import reception_service_projection
+                from world.v3.projections import serialize_run
+                self.assertEqual(reception_service_projection(run)["guest_check_in"]["waiting"], 1)
+                run_projection = serialize_run(Run.objects.get(pk=run.pk))
+                self.assertEqual(run_projection["reception_service"]["guest_check_in"]["waiting"], 1)
+                self.assertTrue(all("guest_check_in" not in item
+                                    and "personal_room_code" not in item
+                                    for item in run_projection["people"]))
+
+                _, receptionist_result = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+                checkin.refresh_from_db()
+                self.assertEqual(receptionist_result["checkin_status"], V3GuestCheckIn.Status.SERVICING)
+                self.assertEqual(len(provider.reception_options), 2)
+                self.assertTrue(any(item.startswith("accept-checkin:")
+                                    for item in provider.reception_options))
+                self.assertTrue(any(item.startswith("defer-checkin:")
+                                    for item in provider.reception_options))
+                self.assertTrue(provider.reception_options[0].startswith("accept-checkin:"))
+                self.assertEqual(checkin.receptionist.job_code, "receptionist")
+                guest_view = serialize_person(Run.objects.get(pk=run.pk), guest.code)
+                self.assertEqual(guest_view["guest_check_in"]["status"], "servicing")
+            checkin.refresh_from_db()
+            self.assertEqual(checkin.receptionist.job_code, "receptionist")
+            self.assertIsNotNone(checkin.reserved_room_id)
+            self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+            self.assertFalse(Evidence.objects.filter(
+                owner=guest, predicate="personal_room_assignment",
+            ).exists())
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_receptionist_can_decline_one_request_and_another_receptionist_gets_it(self):
+        from world.v3.checkin import request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                         HotelSettings(seed=815), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="reception-decline-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                        fencing_generation=generation, command_id=command.pk)
+            run.refresh_from_db()
+            Person.objects.filter(run=run).update(hunger=0, fatigue=0, thirst=0)
+            from world.v3.checkin import receptionist_is_present
+            receptionists = list(run.people.filter(job_code="receptionist").order_by("code"))
+            on_duty = next(person for person in receptionists
+                           if receptionist_is_present(person, run.simulation_time))
+            second_receptionist = next(person for person in receptionists if person.pk != on_duty.pk)
+            second_receptionist.staff_schedule_code = on_duty.staff_schedule_code
+            second_receptionist.location = run.locations.get(code="lobby")
+            second_receptionist.save(update_fields=["staff_schedule_code", "location"])
+            guest = run.people.get(code="guest-001")
+            run.v3_scheduled_guest_arrivals.exclude(person=guest).update(
+                next_checkin_prompt_at=run.simulation_time + 10_000,
+            )
+            checkin = request_checkin(run, guest, run.simulation_time)
+
+            class DeclineThenAcceptProvider:
+                receptionist_codes = []
+                offered_actions = []
+
+                def choose(self, packet):
+                    self.receptionist_codes.append(packet.person.id)
+                    self.offered_actions.append([option.action.value for option in packet.options])
+                    selected = next(option for option in packet.options
+                                    if option.action.value == ("defer" if len(self.receptionist_codes) == 1
+                                                               else "accept"))
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=selected.id, provider="scripted",
+                    ), {}
+
+            provider = DeclineThenAcceptProvider()
+            with patch("world.v3.choices.provider_for", return_value=provider):
+                _, declined = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+                checkin.refresh_from_db()
+                self.assertEqual(declined["checkin_status"], V3GuestCheckIn.Status.WAITING)
+                self.assertTrue(declined["deferred"])
+                self.assertEqual(V3GuestCheckInDeferral.objects.filter(checkin=checkin).count(), 1)
+                self.assertTrue(next_choice_available(Run.objects.get(pk=run.pk)))
+                _, accepted = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+
+            checkin.refresh_from_db()
+            self.assertEqual(accepted["checkin_status"], V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(len(set(provider.receptionist_codes)), 2)
+            self.assertTrue(all("defer" in actions for actions in provider.offered_actions))
+            self.assertNotEqual(checkin.receptionist.code, provider.receptionist_codes[0])
+            self.assertEqual(V3GuestCheckInDeferral.objects.get(checkin=checkin).receptionist.code,
+                             provider.receptionist_codes[0])
+            self.assertIsNone(resolve_receptionist_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=None,
+            ))
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_all_receptionists_can_decline_and_patience_deadline_survives_worker_restart(self):
+        from world.v3.checkin import receptionist_is_present, request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                         HotelSettings(seed=816), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        worker = None
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="all-receptionists-decline-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                        fencing_generation=generation, command_id=command.pk)
+            run.refresh_from_db()
+            Person.objects.filter(run=run).update(hunger=0, fatigue=0, thirst=0)
+            guest = run.people.get(code="guest-001")
+            run.v3_scheduled_guest_arrivals.exclude(person=guest).update(
+                next_checkin_prompt_at=run.simulation_time + 10_000,
+            )
+            checkin = request_checkin(run, guest, run.simulation_time)
+            active = next(person for person in run.people.filter(job_code="receptionist").order_by("code")
+                          if receptionist_is_present(person, run.simulation_time))
+            run.people.filter(job_code="receptionist").exclude(pk=active.pk).update(
+                location=run.locations.get(code="restaurant"),
+            )
+
+            class DeclineProvider:
+                def choose(self, packet):
+                    option = next(item for item in packet.options if item.action.value == "defer")
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=option.id, provider="scripted",
+                    ), {}
+
+            with patch("world.v3.choices.provider_for", return_value=DeclineProvider()):
+                _, declined = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+            self.assertTrue(declined["deferred"])
+            self.assertFalse(next_choice_available(Run.objects.get(pk=run.pk)))
+            self.assertEqual(V3GuestCheckInDeferral.objects.filter(checkin=checkin).count(), 1)
+
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="declined-checkin-patience-after-restart",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            release_run_lease(run.pk, owner, generation)
+            owner = None
+            worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+            self.assertTrue(worker.run_once())
+            checkin.refresh_from_db()
+            run.refresh_from_db()
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.EXPIRED)
+            self.assertEqual(checkin.closed_at, checkin.patience_deadline)
+            self.assertGreaterEqual(run.simulation_time, checkin.patience_deadline)
+            self.assertTrue(V3GuestCheckInDeferral.objects.filter(checkin=checkin).exists())
+        finally:
+            if worker is not None:
+                worker.close()
+            if owner is not None:
+                release_run_lease(run.pk, owner, generation)
+
+    def test_arriving_guest_sees_unattended_desk_without_automatic_service(self):
+        from world.v3.choices import freeze_arriving_guest_choice
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                         HotelSettings(seed=800), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="unattended-checkin-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            run.people.filter(job_code="receptionist").update(
+                location=run.locations.get(code="restaurant"),
+            )
+            guest = run.people.get(code="guest-001")
+            choice = freeze_arriving_guest_choice(
+                run.pk, guest.pk, owner_id=owner, fencing_generation=generation,
+            )
+            packet = DecisionPacket.model_validate(choice.packet)
+            self.assertEqual(packet.guest_checkin_situation.desk_status, "unattended")
+            self.assertEqual(
+                {option.action for option in packet.options}, {"request", "defer"},
+            )
+            self.assertFalse(V3GuestCheckIn.objects.filter(guest=guest).exists())
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_arriving_guest_keeps_an_eligible_lobby_water_choice_alongside_checkin(self):
+        from world.v3.choices import freeze_arriving_guest_choice
+        from world.v3.worker import advance_one, resolve_guest_one
+
+        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                         HotelSettings(seed=812), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="arrival-lobby-water-boundary",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            guest = run.people.get(code="guest-001")
+            guest.thirst = Decimal("0.250")
+            guest.save(update_fields=["thirst"])
+            packet = DecisionPacket.model_validate(
+                freeze_arriving_guest_choice(
+                    run.pk, guest.pk, owner_id=owner, fencing_generation=generation,
+                ).packet,
+            )
+            self.assertEqual(
+                {option.id for option in packet.options if option.kind == "guest_checkin"},
+                {"checkin:request", "checkin:defer"},
+            )
+            self.assertIn("water:drink-here", {option.id for option in packet.options})
+
+            class DrinkWaterProvider:
+                def choose(self, frozen_packet):
+                    return ChoiceAnswer(
+                        request_id=frozen_packet.request_id,
+                        option_id="water:drink-here", provider="scripted",
+                    ), {}
+
+            with patch("world.v3.choices.provider_for", return_value=DrinkWaterProvider()):
+                _, result = resolve_guest_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+            journey = V3WaterJourney.objects.get(pk=result["water_journey_id"])
+            self.assertEqual(journey.status, V3WaterJourney.Status.DRINKING)
+            self.assertEqual(journey.active_person_id, guest.pk)
+            self.assertFalse(V3GuestCheckIn.objects.filter(guest=guest).exists())
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_second_waiting_guest_does_not_block_active_service_or_next_fifo_task(self):
+        from world.v3.checkin import accept_checkin, request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                         HotelSettings(seed=799), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="queued-checkin-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, arrived = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            self.assertEqual(arrived["simulation_time"], 66_600)
+            run.refresh_from_db()
+            guest_one = run.people.get(code="guest-001")
+            guest_two = run.people.get(code="guest-002")
+            receptionist = run.people.get(code="receptionist-002")
+            first = request_checkin(run, guest_one, run.simulation_time)
+            second = request_checkin(run, guest_two, run.simulation_time)
+            first = accept_checkin(run, receptionist, first, run.simulation_time)
+            self.assertEqual(first.status, V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(second.status, V3GuestCheckIn.Status.WAITING)
+            self.assertIsNone(resolve_receptionist_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=None,
+            ))
+
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="queued-checkin-service-boundary",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, completed = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            self.assertEqual(completed["simulation_time"], first.service_due_at)
+            first.refresh_from_db()
+            second.refresh_from_db()
+            self.assertEqual(first.status, V3GuestCheckIn.Status.TRAVELLING)
+            self.assertEqual(second.status, V3GuestCheckIn.Status.WAITING)
+
+            class AcceptCheckInProvider:
+                def choose(self, packet):
+                    option = next(option for option in packet.options
+                                  if option.id.startswith("accept-checkin:"))
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=option.id, provider="scripted",
+                    ), {}
+
+            with patch("world.v3.choices.provider_for", return_value=AcceptCheckInProvider()):
+                _, result = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+            second.refresh_from_db()
+            self.assertEqual(result["checkin_id"], second.pk)
+            self.assertEqual(second.status, V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(second.receptionist_id, receptionist.pk)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_unattended_guest_wait_reaches_its_finite_expiry(self):
+        from world.v3.checkin import request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                         HotelSettings(seed=798), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="unattended-expiry-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            run.people.filter(job_code="receptionist").update(
+                location=run.locations.get(code="restaurant"),
+            )
+            Person.objects.filter(run=run).update(hunger=0, fatigue=0, thirst=0)
+            guest = run.people.get(code="guest-001")
+            run.v3_scheduled_guest_arrivals.exclude(person=guest).update(
+                next_checkin_prompt_at=run.simulation_time + 10_000,
+            )
+            checkin = request_checkin(run, guest, run.simulation_time)
+            self.assertFalse(next_choice_available(run))
+            self.assertIsNone(resolve_receptionist_one(
+                run, runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=None,
+            ))
+
+            advance_index = 0
+            while checkin.status == V3GuestCheckIn.Status.WAITING:
+                advance_index += 1
+                self.assertLessEqual(advance_index, 5)
+                command, _ = submit_run_command(
+                    run.pk, idempotency_key=f"unattended-expiry-boundary-{advance_index}",
+                    kind=RunCommand.Kind.ADVANCE,
+                )
+                claim_next_run_command(run.pk, owner, generation)
+                _, result = advance_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=command.pk,
+                )
+                checkin.refresh_from_db()
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.EXPIRED)
+            self.assertEqual(checkin.closed_at, checkin.patience_deadline)
+            self.assertGreaterEqual(result["simulation_time"], checkin.patience_deadline)
+            self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_scheduled_reception_break_pauses_and_hands_off_face_to_face_service(self):
+        from world.v3.checkin import accept_checkin, receptionist_is_present, request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 52_020, 4, 4, 1),
+                         HotelSettings(seed=797), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="reception-break-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            guest = run.people.get(code="guest-001")
+            run.v3_scheduled_guest_arrivals.exclude(person=guest).update(
+                next_checkin_prompt_at=run.simulation_time + 10_000,
+            )
+            Person.objects.filter(run=run).update(hunger=0, fatigue=0, thirst=0)
+            day_receptionist = run.people.get(code="receptionist-001")
+            break_receptionist = run.people.get(code="receptionist-002")
+            self.assertTrue(receptionist_is_present(day_receptionist, run.simulation_time))
+            self.assertFalse(receptionist_is_present(break_receptionist, run.simulation_time))
+            checkin = request_checkin(run, guest, run.simulation_time)
+            with self.assertRaisesRegex(ValueError, "on shift and at the lobby"):
+                accept_checkin(run, break_receptionist, checkin, run.simulation_time)
+            checkin = accept_checkin(run, day_receptionist, checkin, run.simulation_time)
+            self.assertEqual(checkin.service_due_at, 54_120)
+
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="reception-break-boundary", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            self.assertEqual(result["simulation_time"], 54_000)
+            checkin.refresh_from_db()
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.PAUSED)
+            self.assertEqual(checkin.remaining_service_seconds, 120)
+            self.assertIsNone(checkin.receptionist_id)
+
+            class ResumeCheckInProvider:
+                def choose(self, packet):
+                    option = next(option for option in packet.options
+                                  if option.id.startswith("resume-checkin:"))
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=option.id, provider="scripted",
+                    ), {}
+
+            with patch("world.v3.choices.provider_for", return_value=ResumeCheckInProvider()):
+                _, resumed = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                    fencing_generation=generation, command_id=None,
+                )
+            checkin.refresh_from_db()
+            self.assertEqual(resumed["checkin_status"], V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(checkin.receptionist_id, break_receptionist.pk)
+            self.assertEqual(checkin.service_due_at, 54_120)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_shift_end_pauses_checkin_and_replacement_receptionist_resumes_after_recovery(self):
+        from world.v3.checkin import accept_checkin, request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 70_100, 4, 4, 1),
+                         HotelSettings(seed=804), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="checkin-shift-arrival", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, owner, generation)
+        runtime, result = advance_one(
+            Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+            fencing_generation=generation, command_id=command.pk,
+        )
+        self.assertEqual(result["simulation_time"], 71_900)
+        run.refresh_from_db()
+        guest = run.people.get(code="guest-001")
+        receptionist = run.people.get(code="receptionist-002")
+        checkin = request_checkin(run, guest, run.simulation_time)
+        checkin = accept_checkin(run, receptionist, checkin, run.simulation_time)
+        self.assertEqual(checkin.service_due_at, 72_200)
+        from world.v3.choices import apply_guest_checkin_choice, freeze_arriving_guest_choice
+        other_guest = run.people.get(code="guest-002")
+        other_choice = freeze_arriving_guest_choice(
+            run.pk, other_guest.pk, owner_id=owner, fencing_generation=generation,
+        )
+        other_packet = DecisionPacket.model_validate(other_choice.packet)
+        self.assertEqual(other_packet.guest_checkin_situation.desk_status, "busy")
+        other_choice.status = V3ChoiceRequest.Status.ANSWERED
+        other_choice.answer = {"answer": {
+            "request_id": other_packet.request_id,
+            "option_id": "checkin:defer", "provider": "scripted",
+        }}
+        other_choice.save(update_fields=["status", "answer"])
+        apply_guest_checkin_choice(
+            other_choice.pk, owner_id=owner, fencing_generation=generation,
+        )
+        run.v3_housekeeping_obligations.update(due_at=run.simulation_time + 10_000)
+        release_run_lease(run.pk, owner, generation)
+
+        replacement_owner = uuid4()
+        replacement_generation = acquire_run_lease(run.pk, replacement_owner)
+        try:
+            boundary, _ = submit_run_command(
+                run.pk, idempotency_key="checkin-shift-pause-boundary",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, replacement_owner, replacement_generation)
+            runtime, paused_result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=replacement_owner,
+                fencing_generation=replacement_generation, command_id=boundary.pk,
+            )
+            checkin.refresh_from_db()
+            self.assertEqual(paused_result["simulation_time"], 72_000)
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.PAUSED)
+            self.assertEqual(checkin.remaining_service_seconds, 200)
+            self.assertIsNone(checkin.receptionist_id)
+            self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+
+            class ResumeProvider:
+                def choose(self, packet):
+                    option_id = next(option.id for option in packet.options
+                                     if option.id.startswith("resume-checkin:"))
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=option_id, provider="scripted",
+                    ), {}
+
+            with patch("world.v3.choices.provider_for", return_value=ResumeProvider()):
+                runtime, resumed_result = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=runtime, owner_id=replacement_owner,
+                    fencing_generation=replacement_generation, command_id=None,
+                )
+            checkin.refresh_from_db()
+            self.assertEqual(resumed_result["checkin_status"], V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(checkin.receptionist.code, "receptionist-003")
+            self.assertEqual(checkin.service_due_at, 72_200)
+
+            finish, _ = submit_run_command(
+                run.pk, idempotency_key="checkin-shift-resume-completion",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, replacement_owner, replacement_generation)
+            _, finish_result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=runtime,
+                owner_id=replacement_owner, fencing_generation=replacement_generation,
+                command_id=finish.pk,
+            )
+            checkin.refresh_from_db()
+            self.assertEqual(finish_result["simulation_time"], 72_200)
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.TRAVELLING)
+            self.assertEqual(Evidence.objects.filter(
+                owner=guest, predicate="personal_room_assignment",
+                event__kind="v3.guest.checkin_completed",
+            ).count(), 1)
+        finally:
+            release_run_lease(run.pk, replacement_owner, replacement_generation)
+
+    def test_absent_receptionist_cannot_complete_service_until_handoff_acceptance(self):
+        from world.v3.checkin import accept_checkin, request_checkin
+        from world.v3.worker import advance_one, resolve_receptionist_one
+
+        run = create_run(HotelStart("first_hotel", 73_000, 4, 4, 1),
+                         HotelSettings(seed=803), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="checkin-absence-arrival", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, owner, generation)
+        runtime, result = advance_one(
+            Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+            fencing_generation=generation, command_id=command.pk,
+        )
+        self.assertEqual(result["simulation_time"], 74_800)
+        run.refresh_from_db()
+        guest = run.people.get(code="guest-001")
+        receptionist = run.people.get(code="receptionist-003")
+        checkin = accept_checkin(
+            run, receptionist,
+            request_checkin(run, guest, run.simulation_time),
+            run.simulation_time,
+        )
+        from world.v3.choices import apply_guest_checkin_choice, freeze_arriving_guest_choice
+        other_guest = run.people.get(code="guest-002")
+        other_choice = freeze_arriving_guest_choice(
+            run.pk, other_guest.pk, owner_id=owner, fencing_generation=generation,
+        )
+        other_choice.status = V3ChoiceRequest.Status.ANSWERED
+        other_choice.answer = {"answer": {
+            "request_id": other_choice.packet["request_id"],
+            "option_id": "checkin:defer", "provider": "scripted",
+        }}
+        other_choice.save(update_fields=["status", "answer"])
+        apply_guest_checkin_choice(
+            other_choice.pk, owner_id=owner, fencing_generation=generation,
+        )
+        run.locations.get(code="restaurant")
+        receptionist.location = run.locations.get(code="restaurant")
+        receptionist.save(update_fields=["location"])
+        run.v3_housekeeping_obligations.update(due_at=run.simulation_time + 10_000)
+        release_run_lease(run.pk, owner, generation)
+
+        successor = uuid4()
+        successor_generation = acquire_run_lease(run.pk, successor)
+        try:
+            boundary, _ = submit_run_command(
+                run.pk, idempotency_key="checkin-absence-boundary", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, successor, successor_generation)
+            runtime, paused = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=successor,
+                fencing_generation=successor_generation, command_id=boundary.pk,
+            )
+            checkin.refresh_from_db()
+            self.assertEqual(paused["simulation_time"], 75_100)
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.PAUSED)
+            self.assertEqual(checkin.remaining_service_seconds, 0)
+            self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+            self.assertFalse(Evidence.objects.filter(
+                owner=guest, predicate="personal_room_assignment",
+            ).exists())
+
+            receptionist.location = run.locations.get(code="lobby")
+            receptionist.save(update_fields=["location"])
+
+            class ResumeProvider:
+                def choose(self, packet):
+                    option_id = next(option.id for option in packet.options
+                                     if option.id.startswith("resume-checkin:"))
+                    return ChoiceAnswer(
+                        request_id=packet.request_id, option_id=option_id, provider="scripted",
+                    ), {}
+
+            with patch("world.v3.choices.provider_for", return_value=ResumeProvider()):
+                runtime, _ = resolve_receptionist_one(
+                    Run.objects.get(pk=run.pk), runtime=runtime, owner_id=successor,
+                    fencing_generation=successor_generation, command_id=None,
+                )
+            checkin.refresh_from_db()
+            self.assertEqual(checkin.status, V3GuestCheckIn.Status.SERVICING)
+            self.assertEqual(checkin.service_due_at, paused["simulation_time"])
+            self.assertEqual(checkin.receptionist_id, receptionist.pk)
+        finally:
+            release_run_lease(run.pk, successor, successor_generation)
+
+    def test_service_completion_at_shift_end_commits_before_pause(self):
+        from world.v3.checkin import accept_checkin, request_checkin
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 69_900, 4, 4, 1),
+                         HotelSettings(seed=802), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        arrival, _ = submit_run_command(
+            run.pk, idempotency_key="checkin-tie-arrival", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, owner, generation)
+        runtime, arrival_result = advance_one(
+            Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+            fencing_generation=generation, command_id=arrival.pk,
+        )
+        self.assertEqual(arrival_result["simulation_time"], 71_700)
+        run.refresh_from_db()
+        guest = run.people.get(code="guest-001")
+        checkin = accept_checkin(
+            run, run.people.get(code="receptionist-002"),
+            request_checkin(run, guest, run.simulation_time), run.simulation_time,
+        )
+        from world.v3.choices import apply_guest_checkin_choice, freeze_arriving_guest_choice
+        other = freeze_arriving_guest_choice(
+            run.pk, run.people.get(code="guest-002").pk,
+            owner_id=owner, fencing_generation=generation,
+        )
+        other.status = V3ChoiceRequest.Status.ANSWERED
+        other.answer = {"answer": {
+            "request_id": other.packet["request_id"],
+            "option_id": "checkin:defer", "provider": "scripted",
+        }}
+        other.save(update_fields=["status", "answer"])
+        apply_guest_checkin_choice(
+            other.pk, owner_id=owner, fencing_generation=generation,
+        )
+        run.v3_housekeeping_obligations.update(due_at=run.simulation_time + 10_000)
+
+        boundary, _ = submit_run_command(
+            run.pk, idempotency_key="checkin-tie-completion", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, owner, generation)
+        _, result = advance_one(
+            Run.objects.get(pk=run.pk), runtime=runtime, owner_id=owner,
+            fencing_generation=generation, command_id=boundary.pk,
+        )
+        checkin.refresh_from_db()
+        self.assertEqual(result["simulation_time"], 72_000)
+        self.assertEqual(checkin.status, V3GuestCheckIn.Status.TRAVELLING)
+        self.assertEqual(Evidence.objects.filter(
+            owner=guest, predicate="personal_room_assignment",
+            event__kind="v3.guest.checkin_completed",
+        ).count(), 1)
+        self.assertFalse(run.events.filter(
+            kind="v3.guest.checkin_service_paused", payload__checkin_id=checkin.pk,
+        ).exists())
+        release_run_lease(run.pk, owner, generation)
+
+    def test_receptionist_personal_travel_pauses_checkin_before_departure(self):
+        from world.v3.checkin import accept_checkin, request_checkin
+        from world.v3.choices import apply_guest_checkin_choice, freeze_arriving_guest_choice
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 73_000, 4, 4, 1),
+                         HotelSettings(seed=798), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            arrival, _ = submit_run_command(
+                run.pk, idempotency_key="reception-departure-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=arrival.pk,
+            )
+            run.refresh_from_db()
+            guest = run.people.get(code="guest-001")
+            receptionist = run.people.get(code="receptionist-003")
+            active = accept_checkin(
+                run, receptionist, request_checkin(run, guest, run.simulation_time),
+                run.simulation_time,
+            )
+            other = freeze_arriving_guest_choice(
+                run.pk, run.people.get(code="guest-002").pk,
+                owner_id=owner, fencing_generation=generation,
+            )
+            other.status = V3ChoiceRequest.Status.ANSWERED
+            other.answer = {"answer": {
+                "request_id": other.packet["request_id"],
+                "option_id": "checkin:defer", "provider": "scripted",
+            }}
+            other.save(update_fields=["status", "answer"])
+            apply_guest_checkin_choice(
+                other.pk, owner_id=owner, fencing_generation=generation,
+            )
+            lobby = run.locations.get(code="lobby")
+            lobby.activities = [activity for activity in lobby.activities
+                                if activity != "drink_water"]
+            lobby.save(update_fields=["activities"])
+            receptionist.thirst = Decimal("0.250")
+            receptionist.save(update_fields=["thirst"])
+            personal_choice = freeze_staff_personal_choice(
+                run.pk, receptionist.pk, owner_id=owner,
+                fencing_generation=generation,
+            )
+            option = next(item for item in personal_choice.packet["options"]
+                          if item.get("kind") == "travel_to_water")
+            personal_choice.status = V3ChoiceRequest.Status.ANSWERED
+            personal_choice.answer = {"answer": {
+                "request_id": personal_choice.packet["request_id"],
+                "option_id": option["id"], "provider": "scripted",
+            }}
+            personal_choice.save(update_fields=["status", "answer"])
+
+            _, _, result = apply_guest_choice(
+                personal_choice.pk, owner_id=owner, fencing_generation=generation,
+            )
+
+            active.refresh_from_db()
+            self.assertEqual(active.status, V3GuestCheckIn.Status.PAUSED)
+            self.assertEqual(active.remaining_service_seconds, 300)
+            self.assertIsNone(active.receptionist_id)
+            self.assertTrue(run.events.filter(
+                kind="v3.guest.checkin_service_paused",
+                payload__checkin_id=active.pk,
+                payload__reason="receptionist_departed",
+            ).exists())
+            self.assertEqual(result["water_status"], V3WaterJourney.Status.TRAVELLING)
+            self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_guest_wait_expiry_closes_request_and_reopens_guest_choice(self):
+        from world.v3.checkin import expire_checkin_wait, request_checkin
+        from world.v3.choices import next_choice_available
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                         HotelSettings(seed=799), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="checkin-wait-expiry-arrival", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            guest = run.people.get(code="guest-001")
+            request = request_checkin(run, guest, run.simulation_time)
+            other_arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-002")
+            other_arrival.next_checkin_prompt_at = request.patience_deadline + 100
+            other_arrival.save(update_fields=["next_checkin_prompt_at"])
+            run.simulation_time = request.patience_deadline
+            run.save(update_fields=["simulation_time"])
+
+            expired = expire_checkin_wait(run, request, request.patience_deadline)
+
+            self.assertEqual(expired.status, V3GuestCheckIn.Status.EXPIRED)
+            self.assertTrue(next_choice_available(Run.objects.get(pk=run.pk)))
+            self.assertTrue(run.events.filter(
+                person=guest, kind="v3.guest.checkin_wait_expired",
+                payload__checkin_id=request.pk,
+            ).exists())
+            self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
     def test_v2_first_hotel_offers_water_and_seeds_only_owner_known_sources(self):
         start = HotelStart("first_hotel", 70_000, 2, 4, 1)
         run = create_run(start, HotelSettings(seed=812))
@@ -2280,7 +3405,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             data=json.dumps({
                 "start": {
                     "code": "first_hotel", "start_time": 70000,
-                    "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
+                    "guest_count": 4, "cook_count": 4, "housekeeper_count": 1,
                 },
                 "settings": {"seed": 712, "restaurant_tables": 2},
             }),
@@ -2294,13 +3419,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "2",
+            "definition_version": "3",
         })
         self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
         self.assertEqual(run.simulation_time, 70000)
-        self.assertEqual(run.people.count(), 9)
+        self.assertEqual(run.people.count(), 12)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
         self.assertEqual(run.v3_guest_room_assignments.count(), 2)
+        self.assertEqual(run.people.filter(role=Person.Role.GUEST).count(), 2)
         self.assertEqual(run.seed, 712)
         self.assertEqual(run.v3_configuration["effective_settings"]["seed"], 712)
         second_response = self.client.post(
@@ -2308,7 +3434,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             data=json.dumps({
                 "start": {
                     "code": "first_hotel", "start_time": 70000,
-                    "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
+                    "guest_count": 4, "cook_count": 4, "housekeeper_count": 1,
                 },
                 "settings": {"seed": 713, "restaurant_tables": 2},
             }),

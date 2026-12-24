@@ -17,11 +17,19 @@ Expose six bounded tools:
 
 Refine exact input and output schemas against the current application routes and projections when implementation starts. Use the existing API validation, durable command receipt, and fenced worker path. The MCP server is a thin adapter and does not implement a second simulation engine.
 
+## Run setup and creation extension
+
+This remains a separate capability with its own acceptance. `get_run_setup` reads the public v3 setup and provider catalogs. `create_run` accepts the declared first-hotel population, provider, start overrides and setting choices, then calls the existing v3 create API. It returns the persisted Run ID, initial state and effective persisted configuration. Creation does not start a worker, advance time, resolve a decision or call a provider. Tool-host approvals and policy remain in force.
+
+Creation requires a stable idempotency key. The API stores the key and canonical effective-payload hash with the Run in one transaction. Matching retries return the same Run; changed input conflicts. A loopback-only key lookup reconciles lost responses. If the lookup and safe same-key retry cannot establish the outcome, MCP returns `unknown` without a Run ID; callers must retain the key and payload. API identity reports the idempotency capability so an older configured process fails closed before creation.
+
+Creation acceptance is independent of inspection/advance acceptance: setup is GET-only; valid creation returns the persisted configuration; invalid setup options create nothing; matching retry survives API restart; changed-payload retry conflicts; ambiguous responses reconcile or report unknown; wrong identity/schema/capability fails before mutation; and created Runs have no command, lease, provider invocation, decision or time advancement caused by creation.
+
 ## Safety and behavior
 
 - Bind to an explicitly configured worktree/API endpoint. On connection, verify API identity, v3 support, and current schema. Do not discover or silently choose another worktree.
 - Connecting or listing tools must not start workers, create Runs, advance time, or call a decision provider.
-- Do not expose Run creation or direct decision resolution in this first slice. Existing Run providers and workers continue making simulation decisions.
+- The original first slice does not expose direct decision resolution. Existing Run providers and workers continue making simulation decisions. Run creation is supplied only by the separately accepted setup and creation extension above.
 - Preserve the existing idempotency key across submission retries. If the submit outcome is unknown, report the ambiguity and reconcile by that key before any retry; do not claim completion from a queued response.
 - Return Run identity, simulation time, and revision where available. Bound summaries, page sizes, and serialized output; expose explicit continuation cursors.
 - Surface stale schema, API identity mismatch, unavailable Run, revision conflicts, worker failures, and unknown submission outcomes as distinct errors.

@@ -444,7 +444,9 @@ export default function SimulationPage(props: SimulationPageProps) {
         <section className="main-column">
           <div className="board-heading">
             <div><div className="eyebrow">LIVE FLOOR PLAN</div><h2>Where everyone is</h2></div>
-            <div className="board-meta"><span>{run.counts.people} people</span><span>{activities} in activity</span>
+            <div className="board-meta"><span>{run.guest_counts && run.guest_counts.pending_arrivals > 0
+              ? `${run.guest_counts.present}/${run.guest_counts.expected} guests present · ${run.guest_counts.pending_arrivals} arriving`
+              : `${run.counts.people} people`}</span><span>{activities} in activity</span>
               <select value={floor} onChange={(event) => setFloor(Number(event.target.value))} aria-label="Select hotel floor">
                 {floorOptions(run.locations).map(({ value, label }) =>
                   <option value={value} key={value}>{label}</option>)}
@@ -506,6 +508,9 @@ export default function SimulationPage(props: SimulationPageProps) {
                 <div><strong>{run.reception_service.capacity}</strong><span>desk slots</span></div>
                 <div><strong>{run.reception_service.service_seconds}s</strong><span>service duration</span></div>
               </div>}
+              {run.reception_service?.guest_check_in && <p className="muted">
+                Guest check-in: {run.reception_service.guest_check_in.scheduled} scheduled · {run.reception_service.guest_check_in.arrived} arrived · {run.reception_service.guest_check_in.waiting} waiting · {run.reception_service.guest_check_in.servicing} in service · {run.reception_service.guest_check_in.paused} paused · {run.reception_service.guest_check_in.travelling} travelling · {run.reception_service.guest_check_in.checked_in} checked in
+              </p>}
               <div className="section-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Staff tasks</h2></div>
                 <span className="count-pill">{run.staff_tasks?.length || 0}</span></div>
               {!run.staff_tasks?.length ? <p className="muted">No scheduled work.</p> :

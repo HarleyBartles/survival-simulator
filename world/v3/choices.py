@@ -2,6 +2,7 @@
 
 from asgiref.sync import async_to_sync
 from django.db import transaction
+from django.db.models import Q
 import inspect
 import os
 from decimal import Decimal
@@ -25,6 +26,8 @@ from world.codex import (
     TRAIT_DEFINITIONS,
     DecisionEnvelope,
     DecisionOption,
+    GuestCheckInOption,
+    GuestCheckInSituation,
     DecisionPacket,
     IntentionChoiceOption,
     HousekeepingCleaningContext,
@@ -53,8 +56,10 @@ from world.codex import (
 )
 from world.decision import DecisionError, provider_for
 from world.models import (
-    Evidence, Person, Run, V3ChoiceRequest, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
-    V3HousekeepingObligation, V3HousekeepingVisit, V3PersonBelief, V3WaterJourney,
+    Evidence, Person, Run, V3ChoiceRequest, V3GuestCheckIn, V3GuestCheckInDeferral,
+    V3RestaurantOrder, V3SleepEpisode, WorldEvent,
+    V3GuestRoomAssignment, V3HousekeepingObligation, V3HousekeepingVisit,
+    V3PersonBelief, V3WaterJourney,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.provider_attempt_history import (
@@ -617,6 +622,29 @@ def next_choice_available(run: Run) -> bool:
             person__location__code="restaurant",
     ).exists():
         return True
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    if run_supports_first_hotel_checkin(run):
+        from world.models import V3GuestCheckIn, V3ScheduledGuestArrival
+        from world.v3.checkin import receptionist_is_present
+
+        arrivals = V3ScheduledGuestArrival.objects.filter(
+            run=run, status=V3ScheduledGuestArrival.Status.ARRIVED,
+            person__v3_room_assignment__isnull=True,
+        ).exclude(
+            person__v3_guest_checkins__status__in=(
+                V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
+                V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING,
+            ),
+        ).select_related("person").order_by("arrival_order")
+        if any(item.next_checkin_prompt_at is None
+               or item.next_checkin_prompt_at <= run.simulation_time
+               for item in arrivals):
+            return True
+        active_service = V3GuestCheckIn.objects.filter(
+            run=run, status=V3GuestCheckIn.Status.SERVICING,
+        ).exists()
+        if not active_service and eligible_receptionists_for_checkin(run):
+            return True
     from world.v3.housekeeping import eligible_room_obligations, housekeeper_is_available
 
     active_housekeepers = set(run.v3_housekeeping_visits.filter(status__in=(
@@ -637,6 +665,29 @@ def next_choice_available(run: Run) -> bool:
         and eligible_room_obligations(run.pk, person.pk, run.simulation_time)
         for person in run.people.filter(role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER)
     )
+
+
+def eligible_receptionists_for_checkin(run: Run) -> list[Person]:
+    """Return on-duty desk staff eligible for the oldest live request."""
+    from world.v3.checkin import receptionist_is_present
+
+    pending = V3GuestCheckIn.objects.filter(
+        run=run, status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED),
+    ).filter(
+        Q(status=V3GuestCheckIn.Status.PAUSED)
+        | Q(status=V3GuestCheckIn.Status.WAITING, patience_deadline__gt=run.simulation_time),
+    ).order_by("request_order").first()
+    if pending is None:
+        return []
+    receptionists = Person.objects.filter(
+        run=run, role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+    ).select_related("location", "supervisor").order_by("code")
+    return [person for person in receptionists
+            if receptionist_is_present(person, run.simulation_time)
+            and (pending.status == V3GuestCheckIn.Status.PAUSED
+                 or not V3GuestCheckInDeferral.objects.filter(
+                     checkin=pending, receptionist=person,
+                 ).exists())]
 
 
 def eligible_cook_for_run(run: Run):
@@ -1057,6 +1108,303 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
                          owner_id=owner_id, fencing_generation=fencing_generation)
 
 
+def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, owner_id=None,
+                                       fencing_generation=None) -> V3ChoiceRequest:
+    """Offer real queued check-in work to one eligible Receptionist."""
+    from world.models import V3GuestCheckIn
+    from world.v3.checkin import receptionist_is_present
+
+    run = Run.objects.get(pk=run_id)
+    receptionist = Person.objects.select_related("location", "supervisor").filter(
+        pk=receptionist_id, run=run, role=Person.Role.STAFF,
+        job_code=StaffJobName.RECEPTIONIST.value,
+    ).first()
+    if receptionist is None or not receptionist_is_present(receptionist, run.simulation_time):
+        raise DecisionError("receptionist_unavailable", "Receptionist is off shift or away from the lobby")
+    service_active = V3GuestCheckIn.objects.filter(
+        run=run, status=V3GuestCheckIn.Status.SERVICING,
+    ).exists()
+    pending = None if service_active else V3GuestCheckIn.objects.select_related(
+        "guest",
+    ).filter(
+        run=run,
+    ).filter(
+        Q(status=V3GuestCheckIn.Status.PAUSED)
+        | Q(status=V3GuestCheckIn.Status.WAITING,
+            patience_deadline__gt=run.simulation_time),
+    ).order_by("request_order").first()
+    if pending is None:
+        raise DecisionError("no_reception_work", "There is no guest check-in work available")
+    if (pending.status == V3GuestCheckIn.Status.WAITING
+            and V3GuestCheckInDeferral.objects.filter(
+                checkin=pending, receptionist=receptionist,
+            ).exists()):
+        raise DecisionError("reception_work_declined", "This Receptionist already declined this request")
+    schedule, duty, remaining = staff_duty_context(
+        receptionist.staff_schedule_code, run.simulation_time,
+    )
+    job = StaffJobName.RECEPTIONIST
+    definition = STAFF_JOB_DEFINITIONS[job]
+    profile = StaffProfile(
+        job_code=job, title=definition.title, department=definition.department,
+        schedule_code=StaffScheduleName(receptionist.staff_schedule_code),
+        shift_code=schedule.shift, duty_state=duty, remaining_shift_seconds=remaining,
+        break_start_seconds=schedule.break_start_seconds,
+        break_end_seconds=schedule.break_end_seconds,
+    )
+    state = PersonState(
+        id=receptionist.code, name=receptionist.name, role="staff", staff_profile=profile,
+        age=receptionist.age,
+        gender=receptionist.gender if receptionist.gender != "unspecified" else "nonbinary",
+        conditions=receptionist.conditions, location_id=receptionist.location.code,
+        known_location_codes=sorted(set(receptionist.known_location_codes
+                                        + [receptionist.location.code])),
+        needs={"hunger": float(receptionist.hunger), "thirst": float(receptionist.thirst),
+               "fatigue": float(receptionist.fatigue), "recreation": float(receptionist.recreation),
+               "danger": float(receptionist.perceived_danger)},
+        pressure_tolerances={key: float(value) for key, value in (
+            (PressureName.HUNGER, receptionist.hunger_tolerance),
+            (PressureName.FATIGUE, receptionist.fatigue_tolerance),
+            (PressureName.THIRST, THRESHOLD if receptionist.thirst_growth_per_hour is not None else None),
+        ) if value is not None},
+        pressure_growth_per_hour={key: float(value) for key, value in (
+            (PressureName.HUNGER, receptionist.hunger_growth_per_hour),
+            (PressureName.FATIGUE, receptionist.fatigue_growth_per_hour),
+            (PressureName.THIRST, receptionist.thirst_growth_per_hour),
+        ) if value is not None},
+        traits={trait.value: float(receptionist.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+        pressure_deferrals=receptionist.pressure_deferrals,
+    )
+    task_id = f"v3-checkin:{pending.pk}"
+    task_status = (StaffWorkStatusName.PAUSED if pending.status == V3GuestCheckIn.Status.PAUSED
+                   else StaffWorkStatusName.AVAILABLE)
+    action = (StaffWorkActionName.RESUME if pending.status == V3GuestCheckIn.Status.PAUSED
+              else StaffWorkActionName.ACCEPT)
+    work_options = [
+            StaffWorkOption(
+                id=f"{'resume' if action == StaffWorkActionName.RESUME else 'accept'}-checkin:{pending.pk}",
+                kind="task", action=action,
+                task_id=task_id, task_code=StaffWorkName.RECEPTION_SERVICE,
+                task_status=task_status, owner_person_id=None,
+                commitment=StaffWorkCommitmentName.SHIFT_DUTY,
+                remaining_shift_seconds=remaining,
+                reason="An arriving guest is waiting for check-in. Their room remains private to the engine until you complete and communicate the assignment.",
+                label=f"{'Resume' if action == StaffWorkActionName.RESUME else 'Accept'} check-in for {pending.guest.name}",
+                estimated_duration_seconds=pending.remaining_service_seconds,
+            ),
+    ]
+    if pending.status == V3GuestCheckIn.Status.WAITING:
+        work_options.append(StaffWorkOption(
+            id=f"defer-checkin:{pending.pk}", kind="task",
+            action=StaffWorkActionName.DEFER, task_id=task_id,
+            task_code=StaffWorkName.RECEPTION_SERVICE,
+            task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+            commitment=StaffWorkCommitmentName.VOLUNTARY,
+            reason=("You can decline this guest's current request. Another eligible Receptionist "
+                    "will be considered; you will not be prompted again for this request."),
+            label="Decline this check-in request",
+            estimated_duration_seconds=0,
+        ))
+    intention = IntentionName.DO_WORK
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION, active_intention=intention.value,
+            candidate_ids=[option.id for option in work_options],
+            candidate_intentions={option.id: intention.value for option in work_options},
+        ),
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=_pressure_definitions_for_guest(receptionist),
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
+        activity_definitions={}, setting_definitions={},
+        staff_work_definitions={StaffWorkName.RECEPTION_SERVICE:
+                                STAFF_WORK_DEFINITIONS[StaffWorkName.RECEPTION_SERVICE]},
+        known_evidence=[], options=work_options,
+    )
+    return freeze_choice(run.pk, receptionist.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
+
+
+def _personal_room_fact(run: Run, guest: Person):
+    from world.knowledge import EvidencePredicate
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+
+    if not run_supports_first_hotel_checkin(run):
+        return None
+    return Evidence.objects.filter(
+        run=run, owner=guest,
+        predicate=EvidencePredicate.PERSONAL_ROOM_ASSIGNMENT.value,
+        learned_at__lte=run.simulation_time,
+    ).order_by("-learned_at", "-effective_at", "-pk").first()
+
+
+def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
+                                 fencing_generation=None) -> V3ChoiceRequest:
+    """Freeze reception choices alongside any already-eligible lobby pressure action."""
+    from world.models import V3GuestCheckIn, V3ScheduledGuestArrival
+    from world.v3.checkin import receptionist_is_present
+
+    run = Run.objects.get(pk=run_id)
+    guest = Person.objects.select_related("location").filter(
+        pk=guest_id, run=run, role=Person.Role.GUEST,
+    ).first()
+    arrival = V3ScheduledGuestArrival.objects.filter(
+        run=run, person=guest, status=V3ScheduledGuestArrival.Status.ARRIVED,
+    ).first() if guest else None
+    if (guest is None or arrival is None or guest.location.code != "lobby"
+            or V3GuestRoomAssignment.objects.filter(person=guest).exists()):
+        raise DecisionError("guest_checkin_unavailable", "Guest is not an unassigned arrival at reception")
+    if V3GuestCheckIn.objects.filter(
+        run=run, guest=guest,
+        status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
+                    V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
+    ).exists():
+        raise DecisionError("guest_checkin_unavailable", "Guest already has an active check-in request")
+    if arrival.next_checkin_prompt_at is not None and arrival.next_checkin_prompt_at > run.simulation_time:
+        raise DecisionError("guest_checkin_not_due", "Guest is not due to reconsider check-in")
+    active_service = V3GuestCheckIn.objects.filter(
+        run=run, status=V3GuestCheckIn.Status.SERVICING,
+    ).exists()
+    receptionist_present = any(
+        receptionist_is_present(person, run.simulation_time)
+        for person in Person.objects.filter(
+            run=run, role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+        ).select_related("location").order_by("code")
+    )
+    desk_status = "busy" if active_service else "available" if receptionist_present else "unattended"
+    active_request = V3GuestCheckIn.objects.filter(
+        run=run, guest=guest,
+        status__in=(V3GuestCheckIn.Status.WAITING,
+                            V3GuestCheckIn.Status.SERVICING,
+                            V3GuestCheckIn.Status.PAUSED),
+    ).order_by("request_order").first()
+    queue_count = V3GuestCheckIn.objects.filter(
+        run=run, status__in=(V3GuestCheckIn.Status.WAITING,
+                            V3GuestCheckIn.Status.SERVICING,
+                            V3GuestCheckIn.Status.PAUSED),
+    ).count()
+    request_status = "not_requested"
+    wait_deadline = None
+    if active_request is not None:
+        request_status = active_request.status
+        wait_deadline = active_request.patience_deadline
+    request_status = {
+        V3GuestCheckIn.Status.WAITING: "waiting",
+        V3GuestCheckIn.Status.SERVICING: "servicing",
+        V3GuestCheckIn.Status.PAUSED: "paused",
+    }.get(request_status, request_status)
+    situation = GuestCheckInSituation(
+        desk_status=desk_status, request_status=request_status,
+        queue_count=queue_count, wait_deadline=wait_deadline,
+    )
+    state = PersonState(
+        id=guest.code, name=guest.name, role="guest", age=guest.age,
+        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
+        conditions=guest.conditions, location_id=guest.location.code,
+        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
+        needs={"hunger": float(effective_hunger(guest.hunger, guest.hunger_growth_remainder)),
+               "thirst": float(effective_thirst(guest.thirst, guest.thirst_growth_remainder)),
+               "fatigue": float(guest.fatigue), "recreation": float(guest.recreation),
+               "danger": float(guest.perceived_danger)},
+        pressure_tolerances={key: float(value) for key, value in (
+            (PressureName.HUNGER, guest.hunger_tolerance),
+            (PressureName.FATIGUE, guest.fatigue_tolerance),
+            (PressureName.THIRST, THRESHOLD if guest.thirst_growth_per_hour is not None else None),
+        ) if value is not None},
+        pressure_growth_per_hour={key: float(value) for key, value in (
+            (PressureName.HUNGER, guest.hunger_growth_per_hour),
+            (PressureName.FATIGUE, guest.fatigue_growth_per_hour),
+            (PressureName.THIRST, guest.thirst_growth_per_hour),
+        ) if value is not None},
+        traits={trait.value: float(guest.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+        pressure_deferrals=guest.pressure_deferrals,
+    )
+    options = [
+        GuestCheckInOption(
+            id="checkin:request", kind="guest_checkin", action="request",
+            reason="You can ask reception to check you in. A room is not assigned until a Receptionist completes the service.",
+            label="Ask reception to check you in",
+        ),
+        GuestCheckInOption(
+            id="checkin:defer", kind="guest_checkin", action="defer",
+            review_at=run.simulation_time + 900,
+            reason="You can stay in the lobby and reconsider asking reception later.",
+            label="Stay in the lobby and reconsider later",
+        ),
+    ]
+    intention = IntentionName.SEEK_RECEPTION_SERVICE
+    water_options, water_evidence, water_source_codes = _water_options(run, guest)
+    options.extend(water_options)
+    state.known_location_codes = sorted(set(state.known_location_codes + list(water_source_codes)))
+    intentions = {intention: INTENTION_DEFINITIONS[intention]}
+    activity_definitions = {}
+    setting_definitions = {}
+    for option in water_options:
+        intentions[option.intention_code] = INTENTION_DEFINITIONS[option.intention_code]
+        activity_name = ActivityName(option.activity_code)
+        activity_definitions[activity_name] = ACTIVITY_DEFINITIONS[activity_name]
+        setting_definitions[SettingName(option.setting)] = SETTING_DEFINITIONS[SettingName(option.setting)]
+    candidate_intentions = {
+        option.id: (intention.value if isinstance(option, GuestCheckInOption)
+                    else option.intention_code.value)
+        for option in options
+    }
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.COMPETING,
+            active_intention=None,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions=candidate_intentions,
+        ),
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        guest_checkin_situation=situation,
+        meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=_pressure_definitions_for_guest(guest),
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        intention_definitions=intentions,
+        activity_definitions=activity_definitions, setting_definitions=setting_definitions,
+        known_evidence=water_evidence, options=options,
+    )
+    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
+
+
+def _known_personal_room_code(run: Run, guest: Person) -> str | None:
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+
+    if not run_supports_first_hotel_checkin(run):
+        return guest.v3_room_assignment.room.code
+    fact = _personal_room_fact(run, guest)
+    return fact.value.get("room_code") if fact and isinstance(fact.value, dict) else None
+
+
+def _relevant_room_evidence(run: Run, guest: Person, options: list) -> list:
+    if not any(option.kind in {"sleep_choice", "restaurant_meal_choice"} for option in options):
+        return []
+    fact = _personal_room_fact(run, guest)
+    if fact is None:
+        return []
+    from world.knowledge import KnownEvidence
+    return [KnownEvidence(
+        subject_kind=fact.subject_kind,
+        subject_id=fact.subject_code,
+        predicate=fact.predicate,
+        value=fact.value,
+        kind=fact.kind,
+        source=fact.source,
+        learned_at=fact.learned_at,
+        effective_at=fact.effective_at,
+        source_event_sequence=fact.event.sequence if fact.event_id else None,
+    )]
+
+
 def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                         fencing_generation=None) -> V3ChoiceRequest:
     """Freeze feasible personal pressure or active room-visit choices for a guest."""
@@ -1084,7 +1432,15 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     ).exists())
     hunger_candidate = (guest is not None and at_home and not active_meal
                         and guest_hunger_choice_due(guest, run.simulation_time))
-    fatigue_candidate = (guest is not None and sleep_choice_due(guest, run.simulation_time)
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    room_identity_available = (
+        guest is not None and (
+            not run_supports_first_hotel_checkin(run)
+            or _known_personal_room_code(run, guest) is not None
+        )
+    )
+    fatigue_candidate = (guest is not None and room_identity_available
+                         and sleep_choice_due(guest, run.simulation_time)
                          and sleep_route_available(guest))
     water_options, water_evidence, water_source_codes = (
         _water_options(run, guest) if guest is not None else ([], [], set())
@@ -1108,7 +1464,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         conditions=guest.conditions, location_id=guest.location.code,
         known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code]
                                         + list(water_source_codes))),
-        personal_room_code=guest.v3_room_assignment.room.code,
+        personal_room_code=_known_personal_room_code(run, guest),
         needs={"hunger": float(effective_hunger(
                    guest.hunger, guest.hunger_growth_remainder,
                )), "thirst": float(guest.thirst),
@@ -1131,8 +1487,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         pressure_deferrals=guest.pressure_deferrals,
     )
     hunger_due = hunger_candidate
-    fatigue_due = (sleep_choice_due(guest, run.simulation_time)
-                   and sleep_route_available(guest))
+    fatigue_due = fatigue_candidate
     options = []
     if stop_visit is not None:
         options.extend((
@@ -1268,7 +1623,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         intention_definitions={key: INTENTION_DEFINITIONS[key] for key in intention_keys},
         activity_definitions=activity_definitions,
         setting_definitions={key: SETTING_DEFINITIONS[key] for key in setting_keys},
-        known_evidence=water_evidence,
+        known_evidence=[*water_evidence, *_relevant_room_evidence(run, guest, options)],
         active_housekeeping_cleaning=(HousekeepingCleaningContext(
             visit_id=stop_visit.pk, room_code=stop_visit.obligation.room.code,
             housekeeper_code=stop_visit.housekeeper.code,
@@ -1332,7 +1687,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
             conditions=diner.conditions, location_id=diner.location.code,
             known_location_codes=sorted(set(diner.known_location_codes
                                             + [diner.location.code, return_location.code])),
-            personal_room_code=room.code,
+            personal_room_code=_known_personal_room_code(run, diner),
             needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
                    "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
                    "danger": float(diner.perceived_danger)},
@@ -1424,7 +1779,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
             gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
             conditions=diner.conditions, location_id=diner.location.code,
             known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
-            personal_room_code=diner.v3_room_assignment.room.code,
+            personal_room_code=_known_personal_room_code(run, diner),
             needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
                    "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
                    "danger": float(diner.perceived_danger)},
@@ -1583,6 +1938,11 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if selected.kind == "local_pressure_action":
                     water_journey = begin_local_water_drink(run, person, choice, selected)
                 else:
+                    if (person.job_code == StaffJobName.RECEPTIONIST.value
+                            and person.location.code == "lobby"
+                            and selected.target_location_id != person.location.code):
+                        from world.v3.checkin import pause_reception_service_before_departure
+                        pause_reception_service_before_departure(run, person, run.simulation_time)
                     water_journey = begin_water_travel(run, person, choice, selected)
             elif (isinstance(selected, PressureDeferralOption)
                     and selected.id in {"defer:hunger", "defer:fatigue"}):
@@ -1621,6 +1981,9 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 )
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
+                if diner.job_code == StaffJobName.RECEPTIONIST.value:
+                    from world.v3.checkin import pause_reception_service_before_departure
+                    pause_reception_service_before_departure(run, diner, run.simulation_time)
                 meal_choice = "standard"
                 order = begin_restaurant_journey(
                     run.pk, choice.person_id, run.simulation_time,
@@ -1800,6 +2163,176 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
     if stale:
         raise DecisionError("stale_ready_meal_choice", "Run or ready meal changed before eating")
     return choice, order, result
+
+
+def apply_guest_checkin_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
+                               command_id=None):
+    """Commit an arriving guest's request or chosen reconsideration boundary."""
+    from world.models import V3ScheduledGuestArrival
+    from world.v3.checkin import request_checkin
+    from world.v3.events import append_event
+
+    stale = False
+    checkin = None
+    with transaction.atomic():
+        choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
+        run = Run.objects.select_for_update().get(pk=choice.run_id)
+        if owner_id is not None:
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+        choice = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+        if (run.revision != choice.source_revision
+                or choice.status != V3ChoiceRequest.Status.ANSWERED):
+            choice.status = V3ChoiceRequest.Status.STALE
+            choice.save(update_fields=["status"])
+            _advance_decision_state(run)
+            stale = True
+        else:
+            packet = DecisionPacket.model_validate(choice.packet)
+            selected = next((option for option in packet.options
+                             if option.id == choice.answer["answer"]["option_id"]), None)
+            if not isinstance(selected, GuestCheckInOption):
+                raise DecisionError("invalid_guest_checkin_choice", "Answer does not name a frozen check-in action")
+            arrival = V3ScheduledGuestArrival.objects.select_for_update().filter(
+                run=run, person=choice.person,
+                status=V3ScheduledGuestArrival.Status.ARRIVED,
+            ).first()
+            if (arrival is None or choice.person.location.code != "lobby"
+                    or V3GuestRoomAssignment.objects.filter(person=choice.person).exists()):
+                choice.status = V3ChoiceRequest.Status.STALE
+                choice.save(update_fields=["status"])
+                _advance_decision_state(run)
+                stale = True
+            else:
+                from world.v3.beliefs import persist_applied_scene_beliefs
+                if selected.action == "request":
+                    checkin = request_checkin(run, choice.person, run.simulation_time)
+                    arrival.next_checkin_prompt_at = None
+                    arrival.save(update_fields=["next_checkin_prompt_at"])
+                else:
+                    arrival.next_checkin_prompt_at = selected.review_at
+                    arrival.save(update_fields=["next_checkin_prompt_at"])
+                    append_event(
+                        run, "v3.guest.checkin_deferred", at=run.simulation_time,
+                        person_id=choice.person_id, actors=(choice.person.code,),
+                        location_id=choice.person.location_id,
+                        payload={"review_at": selected.review_at},
+                    )
+                persist_applied_scene_beliefs(choice)
+                choice.status = V3ChoiceRequest.Status.APPLIED
+                choice.save(update_fields=["status"])
+                _advance_decision_state(run)
+                run.revision += 1
+                run.save(update_fields=["revision"])
+                result = {
+                    "id": run.pk, "revision": run.revision,
+                    "decision_state_version": run.decision_state_version,
+                    "simulation_time": run.simulation_time,
+                    "applied_choice_id": choice.pk,
+                    "checkin_id": checkin.pk if checkin else None,
+                    "checkin_status": checkin.status if checkin else None,
+                    "review_at": selected.review_at if selected.action == "defer" else None,
+                }
+                if command_id is not None:
+                    complete_run_command_locked(run, command_id, owner_id,
+                                                fencing_generation, result)
+    if stale:
+        raise DecisionError("stale_guest_checkin_choice", "Run or guest changed before check-in choice")
+    return choice, checkin, result
+
+
+def apply_receptionist_checkin_choice(choice_id: int, *, owner_id=None,
+                                      fencing_generation=None, command_id=None):
+    """Commit one Receptionist's explicit acceptance or resumption of real work."""
+    from world.models import V3GuestCheckIn
+    from world.v3.checkin import (
+        accept_checkin, pause_checkin, receptionist_is_present,
+    )
+
+    stale = False
+    checkin = None
+    with transaction.atomic():
+        choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
+        run = Run.objects.select_for_update().get(pk=choice.run_id)
+        if owner_id is not None:
+            assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+        choice = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+        receptionist = Person.objects.select_for_update().select_related("location").get(
+            pk=choice.person_id, run=run,
+        )
+        if (run.revision != choice.source_revision
+                or choice.status != V3ChoiceRequest.Status.ANSWERED
+                or not receptionist_is_present(receptionist, run.simulation_time)):
+            choice.status = V3ChoiceRequest.Status.STALE
+            choice.save(update_fields=["status"])
+            _advance_decision_state(run)
+            stale = True
+        else:
+            packet = DecisionPacket.model_validate(choice.packet)
+            selected = next((option for option in packet.options
+                             if option.id == choice.answer["answer"]["option_id"]), None)
+            if (not isinstance(selected, StaffWorkOption)
+                    or selected.task_code != StaffWorkName.RECEPTION_SERVICE
+                    or not selected.task_id or not selected.task_id.startswith("v3-checkin:")):
+                raise DecisionError("invalid_reception_checkin_choice", "Answer does not name a frozen reception task")
+            checkin_id = int(selected.task_id.removeprefix("v3-checkin:"))
+            checkin = V3GuestCheckIn.objects.select_for_update().select_related(
+                "guest", "receptionist", "reserved_room",
+            ).filter(pk=checkin_id, run=run).first()
+            if checkin is None:
+                choice.status = V3ChoiceRequest.Status.STALE
+                choice.save(update_fields=["status"])
+                _advance_decision_state(run)
+                stale = True
+            elif selected.action == StaffWorkActionName.DEFER:
+                if (checkin.status != V3GuestCheckIn.Status.WAITING
+                        or run.simulation_time >= checkin.patience_deadline
+                        or V3GuestCheckInDeferral.objects.filter(
+                            checkin=checkin, receptionist=receptionist,
+                        ).exists()):
+                    choice.status = V3ChoiceRequest.Status.STALE
+                    choice.save(update_fields=["status"])
+                    _advance_decision_state(run)
+                    stale = True
+                else:
+                    V3GuestCheckInDeferral.objects.create(
+                        checkin=checkin, receptionist=receptionist,
+                        choice=choice, deferred_at=run.simulation_time,
+                    )
+            elif selected.action in (StaffWorkActionName.ACCEPT, StaffWorkActionName.RESUME):
+                try:
+                    accept_checkin(run, receptionist, checkin, run.simulation_time)
+                except ValueError:
+                    choice.status = V3ChoiceRequest.Status.STALE
+                    choice.save(update_fields=["status"])
+                    _advance_decision_state(run)
+                    stale = True
+            else:
+                raise DecisionError("invalid_reception_checkin_choice", "Unsupported reception task action")
+            if not stale:
+                from world.v3.beliefs import persist_applied_scene_beliefs
+                persist_applied_scene_beliefs(choice)
+                choice.status = V3ChoiceRequest.Status.APPLIED
+                choice.save(update_fields=["status"])
+                _advance_decision_state(run)
+                run.revision += 1
+                run.save(update_fields=["revision"])
+                result = {
+                    "id": run.pk, "revision": run.revision,
+                    "decision_state_version": run.decision_state_version,
+                    "simulation_time": run.simulation_time,
+                    "applied_choice_id": choice.pk,
+                    "checkin_id": checkin.pk,
+                    "checkin_status": checkin.status,
+                    "deferred": selected.action == StaffWorkActionName.DEFER,
+                    "service_due_at": checkin.service_due_at,
+                    "remaining_service_seconds": checkin.remaining_service_seconds,
+                }
+                if command_id is not None:
+                    complete_run_command_locked(run, command_id, owner_id,
+                                                fencing_generation, result)
+    if stale:
+        raise DecisionError("stale_reception_checkin_choice", "Run, request, or Receptionist changed before choice")
+    return choice, checkin, result
 
 
 def _shift_end(schedule_code: str, at: int) -> int:

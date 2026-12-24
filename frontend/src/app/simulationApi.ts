@@ -17,9 +17,10 @@ export interface ProviderDefinition {
 
 export interface ProviderCatalog { default_provider: ProviderDefinition['code']; providers: ProviderDefinition[] }
 export interface V3RunSetup {
-  schema_version: 2
+  schema_version: 3
   scenario: { code: 'first_hotel'; label: string; version: string }
-  start: { start_time: number; cook_count: number; housekeeper_count: number }
+  start: { start_time: number; cook_count: number; housekeeper_count: number; receptionist_count: number }
+  arrival_policy: { seconds_after_start: number; arrivals_by_guest_count: Record<string, number> }
   guest_count_options: number[]
   settings: {
     meal_preparation_seconds: { default: number; options: number[] }
@@ -208,7 +209,10 @@ function isSimulationRun(value: unknown): value is SimulationRun {
           && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))))
     && isOptional(item.reception_service, (service) => hasFields(service, (record) =>
       ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key]))
-      && isRecord(record.requests) && Object.values(record.requests).every(isNumber))))
+      && isRecord(record.requests) && Object.values(record.requests).every(isNumber)
+      && isOptional(record.guest_check_in, (counts) => hasFields(counts, (state) =>
+        ['scheduled', 'arrived', 'waiting', 'servicing', 'paused', 'travelling', 'checked_in']
+          .every((key) => isNumber(state[key])))))))
 }
 
 function isMealHistory(value: unknown): value is PersonDetail['meal_history'][number] {
@@ -253,6 +257,14 @@ function isRoomVisitHistory(value: unknown): value is PersonDetail['room_visits'
     && isString(item.response) && isNumber(item.requested_at))
 }
 
+function isGuestCheckInState(value: unknown): value is NonNullable<PersonDetail['guest_check_in']> {
+  return hasFields(value, (item) => isString(item.status)
+    && ['arrived', 'waiting', 'servicing', 'paused', 'travelling', 'checked_in', 'expired'].includes(item.status)
+    && (item.wait_deadline === undefined || isNumber(item.wait_deadline))
+    && (item.service_deadline === undefined || isNumber(item.service_deadline))
+    && (item.travel_deadline === undefined || isNumber(item.travel_deadline)))
+}
+
 function isPressureDeferrals(value: unknown): boolean {
   return isRecord(value) && Object.values(value).every((deferral) => hasFields(deferral, (item) =>
     isNumber(item.repeat_count) && (item.review_at === undefined || isNullableNumber(item.review_at))))
@@ -281,6 +293,7 @@ function isPersonDetail(value: unknown): value is PersonDetail {
     && isArrayOf(item.activities, isActivityHistory)
     && isArrayOf(item.events, isEventHistory)
     && isArrayOf(item.room_visits, isRoomVisitHistory)
+    && isOptional(item.guest_check_in, (state) => state === null || isGuestCheckInState(state))
     && isOptional(item.sleep, (sleep) => sleep === null || isSleepProjection(sleep))
     && isOptional(item.fatigue_profile, (profile) => profile === null || isFatigueProfile(profile))
     && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
@@ -333,11 +346,15 @@ export function listDecisionProviders(): Promise<ProviderCatalog> {
 
 export function getV3RunSetup(): Promise<V3RunSetup> {
   return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
-    hasFields(value, (item) => item.schema_version === 2
+    hasFields(value, (item) => item.schema_version === 3
       && hasFields(item.scenario, (scenario) => scenario.code === 'first_hotel'
-        && scenario.label === 'First hotel' && scenario.version === '2')
+        && scenario.label === 'First hotel' && scenario.version === '3')
       && hasFields(item.start, (start) => isNumber(start.start_time)
-        && isNumber(start.cook_count) && isNumber(start.housekeeper_count))
+        && isNumber(start.cook_count) && isNumber(start.housekeeper_count)
+        && isNumber(start.receptionist_count))
+      && hasFields(item.arrival_policy, (policy) => isNumber(policy.seconds_after_start)
+        && isRecord(policy.arrivals_by_guest_count)
+        && Object.values(policy.arrivals_by_guest_count).every(isNumber))
       && isArrayOf(item.guest_count_options, isNumber)
       && hasFields(item.settings, (settings) =>
         hasFields(settings.meal_preparation_seconds, (setting) =>

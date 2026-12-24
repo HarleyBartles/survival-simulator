@@ -63,6 +63,7 @@ export interface SimulationRun {
   simulation_time: number
   revision: number
   counts: { people: number; events: number; activities: number; evidence: number }
+  guest_counts?: { expected: number; present: number; pending_arrivals: number }
   pending_decisions: Decision[]
   people: Person[]
   locations: SimulationLocation[]
@@ -83,6 +84,7 @@ export interface SimulationRun {
     capacity: number
     service_seconds: number
     requests: Record<string, number>
+    guest_check_in?: { scheduled: number; arrived: number; waiting: number; servicing: number; paused: number; travelling: number; checked_in: number }
   }
 }
 
@@ -219,6 +221,7 @@ export interface PersonDetail extends Record<string, unknown> {
   activities: ActivityHistoryRecord[]
   events: PersonEventHistoryRecord[]
   room_visits: Array<HistoryRecord & { room: string; status: string; role: string; response: string; requested_at: number }>
+  guest_check_in?: { status: 'arrived' | 'waiting' | 'servicing' | 'paused' | 'travelling' | 'checked_in' | 'expired'; wait_deadline?: number; service_deadline?: number; travel_deadline?: number } | null
   history_has_older?: Record<string, boolean>
   meal_seat_wait?: { status: string; people_ahead: number; deadline_at: number; remaining_seconds: number; service_window?: string }
   fatigue_profile?: { growth_per_hour: number; tolerance: number; recovery_seconds: number } | null

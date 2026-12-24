@@ -2,7 +2,10 @@
 
 from django.db.models import Count
 
-from world.models import ReceptionServiceRequest
+from world.models import (
+    ReceptionServiceRequest, V3GuestCheckIn, V3ScheduledGuestArrival,
+)
+from world.scenarios.manifest import run_supports_first_hotel_checkin
 
 
 def reception_service_history_for_person(run, person):
@@ -62,7 +65,7 @@ def reception_service_projection(run):
             count=Count("pk")
         )
     }
-    return {
+    projection = {
         "capacity": run.reception_service_capacity,
         "service_seconds": run.reception_service_seconds,
         "requests": {
@@ -74,3 +77,54 @@ def reception_service_projection(run):
             ReceptionServiceRequest.Status.IN_SERVICE.value, 0
         ),
     }
+    if run_supports_first_hotel_checkin(run):
+        arrivals = run.v3_scheduled_guest_arrivals
+        projection["guest_check_in"] = {
+            "scheduled": arrivals.filter(status=V3ScheduledGuestArrival.Status.PENDING).count(),
+            "arrived": arrivals.filter(
+                status=V3ScheduledGuestArrival.Status.ARRIVED,
+                person__v3_guest_checkins__isnull=True,
+            ).count(),
+            "waiting": run.v3_guest_checkins.filter(
+                status=V3GuestCheckIn.Status.WAITING,
+            ).count(),
+            "servicing": run.v3_guest_checkins.filter(
+                status=V3GuestCheckIn.Status.SERVICING,
+            ).count(),
+            "paused": run.v3_guest_checkins.filter(
+                status=V3GuestCheckIn.Status.PAUSED,
+            ).count(),
+            "travelling": run.v3_guest_checkins.filter(
+                status=V3GuestCheckIn.Status.TRAVELLING,
+            ).count(),
+            "checked_in": run.v3_guest_checkins.filter(
+                status=V3GuestCheckIn.Status.COMPLETE,
+            ).count() + run.people.filter(
+                role="guest", v3_room_assignment__isnull=False,
+                v3_guest_checkins__isnull=True,
+            ).count(),
+        }
+    return projection
+
+
+def guest_check_in_state_for_person(run, person):
+    """Describe only the selected guest's public check-in phase."""
+    if not run_supports_first_hotel_checkin(run) or person.role != "guest":
+        return None
+    arrival = V3ScheduledGuestArrival.objects.filter(run=run, person=person).first()
+    if arrival is None:
+        if hasattr(person, "v3_room_assignment"):
+            return {"status": "checked_in"}
+        return None
+    checkin = V3GuestCheckIn.objects.filter(run=run, guest=person).order_by("-pk").first()
+    if checkin is None:
+        return {"status": "arrived"}
+    status = "checked_in" if checkin.status == V3GuestCheckIn.Status.COMPLETE else checkin.status
+    result = {"status": status}
+    if checkin.status in (V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED):
+        result["wait_deadline"] = checkin.patience_deadline
+    elif checkin.status == V3GuestCheckIn.Status.SERVICING:
+        result["service_deadline"] = checkin.service_due_at
+    elif checkin.status == V3GuestCheckIn.Status.TRAVELLING:
+        result["travel_deadline"] = checkin.travel_due_at
+    return result

@@ -2,6 +2,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from world.models import Run
+from world.scenarios import manifest as scenario_manifest
 from world.scenarios.manifest import run_supports_first_hotel_hydration
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run
@@ -50,6 +51,12 @@ class ScenarioManifestApiTests(TestCase):
         self.assertEqual(detail.json()["scenario_manifest"], pinned)
 
     def test_first_hotel_hydration_requires_saved_v3_definition_version_two(self):
+        version_three = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "3",
+            },
+        )
         version_two = Run.objects.create(
             execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
             scenario_manifest={
@@ -79,11 +86,51 @@ class ScenarioManifestApiTests(TestCase):
             },
         )
 
+        self.assertTrue(run_supports_first_hotel_hydration(version_three))
         self.assertTrue(run_supports_first_hotel_hydration(version_two))
         self.assertFalse(run_supports_first_hotel_hydration(version_one))
         self.assertFalse(run_supports_first_hotel_hydration(unversioned))
         self.assertFalse(run_supports_first_hotel_hydration(other_scenario))
         self.assertFalse(run_supports_first_hotel_hydration(historical_v2))
+
+    def test_checkin_capability_requires_a_saved_v3_first_hotel_definition(self):
+        helper = getattr(scenario_manifest, "run_supports_first_hotel_checkin", None)
+        self.assertTrue(callable(helper))
+
+        definition_three = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "3",
+            },
+        )
+        definition_two = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "2",
+            },
+        )
+        unversioned = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest=None,
+        )
+        historical_v2 = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V2, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "3",
+            },
+        )
+        other_scenario = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="storm_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "storm_hotel", "definition_version": "3",
+            },
+        )
+
+        self.assertTrue(helper(definition_three))
+        self.assertFalse(helper(definition_two))
+        self.assertFalse(helper(unversioned))
+        self.assertFalse(helper(historical_v2))
+        self.assertFalse(helper(other_scenario))
 
     def test_mismatched_manifest_fails_readback_instead_of_being_reinferred(self):
         run = Run.objects.create(scenario="injected_breakfast_report", provider_attempt_contract_version=None)

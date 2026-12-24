@@ -5,20 +5,74 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from world.models import Boundary, DecisionRequest, RestaurantTable, Run
+from world.models import (
+    Boundary, DecisionRequest, ProviderInvocation, RestaurantTable, Run, RunCommand,
+    RunRuntimeLease,
+)
 from world.runs.pending_decisions import DECISION_CLAIM_LEASE
 from .support import create_run
 
 
 class RunConfigurationApiTests(TestCase):
+    def test_v3_creation_idempotency_replays_the_persisted_run_without_starting_it(self):
+        first_payload = {
+            "start": {"code": "first_hotel", "start_time": 64_800,
+                      "guest_count": 4, "cook_count": 4, "housekeeper_count": 2},
+            "settings": {"seed": 712, "restaurant_tables": 8},
+        }
+        second_payload = {**first_payload, "provider": "system_one"}
+
+        first = self.client.post(
+            reverse("runs:create-v3"), data=first_payload, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="mcp-create-run-replay-1",
+        )
+        replay = self.client.post(
+            reverse("runs:create-v3"), data=second_payload, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="mcp-create-run-replay-1",
+        )
+
+        self.assertEqual(first.status_code, 201, first.json())
+        self.assertEqual(replay.status_code, 200, replay.json())
+        self.assertTrue(replay.json()["idempotent_replay"])
+        self.assertEqual(replay.json()["id"], first.json()["id"])
+        self.assertEqual(replay.json()["configuration"], first.json()["configuration"])
+        run = Run.objects.get(pk=first.json()["id"])
+        self.assertEqual(run.status, Run.Status.READY)
+        self.assertEqual(run.simulation_time, 64_800)
+        self.assertEqual(run.revision, 0)
+        self.assertEqual(run.provider, "system_one")
+        self.assertEqual(run.configuration if hasattr(run, "configuration") else run.v3_configuration,
+                         first.json()["configuration"])
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+        self.assertFalse(ProviderInvocation.objects.filter(run=run).exists())
+        self.assertFalse(RunRuntimeLease.objects.filter(run=run).exists())
+
+    def test_v3_creation_idempotency_rejects_changed_payload_without_creating_a_second_run(self):
+        key = "mcp-create-run-conflict-1"
+        payload = {
+            "start": {"code": "first_hotel", "start_time": 64_800,
+                      "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+            "settings": {"seed": 713, "restaurant_tables": 8},
+        }
+        first = self.client.post(reverse("runs:create-v3"), data=payload,
+                                 content_type="application/json", HTTP_IDEMPOTENCY_KEY=key)
+        changed = {**payload, "settings": {**payload["settings"], "seed": 714}}
+        conflict = self.client.post(reverse("runs:create-v3"), data=changed,
+                                    content_type="application/json", HTTP_IDEMPOTENCY_KEY=key)
+
+        self.assertEqual(first.status_code, 201, first.json())
+        self.assertEqual(conflict.status_code, 409, conflict.json())
+        self.assertEqual(conflict.json()["error"], "idempotency_key_conflict")
+        self.assertEqual(Run.objects.filter(creation_idempotency_key=key).count(), 1)
+
     def test_v3_setup_exposes_versioned_first_hotel_identity(self):
         response = self.client.get(reverse("runs:setup-v3"))
 
         self.assertEqual(response.status_code, 200, response.json())
         setup = response.json()
-        self.assertEqual(setup["schema_version"], 2)
+        self.assertEqual(setup["schema_version"], 3)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "2",
+            "code": "first_hotel", "label": "First hotel", "version": "3",
         })
 
     def test_v3_create_rejects_unknown_or_tooling_scenario_without_run(self):
@@ -46,14 +100,20 @@ class RunConfigurationApiTests(TestCase):
         self.assertEqual(response.status_code, 200, response.json())
         setup = response.json()
         self.assertEqual(set(setup), {
-            "schema_version", "scenario", "start", "guest_count_options", "settings",
+            "schema_version", "scenario", "start", "arrival_policy",
+            "guest_count_options", "settings",
         })
-        self.assertEqual(setup["schema_version"], 2)
+        self.assertEqual(setup["schema_version"], 3)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "2",
+            "code": "first_hotel", "label": "First hotel", "version": "3",
         })
         self.assertEqual(setup["start"], {
             "start_time": 64_800, "cook_count": 4, "housekeeper_count": 2,
+            "receptionist_count": 3,
+        })
+        self.assertEqual(setup["arrival_policy"], {
+            "seconds_after_start": 1_800,
+            "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
         })
         self.assertEqual(setup["guest_count_options"], [1, 4, 12])
         self.assertEqual(set(setup["settings"]), {
