@@ -77,6 +77,7 @@
 - [ ] Assert exactly one `v3.restaurant.meal_closed_before_seating` event links to the originating meal choice after worker replacement; assert no seated meal request, preparation, served event, or hunger relief for that owner.
 - [x] Implement a typed durable person-owned wait lifecycle using current runtime snapshots, SimPy timers and worker fencing; do not add another simulation engine or generic scheduler.
 - [x] Exercise two independent guests whose waits share the same opening boundary; a replacement owner restores and completes both waits once, then offers each guest a fresh choice without creating an order.
+- [x] Exercise three simultaneous diner arrivals at opening with one table; the first is seated, the remaining two queue, and releasing the table seats the earliest waiter while capacity remains one.
 - [x] Run focused restaurant, worker/runtime, and staff-meal tests.
 
 ### Task 3: Make schedule knowledge explicit at bootstrap and check-in

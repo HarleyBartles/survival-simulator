@@ -4,7 +4,7 @@ from django.test import TestCase
 
 from world.codex import DecisionPacket
 from world.models import (
-    Evidence, Person, Run, RunCommand, V3ChoiceRequest, V3MealServiceWait,
+    Evidence, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3MealServiceWait,
     V3RestaurantOrder,
 )
 from world.run_runtime_commands import (
@@ -252,6 +252,98 @@ class V3MealServiceWaitTests(TestCase):
             options = {option["id"] for option in opening_choice.packet["options"]}
             self.assertIn("meal:standard", options)
             self.assertNotIn("meal:wait-for-service", options)
+
+    def test_simultaneous_opening_orders_obey_one_table_capacity_and_fifo(self):
+        from world.v3.restaurant import leave
+        from world.v3.choices import freeze_restaurant_wait_choice
+
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 12, 4, 2),
+            HotelSettings(seed=20261293, restaurant_tables=1),
+        )
+        guests = list(run.people.filter(
+            code__in=("guest-003", "guest-004", "guest-005"),
+        ).order_by("code"))
+        restaurant = run.locations.get(code="restaurant")
+        for guest in guests:
+            guest.location = restaurant
+            guest.hunger = guest.hunger_tolerance
+            guest.fatigue = 0
+            guest.thirst = 0
+            guest.save(update_fields=["location", "hunger", "fatigue", "thirst"])
+        run.people.exclude(pk__in=[guest.pk for guest in guests]).update(
+            hunger=0, fatigue=0, thirst=0,
+        )
+        run.v3_housekeeping_obligations.update(due_at=20 * 3600)
+        run.v3_scheduled_guest_arrivals.update(due_at=20 * 3600)
+
+        for guest in guests:
+            choice = freeze_guest_choice(run.pk, guest.pk)
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": "meal:standard"}}
+            choice.save(update_fields=["status", "answer"])
+            apply_guest_choice(choice.pk)
+
+        orders = list(V3RestaurantOrder.objects.filter(
+            run=run,
+        ).order_by("arrival_order"))
+        self.assertEqual(len(orders), 3)
+        self.assertEqual({order.arrival_due_at for order in orders}, {12 * 3600})
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            arrival_command, _ = submit_run_command(
+                run.pk, idempotency_key="meal-window-opening-capacity-1",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            runtime, _ = advance_one(
+                Run.objects.get(pk=run.pk), runtime=runtime,
+                owner_id=owner, fencing_generation=generation,
+                command_id=arrival_command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        orders = list(V3RestaurantOrder.objects.filter(run=run).order_by("arrival_order"))
+        self.assertEqual(orders[0].status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(
+            [order.status for order in orders[1:]],
+            [V3RestaurantOrder.Status.WAIT_CHOICE, V3RestaurantOrder.Status.WAIT_CHOICE],
+        )
+        for order in orders[1:]:
+            choice = freeze_restaurant_wait_choice(run.pk, order.pk)
+            wait_option = next(
+                option["id"] for option in choice.packet["options"]
+                if option["id"] == f"wait:{order.pk}"
+            )
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": wait_option}}
+            choice.save(update_fields=["status", "answer"])
+            apply_guest_choice(choice.pk)
+
+        self.assertEqual(
+            list(V3RestaurantOrder.objects.filter(
+                run=run, status=V3RestaurantOrder.Status.WAITING,
+            ).order_by("arrival_order").values_list("pk", flat=True)),
+            [orders[1].pk, orders[2].pk],
+        )
+        seated_at_open = leave(orders[0].pk, 12 * 3600)
+
+        self.assertEqual(seated_at_open, [orders[1].pk])
+        orders = list(V3RestaurantOrder.objects.filter(run=run).order_by("arrival_order"))
+        self.assertEqual(orders[1].status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(orders[2].status, V3RestaurantOrder.Status.WAITING)
+        self.assertEqual(V3RestaurantOrder.objects.filter(
+            run=run, table__isnull=False,
+            status__in=(V3RestaurantOrder.Status.SEATED,
+                        V3RestaurantOrder.Status.PREPARING,
+                        V3RestaurantOrder.Status.READY),
+        ).count(), 1)
+        self.assertEqual(RestaurantTable.objects.filter(run=run).count(), 1)
 
     def test_long_closed_period_offers_defer_but_legacy_definition_keeps_all_day_meal(self):
         run = create_run(HotelStart("first_hotel", 9 * 3600, 1, 4, 1),
