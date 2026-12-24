@@ -23,7 +23,7 @@ from world.v3.sleep import (
     effective_fatigue, grow_fatigue, predicted_wake_at, profile_for, sleep_kind_at,
     seconds_until_tolerance,
 )
-from world.v3.choices import freeze_guest_choice, next_choice_available
+from world.v3.choices import apply_guest_choice, freeze_guest_choice, next_choice_available
 from world.v3.housekeeping import (
     arrive_at_room, claim_room_obligation, eligible_room_obligations, start_room_visit,
 )
@@ -69,6 +69,32 @@ class FatigueModelTests(SimpleTestCase):
 
 
 class SleepHousekeepingInteractionTests(TestCase):
+    def test_unversioned_mixed_pressure_keeps_the_existing_single_choice_contract(self):
+        run = create_run(HotelStart("sleep-choice-legacy", 20 * 3600, 1, 4, 1),
+                         HotelSettings(seed=443))
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.hunger = guest.hunger_tolerance
+        guest.fatigue = Decimal("0.900")
+        guest.save(update_fields=["hunger", "fatigue"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        self.assertEqual(choice.packet["decision_envelope"]["phase"], "competing")
+        option_ids = {item["id"] for item in choice.packet["options"]}
+        self.assertIn("meal:standard", option_ids)
+        self.assertIn("sleep:natural", option_ids)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "meal:standard"}}
+        choice.save(update_fields=["status", "answer"])
+        initial_revision = run.revision
+
+        apply_guest_choice(choice.pk)
+
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        self.assertEqual(run.revision, initial_revision + 1)
+        self.assertFalse(guest.intention)
+        self.assertFalse(run.events.filter(kind="v3.intention.selected").exists())
+
     def test_new_hotel_seeds_staff_pressure_profiles_without_changing_guest_draws(self):
         from world.v3.hunger import profile_for as hunger_profile_for
         from world.v3.sleep import profile_for as fatigue_profile_for
@@ -451,7 +477,7 @@ class SleepHousekeepingInteractionTests(TestCase):
         self.assertEqual(episode.sleep_started_at % 86_400, 20 * 3600)
 
     def test_mixed_pressure_choice_and_qwen_input_include_frozen_wake_forecast(self):
-        run = create_run(HotelStart("sleep-choice-packet", 20 * 3600, 1, 4, 1),
+        run = create_run(HotelStart("first_hotel", 20 * 3600, 1, 4, 1),
                          HotelSettings(seed=442))
         guest = run.people.get(role=Person.Role.GUEST)
         guest.hunger = guest.hunger_tolerance
@@ -460,11 +486,19 @@ class SleepHousekeepingInteractionTests(TestCase):
 
         choice = freeze_guest_choice(run.pk, guest.pk)
         packet = DecisionPacket.model_validate(choice.packet)
+        intentions = {option.intention_code.value: option for option in packet.options}
+        self.assertEqual(packet.decision_envelope.phase, DecisionPhaseName.INTENTION)
+        rest = intentions["rest"]
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": rest.id}}
+        choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(choice.pk)
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
         options = {option.id: option for option in packet.options}
-        self.assertEqual(packet.decision_envelope.phase, DecisionPhaseName.COMPETING)
-        self.assertIn("meal:standard", options)
+        self.assertEqual(packet.decision_envelope.phase, DecisionPhaseName.ACTION)
+        self.assertNotIn("meal:standard", options)
         self.assertIn("sleep:natural", options)
-        self.assertIn("defer:hunger", options)
         self.assertIn("defer:fatigue", options)
         self.assertGreater(options["sleep:natural"].expected_wake_at, run.simulation_time)
         self.assertEqual(options["sleep:natural"].travel_seconds, 0)

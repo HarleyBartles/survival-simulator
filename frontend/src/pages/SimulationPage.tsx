@@ -207,6 +207,18 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
         <div className="pressure-track"><div className="pressure-fill danger" style={{ width: displayPressure(person.needs.danger) }} /></div>
       </div>
     </div>
+    {person.water_journey && <div className="work-task-card">
+      <div className="eyebrow">Water journey</div>
+      <strong>{person.water_journey.status.replaceAll('_', ' ')}</strong>
+      <span>Water source · {person.water_journey.source_location_code}</span>
+      {person.water_journey.deadline_at !== null && person.water_journey.deadline_at !== undefined
+        && <span>{person.water_journey.remaining_seconds}s remaining</span>}
+    </div>}
+    {!person.water_journey && person.latest_water_outcome && <div className="work-task-card">
+      <div className="eyebrow">Last water journey</div>
+      <strong>{person.latest_water_outcome.status.replaceAll('_', ' ')}</strong>
+      <span>Water source · {person.latest_water_outcome.source_location_code}</span>
+    </div>}
     {detail?.fatigue_profile && <div className="staff-schedule-card sleep-card">
       <div className="eyebrow">Personal fatigue profile</div>
       <span>Sleep tolerance {Math.round(detail.fatigue_profile.tolerance * 100)}% · grows

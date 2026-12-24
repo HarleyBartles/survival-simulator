@@ -2,6 +2,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from world.models import Run
+from world.scenarios.manifest import run_supports_first_hotel_hydration
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run
 
@@ -47,6 +48,42 @@ class ScenarioManifestApiTests(TestCase):
 
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()["scenario_manifest"], pinned)
+
+    def test_first_hotel_hydration_requires_saved_v3_definition_version_two(self):
+        version_two = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "2",
+            },
+        )
+        version_one = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "1",
+            },
+        )
+        unversioned = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest=None,
+        )
+        other_scenario = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="storm_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "storm_hotel", "definition_version": "2",
+            },
+        )
+        historical_v2 = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V2, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "2",
+            },
+        )
+
+        self.assertTrue(run_supports_first_hotel_hydration(version_two))
+        self.assertFalse(run_supports_first_hotel_hydration(version_one))
+        self.assertFalse(run_supports_first_hotel_hydration(unversioned))
+        self.assertFalse(run_supports_first_hotel_hydration(other_scenario))
+        self.assertFalse(run_supports_first_hotel_hydration(historical_v2))
 
     def test_mismatched_manifest_fails_readback_instead_of_being_reinferred(self):
         run = Run.objects.create(scenario="injected_breakfast_report", provider_attempt_contract_version=None)

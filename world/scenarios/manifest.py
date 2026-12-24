@@ -3,6 +3,7 @@
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
 
 from world.scenarios.catalog import SCENARIO_NAMES, ScenarioPreset
+from world.scenarios.contracts import ScenarioName
 
 
 class ScenarioManifest(BaseModel):
@@ -50,3 +51,12 @@ def scenario_manifest_payload(run) -> dict | None:
     if manifest.scenario_code != run.scenario:
         raise ValueError("scenario_manifest scenario_code must match Run.scenario")
     return manifest.model_dump(mode="json")
+
+
+def run_supports_first_hotel_hydration(run) -> bool:
+    """Enable v3 hydration only from the Run's persisted recipe identity."""
+    manifest = scenario_manifest_payload(run)
+    if manifest is None or run.execution_version != "v3":
+        return False
+    return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
+            and manifest["definition_version"] == "2")

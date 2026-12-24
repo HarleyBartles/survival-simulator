@@ -26,6 +26,7 @@ from world.codex import (
     DecisionEnvelope,
     DecisionOption,
     DecisionPacket,
+    IntentionChoiceOption,
     HousekeepingCleaningContext,
     HousekeepingCleaningResponseActionName,
     HousekeepingCleaningResponseOption,
@@ -46,13 +47,14 @@ from world.codex import (
     SettingName,
     StaffScheduleName,
     TraitName,
+    WaterRouteLeg,
     pressure_deferral_review_interval,
     staff_duty_context,
 )
 from world.decision import DecisionError, provider_for
 from world.models import (
-    Person, Run, V3ChoiceRequest, V3RestaurantOrder, V3SleepEpisode,
-    V3HousekeepingObligation, V3HousekeepingVisit, V3PersonBelief,
+    Evidence, Person, Run, V3ChoiceRequest, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3PersonBelief, V3WaterJourney,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.provider_attempt_history import (
@@ -62,6 +64,7 @@ from world.provider_attempt_history import (
 from world.models import ProviderInvocation, ProviderSubmission
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
+from world.v3.thirst import THRESHOLD, effective_thirst
 from world.v3.restaurant import start_preparation
 
 
@@ -95,7 +98,304 @@ def _pressure_definitions_for_guest(guest):
             update={"offers_at": float(guest.fatigue_tolerance),
                     "growth_per_hour": float(guest.fatigue_growth_per_hour)},
         )
+    if guest.thirst_growth_per_hour is not None:
+        definitions[PressureName.THIRST] = definitions[PressureName.THIRST].model_copy(
+            update={"offers_at": float(THRESHOLD),
+                    "growth_per_hour": float(guest.thirst_growth_per_hour)},
+        )
     return definitions
+
+
+def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list, set[str]]:
+    """Build local or owner-evidence-backed water choices from current topology."""
+    if (person.thirst_growth_per_hour is None
+            or effective_thirst(person.thirst, person.thirst_growth_remainder) < THRESHOLD):
+        return [], [], set()
+    from world.models import V3WaterJourney
+    if V3WaterJourney.objects.filter(
+            run=run, active_person=person,
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).exists():
+        return [], [], set()
+    from world.knowledge import EvidencePredicate, KnownEvidence
+    from world.v3.restaurant import _shortest_route
+
+    if _water_location_accessible(person, person.location):
+        return [DecisionOption(
+            id="water:drink-here", kind="local_pressure_action",
+            target_location_id=person.location.code,
+            activity_code=ActivityName.DRINK_WATER.value,
+            intention_code=IntentionName.QUENCH_THIRST, setting=_setting_for_location(person.location),
+            reason=f"Your thirst {effective_thirst(person.thirst, person.thirst_growth_remainder):.3f} has reached the water threshold.",
+            label="Drink water here", estimated_duration_seconds=5,
+        )], [], set()
+
+    evidence = list(Evidence.objects.filter(
+        run=run, owner=person,
+        predicate=EvidencePredicate.WATER_SOURCE_OFFERED.value, value=True,
+    ).select_related("event").order_by("subject_code", "pk"))
+    locations = {location.code: location for location in run.locations.all()}
+    valid_by_source = {}
+    for fact in evidence:
+        location = locations.get(fact.subject_code)
+        if (fact.event_id is None or location is None
+                or not _water_location_accessible(person, location)):
+            continue
+        current = valid_by_source.get(fact.subject_code)
+        if current is None or (fact.learned_at, fact.effective_at, fact.pk) > (
+                current.learned_at, current.effective_at, current.pk):
+            valid_by_source[fact.subject_code] = fact
+    valid = [valid_by_source[code] for code in sorted(valid_by_source)[:30]]
+    known_codes = {fact.subject_code for fact in valid}
+    known = [KnownEvidence(
+        subject_kind=fact.subject_kind, subject_id=fact.subject_code,
+        predicate=fact.predicate, value=fact.value, kind=fact.kind, source=fact.source,
+        learned_at=fact.learned_at, effective_at=fact.effective_at,
+        source_event_sequence=fact.event.sequence,
+    ) for fact in valid]
+    options = []
+    for fact in valid:
+        target = locations[fact.subject_code]
+        route, travel_seconds = _shortest_route(run, person.location_id, target.pk)
+        if route is None or travel_seconds <= 0:
+            continue
+        connections = {(edge.origin.code, edge.destination.code): edge.travel_seconds
+                       for edge in run.connections.select_related("origin", "destination")}
+        legs = [WaterRouteLeg(
+            origin_location_id=origin, destination_location_id=destination,
+            travel_seconds=connections[(origin, destination)],
+        ) for origin, destination in zip(route, route[1:])]
+        options.append(DecisionOption(
+            id=f"water:travel:{target.code}", kind="travel_to_water",
+            target_location_id=target.code,
+            activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
+            intention_code=IntentionName.QUENCH_THIRST, setting=_setting_for_location(target),
+            reason=f"You know water is offered at {target.name}, and a route is currently reachable.",
+            label=f"Go to {target.name} for water", estimated_duration_seconds=travel_seconds,
+            water_source_evidence_id=fact.pk,
+            water_source_event_sequence=fact.event.sequence, water_route=legs,
+        ))
+    return options, known, known_codes
+
+
+def _setting_for_location(location) -> SettingName:
+    if location.code.startswith("room-"):
+        return SettingName.PRIVATE
+    if location.code == "restaurant":
+        return SettingName.DINING
+    if location.code in {"kitchen", "staffroom"}:
+        return SettingName.STAFF_ONLY
+    return SettingName.COMMUNAL
+
+
+def _water_location_accessible(person: Person, location) -> bool:
+    """Match water source eligibility to the typed drink activity contract."""
+    if ("drink_water" not in location.activities
+            or (location.access_roles and person.role not in location.access_roles)):
+        return False
+    if _setting_for_location(location) == SettingName.PRIVATE:
+        if person.role != Person.Role.GUEST:
+            return False
+        from world.models import V3GuestRoomAssignment
+        return V3GuestRoomAssignment.objects.filter(
+            person_id=person.pk, room_id=location.pk,
+        ).exists()
+    return True
+
+
+@transaction.atomic
+def _select_singleton_intention(run_id: int, person_id: int, expected_revision: int,
+                                intention: IntentionName, action_ids: list[str], *,
+                                owner_id=None, fencing_generation=None) -> int:
+    """Commit an unambiguous intention before freezing its action phase."""
+    run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    if run.revision != expected_revision:
+        raise DecisionError("stale_choice_packet", "Run changed before the singleton intention committed")
+    person = Person.objects.select_for_update().get(pk=person_id, run=run)
+    if person.intention:
+        if person.intention != intention.value:
+            raise DecisionError("active_intention_changed", "Person already has another active intention")
+        event = WorldEvent.objects.filter(
+            run=run, person=person, kind="v3.intention.selected",
+            payload__intention_code=intention.value,
+        ).order_by("-sequence").first()
+        if event is None:
+            raise DecisionError("intention_event_missing", "Active intention has no committed selection event")
+        return event.sequence
+    person.intention = intention.value
+    person.save(update_fields=["intention"])
+    event = _append_intention_selected_event(
+        run, person, intention, action_ids=action_ids, selection_mode="singleton",
+    )
+    _advance_decision_state(run)
+    run.revision += 1
+    run.save(update_fields=["revision"])
+    return event.sequence
+
+
+@transaction.atomic
+def _abandon_active_intention(run_id: int, person_id: int, expected_revision: int, *,
+                              owner_id=None, fencing_generation=None) -> int:
+    """Clear an unsupported intention and append its causal event under one Run lock."""
+    run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    if run.revision != expected_revision:
+        raise DecisionError("stale_choice_packet", "Run changed before the intention was abandoned")
+    person = Person.objects.select_for_update().get(pk=person_id, run=run)
+    if not person.intention:
+        return run.revision
+    active = person.intention
+    person.intention = ""
+    person.save(update_fields=["intention"])
+    from world.v3.events import append_event
+    append_event(
+        run, "v3.intention.abandoned", person_id=person.pk,
+        actors=(person.code,), location_id=person.location_id,
+        payload={"intention_code": active, "reason": "no_feasible_action"},
+    )
+    _advance_decision_state(run)
+    run.revision += 1
+    run.save(update_fields=["revision"])
+    return run.revision
+
+
+def _append_intention_selected_event(run: Run, person: Person, intention: IntentionName,
+                                     *, action_ids: list[str], selection_mode: str,
+                                     choice_id: int | None = None):
+    from world.v3.events import append_event
+
+    return append_event(
+        run, "v3.intention.selected", person_id=person.pk,
+        actors=(person.code,), location_id=person.location_id,
+        payload={"intention_code": intention.value, "feasible_action_ids": action_ids,
+                 "selection_mode": selection_mode, "choice_request_id": choice_id},
+    )
+
+
+def clear_active_intention(run: Run, person: Person, *, reason: str,
+                           choice_id: int | None = None, at: int | None = None) -> None:
+    if not person.intention:
+        return
+    from world.v3.events import append_event
+
+    code = person.intention
+    person.intention = ""
+    person.save(update_fields=["intention"])
+    append_event(
+        run, "v3.intention.completed", at=at, person_id=person.pk,
+        actors=(person.code,), location_id=person.location_id,
+        payload={"intention_code": code, "reason": reason,
+                 "choice_request_id": choice_id},
+    )
+
+
+def _phase_options(run: Run, person: Person, options: list, candidate_intentions: dict[str, str], *,
+                   owner_id=None, fencing_generation=None):
+    """Return a v40+ intention or action phase with its causal predecessor."""
+    grouped: dict[str, list] = {}
+    for option in options:
+        code = candidate_intentions[option.id]
+        grouped.setdefault(code, []).append(option)
+    if not grouped:
+        raise DecisionError("no_intention_candidates", "Cannot freeze an empty personal phase")
+
+    manifest = run.scenario_manifest or {}
+    definition_version = manifest.get("definition_version") if isinstance(manifest, dict) else None
+    if definition_version != "2" and not person.intention:
+        # Keep the existing flat choice contract for version-1 and unversioned
+        # Runs. The phase lifecycle is part of the v2 hydration activation; a
+        # persisted intention from an already-running worker still needs its
+        # action phase after process recovery.
+        active = next(iter(grouped)) if len(grouped) == 1 else None
+        phase = (DecisionPhaseName.COMPETING if len(grouped) > 1
+                 else DecisionPhaseName.ACTION)
+        return phase, active, options, candidate_intentions, None
+
+    active = person.intention or None
+    if active is not None and active not in grouped:
+        _abandon_active_intention(
+            run.pk, person.pk, run.revision, owner_id=owner_id,
+            fencing_generation=fencing_generation,
+        )
+        person.refresh_from_db(fields=["intention"])
+        run.refresh_from_db(fields=["revision", "decision_state_version"])
+        active = None
+
+    if active is None and len(grouped) > 1:
+        intention_options = [IntentionChoiceOption(
+            id=f"intention:{code}", kind="intention", intention_code=IntentionName(code),
+            label=INTENTION_DEFINITIONS[IntentionName(code)].label,
+            reason=INTENTION_DEFINITIONS[IntentionName(code)].meaning,
+            feasible_action_ids=[option.id for option in group],
+        ) for code, group in sorted(grouped.items())]
+        return DecisionPhaseName.INTENTION, None, intention_options, {}, None
+
+    if active is None:
+        code = next(iter(grouped))
+        intention = IntentionName(code)
+        predecessor = _select_singleton_intention(
+            run.pk, person.pk, run.revision, intention,
+            [option.id for option in grouped[code]], owner_id=owner_id,
+            fencing_generation=fencing_generation,
+        )
+        person.refresh_from_db(fields=["intention"])
+        run.refresh_from_db(fields=["revision"])
+        active = intention.value
+    else:
+        predecessor = WorldEvent.objects.filter(
+            run=run, person=person, kind="v3.intention.selected",
+            payload__intention_code=active,
+        ).order_by("-sequence").values_list("sequence", flat=True).first()
+        if predecessor is None:
+            raise DecisionError("intention_event_missing", "Active intention has no committed selection event")
+
+    action_options = grouped[active]
+    return (DecisionPhaseName.ACTION, active, action_options,
+            {option.id: active for option in action_options}, predecessor)
+
+
+def validate_water_choice(run: Run, person: Person, selected: DecisionOption) -> None:
+    """Recheck owner evidence, current offer/access and exact route under Run lock."""
+    if (person.thirst_growth_per_hour is None
+            or effective_thirst(person.thirst, person.thirst_growth_remainder) < THRESHOLD):
+        raise DecisionError("water_choice_unavailable", "Person thirst is below the water threshold")
+    from world.knowledge import EvidencePredicate
+    from world.v3.restaurant import _shortest_route
+
+    if selected.kind == "local_pressure_action":
+        location = person.location
+        if (selected.activity_code != ActivityName.DRINK_WATER.value
+                or selected.target_location_id != location.code
+                or not _water_location_accessible(person, location)):
+            raise DecisionError("water_choice_unavailable", "Local water is no longer offered or accessible")
+        return
+    if selected.kind != "travel_to_water":
+        raise DecisionError("water_choice_unavailable", "Unknown water action")
+    fact = Evidence.objects.select_related("event").filter(
+        pk=selected.water_source_evidence_id, run=run, owner=person,
+        predicate=EvidencePredicate.WATER_SOURCE_OFFERED.value, value=True,
+    ).first()
+    target = run.locations.filter(code=selected.target_location_id).first()
+    if (fact is None or fact.event_id is None or target is None
+            or fact.subject_code != target.code
+            or fact.event.sequence != selected.water_source_event_sequence
+            or not _water_location_accessible(person, target)):
+        raise DecisionError("water_choice_unavailable", "Known water source changed or is not accessible")
+    route, seconds = _shortest_route(run, person.location_id, target.pk)
+    expected = list(zip(route, route[1:])) if route else []
+    supplied = [(leg.origin_location_id, leg.destination_location_id)
+                for leg in selected.water_route]
+    edges = {(edge.origin.code, edge.destination.code): edge.travel_seconds
+             for edge in run.connections.select_related("origin", "destination")}
+    if (route is None or route[0] != person.location.code or route[-1] != target.code
+            or supplied != expected or seconds != selected.estimated_duration_seconds
+            or any(leg.travel_seconds != edges.get((leg.origin_location_id,
+                                                     leg.destination_location_id))
+                   for leg in selected.water_route)):
+        raise DecisionError("water_choice_unavailable", "Water route changed before application")
 
 
 async def _choose(provider, packet):
@@ -106,8 +406,11 @@ async def _choose(provider, packet):
 
 
 @transaction.atomic
-def freeze_choice(run_id: int, person_id: int, packet_data: dict) -> V3ChoiceRequest:
+def freeze_choice(run_id: int, person_id: int, packet_data: dict, *, owner_id=None,
+                  fencing_generation=None) -> V3ChoiceRequest:
     run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
     if run.execution_version != Run.ExecutionVersion.V3:
         raise DecisionError("wrong_execution_version", "v3 choices require a v3 Run")
     person = run.people.filter(pk=person_id).first()
@@ -271,17 +574,22 @@ def next_choice_available(run: Run) -> bool:
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
+    active_water_people = set(run.v3_water_journeys.filter(
+        status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).values_list("active_person_id", flat=True))
     for guest in Person.objects.filter(
             run=run, role=Person.Role.GUEST, v3_room_assignment__isnull=False,
     ).select_related("v3_room_assignment", "location").order_by("code"):
-        if (guest.pk not in active_sleepers
+        has_water_choice = bool(_water_options(run, guest)[0])
+        if (guest.pk not in active_sleepers and guest.pk not in active_water_people
                 and active_cleaning_visit_for_occupant(run, guest) is not None):
             return True
-        if (guest.pk not in active_sleepers
+        if (guest.pk not in active_sleepers and guest.pk not in active_water_people
                 and ((guest.location_id == guest.v3_room_assignment.room_id
                       and guest_hunger_choice_due(guest, run.simulation_time))
                      or (sleep_choice_due(guest, run.simulation_time)
-                         and sleep_route_available(guest)))
+                         and sleep_route_available(guest))
+                      or has_water_choice)
                 and not V3RestaurantOrder.objects.filter(
                     run=run, person=guest,
                     status__in=(V3RestaurantOrder.Status.TRAVELLING,
@@ -298,10 +606,11 @@ def next_choice_available(run: Run) -> bool:
     ).select_related("location").order_by("code"):
         if staff_personal_choice_due(staff, run.simulation_time):
             return True
-    if V3RestaurantOrder.objects.filter(
+    seated_orders = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
             person__location__code="restaurant",
-    ).exists():
+    )
+    if seated_orders.exists() and eligible_cook_for_run(run) is not None:
         return True
     if V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.READY,
@@ -316,6 +625,7 @@ def next_choice_available(run: Run) -> bool:
         V3HousekeepingVisit.Status.CLEANING,
         V3HousekeepingVisit.Status.EXITING,
     )).values_list("housekeeper_id", flat=True))
+    active_housekeepers.update(active_water_people)
     if not run.v3_housekeeping_obligations.filter(
             status=V3HousekeepingObligation.Status.AVAILABLE,
             due_at__lte=run.simulation_time,
@@ -329,15 +639,36 @@ def next_choice_available(run: Run) -> bool:
     )
 
 
+def eligible_cook_for_run(run: Run):
+    """Return the first on-duty kitchen cook not committed to a water journey."""
+    active_water_people = set(run.v3_water_journeys.filter(
+        status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).values_list("active_person_id", flat=True))
+    for cook in Person.objects.filter(
+            run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK,
+            location__code="kitchen",
+    ).select_related("location").order_by("code"):
+        if (cook.pk not in active_water_people
+                and cook_is_available(cook.staff_schedule_code, run.simulation_time)):
+            return cook
+    return None
+
+
 def staff_personal_choice_due(staff: Person, at: int) -> bool:
-    """Whether idle staff has an eligible optional meal or sleep choice."""
+    """Whether idle staff has an eligible personal pressure choice."""
     from world.v3.sleep import sleep_choice_due, sleep_route_available
 
     if staff.role != Person.Role.STAFF:
         return False
+    if V3WaterJourney.objects.filter(
+            run=staff.run, active_person=staff,
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).exists():
+        return False
     meal_due = staff_meal_choice_due(staff, at)
     sleep_due = sleep_choice_due(staff, at) and sleep_route_available(staff)
-    if not (meal_due or sleep_due):
+    water_due = bool(_water_options(staff.run, staff)[0])
+    if not (meal_due or sleep_due or water_due):
         return False
     if V3SleepEpisode.objects.filter(
             run=staff.run, person=staff,
@@ -546,7 +877,8 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
     return freeze_choice(run.pk, housekeeper.pk, packet.model_dump(mode="json"))
 
 
-def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
+def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
+                                 fencing_generation=None) -> V3ChoiceRequest:
     """Freeze one idle staff member's due meal and/or sleep pressure choices."""
     from world.codex import staff_duty_context
     from world.v3.sleep import (
@@ -563,6 +895,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
     meal_due = staff_meal_choice_due(staff, run.simulation_time)
     fatigue_due = (sleep_choice_due(staff, run.simulation_time)
                    and sleep_route_available(staff))
+    water_options, water_evidence, water_source_codes = _water_options(run, staff)
     destination = sleep_location_for(staff) if fatigue_due else None
     schedule, duty_state, remaining_shift = staff_duty_context(
         staff.staff_schedule_code, run.simulation_time,
@@ -582,7 +915,8 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
         age=staff.age,
         gender=staff.gender if staff.gender != "unspecified" else "nonbinary",
         conditions=staff.conditions, location_id=staff.location.code,
-        known_location_codes=sorted(set(staff.known_location_codes + [staff.location.code])),
+        known_location_codes=sorted(set(staff.known_location_codes + [staff.location.code]
+                                        + list(water_source_codes))),
         needs={"hunger": float(effective_hunger(staff.hunger, staff.hunger_growth_remainder)),
                "thirst": float(staff.thirst),
                "fatigue": float(effective_fatigue(staff.fatigue,
@@ -592,10 +926,12 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, staff.hunger_tolerance),
             (PressureName.FATIGUE, staff.fatigue_tolerance),
+            (PressureName.THIRST, THRESHOLD if staff.thirst_growth_per_hour is not None else None),
         ) if value is not None},
         pressure_growth_per_hour={key: float(value) for key, value in (
             (PressureName.HUNGER, staff.hunger_growth_per_hour),
             (PressureName.FATIGUE, staff.fatigue_growth_per_hour),
+            (PressureName.THIRST, staff.thirst_growth_per_hour),
         ) if value is not None},
         traits={trait.value: float(staff.traits.get(trait.value, 0.5))
                 for trait in TRAIT_DEFINITIONS
@@ -607,6 +943,15 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
     intentions = {}
     settings = {}
     candidate_intentions = {}
+    options.extend(water_options)
+    for option in water_options:
+        activities[ActivityName(option.activity_code)] = ACTIVITY_DEFINITIONS[
+            ActivityName(option.activity_code)
+        ]
+        setting = SettingName(option.setting)
+        settings[setting] = SETTING_DEFINITIONS[setting]
+        intentions[option.intention_code] = INTENTION_DEFINITIONS[option.intention_code]
+        candidate_intentions[option.id] = option.intention_code.value
     if meal_due:
         meal = DecisionOption(
             id="meal:standard", kind="restaurant_meal_choice",
@@ -681,16 +1026,22 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
         intentions[IntentionName.REST] = INTENTION_DEFINITIONS[IntentionName.REST]
         candidate_intentions[sleep.id] = IntentionName.REST.value
         candidate_intentions[defer_fatigue.id] = IntentionName.REST.value
-    competing = meal_due and fatigue_due
-    active_intention = (None if competing else
-                        IntentionName.OBTAIN_FOOD if meal_due else IntentionName.REST)
+    phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
+        run, staff, options, candidate_intentions, owner_id=owner_id,
+        fencing_generation=fencing_generation,
+    )
+    intention_keys = ({IntentionName(active_intention)} if active_intention is not None else
+                      {IntentionName(candidate_intentions[option.id])
+                       if option.id in candidate_intentions else option.intention_code
+                       for option in options})
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
-            phase=(DecisionPhaseName.COMPETING if competing else DecisionPhaseName.ACTION),
+            phase=phase,
             active_intention=active_intention,
             candidate_ids=[option.id for option in options],
             candidate_intentions=candidate_intentions,
+            predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_slot_capacity=run.meal_slot_capacity,
@@ -700,12 +1051,14 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
         intention_definitions=intentions,
         activity_definitions=activities,
         setting_definitions=settings,
-        known_evidence=[], options=options,
+        known_evidence=water_evidence, options=options,
     )
-    return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
-def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
+def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
+                        fencing_generation=None) -> V3ChoiceRequest:
     """Freeze feasible personal pressure or active room-visit choices for a guest."""
     run = Run.objects.get(pk=run_id)
     guest = Person.objects.select_related("location", "v3_room_assignment").filter(
@@ -733,18 +1086,28 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
                         and guest_hunger_choice_due(guest, run.simulation_time))
     fatigue_candidate = (guest is not None and sleep_choice_due(guest, run.simulation_time)
                          and sleep_route_available(guest))
+    water_options, water_evidence, water_source_codes = (
+        _water_options(run, guest) if guest is not None else ([], [], set())
+    )
+    thirst_candidate = bool(water_options) and not active_meal
     if (guest is None or assignment is None
             or guest.v3_sleep_episodes.filter(
                 status__in=("travelling", "sleeping"),
             ).exists()
-            or not (hunger_candidate or fatigue_candidate or stop_visit is not None)
+            or guest.v3_water_journeys.filter(
+                status__in=(V3WaterJourney.Status.TRAVELLING,
+                            V3WaterJourney.Status.DRINKING),
+            ).exists()
+            or not (hunger_candidate or fatigue_candidate or thirst_candidate
+                    or stop_visit is not None)
             or (active_meal and stop_visit is None)):
         raise DecisionError("guest_choice_unavailable", "Guest has no current restaurant journey choice")
     state = PersonState(
         id=guest.code, name=guest.name, role="guest", age=guest.age,
         gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
         conditions=guest.conditions, location_id=guest.location.code,
-        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
+        known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code]
+                                        + list(water_source_codes))),
         personal_room_code=guest.v3_room_assignment.room.code,
         needs={"hunger": float(effective_hunger(
                    guest.hunger, guest.hunger_growth_remainder,
@@ -756,10 +1119,12 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, guest.hunger_tolerance),
             (PressureName.FATIGUE, guest.fatigue_tolerance),
+            (PressureName.THIRST, THRESHOLD if guest.thirst_growth_per_hour is not None else None),
         ) if value is not None},
         pressure_growth_per_hour={key: float(value) for key, value in (
             (PressureName.HUNGER, guest.hunger_growth_per_hour),
             (PressureName.FATIGUE, guest.fatigue_growth_per_hour),
+            (PressureName.THIRST, guest.thirst_growth_per_hour),
         ) if value is not None},
         traits={trait.value: float(guest.traits.get(trait.value, 0.5))
                 for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
@@ -787,6 +1152,7 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
                 label="Let the housekeeper finish", estimated_duration_seconds=0,
             ),
         ))
+    options.extend(water_options)
     if hunger_due:
         options.append(DecisionOption(
             id="meal:standard", kind="restaurant_meal_choice",
@@ -843,32 +1209,26 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             expected_wake_at=wake_at, expected_wake_label=wake_label,
             travel_seconds=travel_seconds,
         ))
-    pressure_intentions = ({IntentionName.OBTAIN_FOOD} if hunger_due else set())
-    if fatigue_due:
-        pressure_intentions.add(IntentionName.REST)
-    offered_intentions = set(pressure_intentions)
-    if stop_visit is not None:
-        offered_intentions.add(IntentionName.HANDLE_ROOM_VISIT)
-    mixed = len(offered_intentions) > 1
-    active_intention = (next(iter(offered_intentions)) if len(offered_intentions) == 1
-                        else None)
     candidate_intentions = {}
     for option in options:
         if isinstance(option, HousekeepingCleaningResponseOption):
             candidate_intentions[option.id] = IntentionName.HANDLE_ROOM_VISIT.value
         elif option.id.startswith("sleep:") or option.id == "defer:fatigue":
             candidate_intentions[option.id] = IntentionName.REST.value
+        elif isinstance(option, DecisionOption):
+            candidate_intentions[option.id] = option.intention_code.value
         else:
             candidate_intentions[option.id] = IntentionName.OBTAIN_FOOD.value
-    intention_keys = offered_intentions
     activity_keys = set()
     if hunger_due:
         activity_keys.add(ActivityName.ORDER_STANDARD_MEAL)
     if fatigue_due:
         activity_keys.add(ActivityName.SLEEP)
+    activity_keys.update(ActivityName(option.activity_code) for option in water_options)
     setting_keys = ({SettingName.DINING} if hunger_due else set())
     if fatigue_due:
         setting_keys.add(SettingName.PRIVATE)
+    setting_keys.update(SettingName(option.setting) for option in water_options)
     activity_definitions = {key: ACTIVITY_DEFINITIONS[key] for key in activity_keys}
     if fatigue_due:
         sleep_option = next(item for item in options if item.id.startswith("sleep:"))
@@ -882,13 +1242,22 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             "duration_max_seconds": recovery_duration,
             "ongoing_effects_per_hour": {PressureName.FATIGUE: recovery_rate},
         })
+    phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
+        run, guest, options, candidate_intentions, owner_id=owner_id,
+        fencing_generation=fencing_generation,
+    )
+    intention_keys = ({IntentionName(active_intention)} if active_intention is not None else
+                      {IntentionName(candidate_intentions[option.id])
+                       if option.id in candidate_intentions else option.intention_code
+                       for option in options})
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
-            phase=DecisionPhaseName.COMPETING if mixed else DecisionPhaseName.ACTION,
+            phase=phase,
             active_intention=active_intention,
             candidate_ids=[option.id for option in options],
             candidate_intentions=candidate_intentions,
+            predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={},
@@ -899,18 +1268,22 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         intention_definitions={key: INTENTION_DEFINITIONS[key] for key in intention_keys},
         activity_definitions=activity_definitions,
         setting_definitions={key: SETTING_DEFINITIONS[key] for key in setting_keys},
-        known_evidence=[],
+        known_evidence=water_evidence,
         active_housekeeping_cleaning=(HousekeepingCleaningContext(
             visit_id=stop_visit.pk, room_code=stop_visit.obligation.room.code,
             housekeeper_code=stop_visit.housekeeper.code,
             cleaning_due_at=stop_visit.cleaning_due_at,
-        ) if stop_visit is not None else None),
+        ) if stop_visit is not None and any(
+            isinstance(option, HousekeepingCleaningResponseOption) for option in options
+        ) else None),
         options=options,
     )
-    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
-def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest:
+def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
+                                  fencing_generation=None) -> V3ChoiceRequest:
     """Offer a diner a real wait-or-leave choice after arriving to a full room."""
     from world.v3.restaurant import _shortest_route
 
@@ -946,6 +1319,11 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
             label="Leave and return", estimated_duration_seconds=travel_seconds,
         ),
     ]
+    phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
+        run, diner, options,
+        {option.id: IntentionName.OBTAIN_FOOD.value for option in options},
+        owner_id=owner_id, fencing_generation=fencing_generation,
+    )
     if diner.role == Person.Role.GUEST:
         room = diner.v3_room_assignment.room
         state = PersonState(
@@ -1005,11 +1383,11 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
-            phase=DecisionPhaseName.ACTION,
-            active_intention=IntentionName.OBTAIN_FOOD.value,
+            phase=phase,
+            active_intention=active_intention,
             candidate_ids=[option.id for option in options],
-            candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value
-                                  for option in options},
+            candidate_intentions=candidate_intentions,
+            predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
@@ -1023,10 +1401,12 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
         setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
         known_evidence=[], options=options,
     )
-    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
-def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
+def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
+                             fencing_generation=None) -> V3ChoiceRequest:
     """Offer a diner their own prepared meal as a choice to eat now."""
     run = Run.objects.get(pk=run_id)
     diner = Person.objects.select_related("location", "v3_room_assignment", "supervisor").filter(
@@ -1098,12 +1478,17 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         reason="The meal you ordered is ready at your table.",
         label="Eat the prepared meal", estimated_duration_seconds=0,
     )
+    phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
+        run, diner, [option], {option.id: IntentionName.OBTAIN_FOOD.value},
+        owner_id=owner_id, fencing_generation=fencing_generation,
+    )
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
-            phase=DecisionPhaseName.ACTION, active_intention=IntentionName.OBTAIN_FOOD.value,
-            candidate_ids=[option.id],
-            candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value},
+            phase=phase, active_intention=active_intention,
+            candidate_ids=[item.id for item in options],
+            candidate_intentions=candidate_intentions,
+            predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={},
@@ -1116,9 +1501,10 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         activity_definitions={ActivityName.CONSUME_STANDARD_MEAL:
                               ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL]},
         setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
-        known_evidence=[], options=[option],
+        known_evidence=[], options=options,
     )
-    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
 def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
@@ -1131,6 +1517,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
 
     stale = False
     order = None
+    water_journey = None
     with transaction.atomic():
         choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
         run = Run.objects.select_for_update().get(pk=choice.run_id)
@@ -1147,9 +1534,57 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
             packet = DecisionPacket.model_validate(choice.packet)
             option_id = choice.answer["answer"]["option_id"]
             selected = next((option for option in packet.options if option.id == option_id), None)
+            if isinstance(selected, IntentionChoiceOption):
+                envelope = packet.decision_envelope
+                if (envelope is None or envelope.phase != DecisionPhaseName.INTENTION
+                        or selected.id not in envelope.candidate_ids):
+                    raise DecisionError("invalid_intention_choice", "Answer is not a frozen intention candidate")
+                person = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
+                if person.intention:
+                    raise DecisionError("active_intention_changed", "Person already has an active intention")
+                person.intention = selected.intention_code.value
+                person.save(update_fields=["intention"])
+                _append_intention_selected_event(
+                    run, person, selected.intention_code,
+                    action_ids=selected.feasible_action_ids,
+                    selection_mode="provider", choice_id=choice.pk,
+                )
+                from world.v3.beliefs import persist_applied_scene_beliefs
+                persist_applied_scene_beliefs(choice)
+                choice.status = V3ChoiceRequest.Status.APPLIED
+                choice.save(update_fields=["status"])
+                _advance_decision_state(run)
+                run.revision += 1
+                run.save(update_fields=["revision"])
+                result = {
+                    "id": run.pk, "revision": run.revision,
+                    "decision_state_version": run.decision_state_version,
+                    "simulation_time": run.simulation_time,
+                    "applied_choice_id": choice.pk,
+                    "selected_intention": person.intention,
+                    "intention_event_sequence": WorldEvent.objects.filter(
+                        run=run, person=person, kind="v3.intention.selected",
+                    ).order_by("-sequence").values_list("sequence", flat=True).first(),
+                }
+                if command_id is not None:
+                    complete_run_command_locked(
+                        run, command_id, owner_id, fencing_generation, result,
+                    )
+                return choice, None, result
             deferred_until = None
             meal_choice = None
-            if (isinstance(selected, PressureDeferralOption)
+            if (isinstance(selected, DecisionOption)
+                    and selected.kind in {"local_pressure_action", "travel_to_water"}):
+                person = Person.objects.select_for_update().select_related("location").get(
+                    pk=choice.person_id, run=run,
+                )
+                validate_water_choice(run, person, selected)
+                from world.v3.water import begin_local_water_drink, begin_water_travel
+                if selected.kind == "local_pressure_action":
+                    water_journey = begin_local_water_drink(run, person, choice, selected)
+                else:
+                    water_journey = begin_water_travel(run, person, choice, selected)
+            elif (isinstance(selected, PressureDeferralOption)
                     and selected.id in {"defer:hunger", "defer:fatigue"}):
                 person = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
                 from world.v3.sleep import sleep_choice_due, sleep_route_available
@@ -1172,6 +1607,8 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 }
                 person.pressure_deferrals = state
                 person.save(update_fields=["pressure_deferrals"])
+                clear_active_intention(run, person, reason="pressure_deferred",
+                                       choice_id=choice.pk)
                 deferred_until = selected.review_at
             elif isinstance(selected, DecisionOption) and selected.id == "meal:standard":
                 diner = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
@@ -1234,6 +1671,14 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                     raise DecisionError("invalid_guest_choice", "Unknown housekeeping response")
             else:
                 raise DecisionError("invalid_guest_choice", "Guest answer does not name an offered action")
+            if isinstance(selected, HousekeepingCleaningResponseOption):
+                person = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
+                clear_active_intention(run, person, reason="room_visit_handled",
+                                       choice_id=choice.pk)
+            elif isinstance(selected, DecisionOption) and selected.id.startswith("leave:"):
+                person = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
+                clear_active_intention(run, person, reason="goal_abandoned",
+                                       choice_id=choice.pk)
             from world.v3.beliefs import persist_applied_scene_beliefs
             persist_applied_scene_beliefs(choice)
             choice.status = V3ChoiceRequest.Status.APPLIED
@@ -1249,6 +1694,10 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 "selected_meal": meal_choice,
                 "restaurant_order_id": order.pk if order is not None else None,
                 "arrival_due_at": order.arrival_due_at if order is not None else None,
+                "water_journey_id": water_journey.pk if water_journey is not None else None,
+                "water_status": water_journey.status if water_journey is not None else None,
+                "water_due_at": ((water_journey.arrival_due_at or water_journey.drink_due_at)
+                                 if water_journey is not None else None),
                 "deferred_until": deferred_until,
             }
             if command_id is not None:
@@ -1325,6 +1774,8 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                     payload={"order_id": order.pk, "hunger_after": str(guest.hunger),
                              "choice_request_id": choice.pk},
                 )
+                clear_active_intention(run, guest, reason="food_eaten",
+                                       choice_id=choice.pk)
                 from world.v3.restaurant import allocate_waiters
 
                 allocate_waiters(run, run.simulation_time)

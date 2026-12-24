@@ -2,13 +2,14 @@
 
 from django.utils import timezone
 
-from world.codex import NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
+from world.codex import INTENTION_DEFINITIONS, NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
 from world.history.event_history import _event_payload
 from world.map_layout import marker_grid_for
 from world.models import (
     V3HousekeepingConsent,
     V3HousekeepingVisit,
     V3RestaurantOrder,
+    V3WaterJourney,
     RunRuntimeLease,
 )
 from world.scenarios.manifest import scenario_manifest_payload
@@ -43,6 +44,20 @@ def serialize_run(run):
         for guest in people:
             if guest.role == "guest" and guest.location_id == visit.obligation.room_id:
                 guest_cleaning_visits[guest.pk] = visit
+    active_water = {
+        journey.person_id: journey
+        for journey in run.v3_water_journeys.filter(
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+        ).select_related("source_location")
+    }
+    latest_water_outcomes = {}
+    for journey in run.v3_water_journeys.filter(
+            status__in=(V3WaterJourney.Status.ARRIVED,
+                        V3WaterJourney.Status.COMPLETE,
+                        V3WaterJourney.Status.INTERRUPTED,
+                        V3WaterJourney.Status.FAILED),
+    ).select_related("source_location").order_by("person_id", "-completed_at", "-pk"):
+        latest_water_outcomes.setdefault(journey.person_id, journey)
     locations = list(run.locations.order_by("floor", "y", "x", "code"))
     occupants = {}
     for person in people:
@@ -101,7 +116,8 @@ def serialize_run(run):
                       for field, pressure in NEED_MODEL_FIELDS.items()},
             "conditions": person.conditions,
             "party_code": person.party_code or None,
-            "intention_label": None,
+            "intention_label": (INTENTION_DEFINITIONS[person.intention].label
+                                if person.intention in INTENTION_DEFINITIONS else None),
         }
         if person.job_code:
             definition = STAFF_JOB_DEFINITIONS[person.job_code]
@@ -112,6 +128,26 @@ def serialize_run(run):
         assignment = getattr(person, "v3_room_assignment", None)
         if assignment is not None:
             item["personal_room_code"] = assignment.room.code
+        water_journey = active_water.get(person.pk)
+        if water_journey is not None:
+            deadline = water_journey.arrival_due_at or water_journey.drink_due_at
+            item["water_journey"] = {
+                "id": water_journey.pk,
+                "status": water_journey.status,
+                "source_location_code": water_journey.source_location.code,
+                "started_at": water_journey.started_at,
+                "deadline_at": deadline,
+                "remaining_seconds": (max(0, deadline - run.simulation_time)
+                                      if deadline is not None else 0),
+            }
+        latest_water = latest_water_outcomes.get(person.pk)
+        if latest_water is not None:
+            item["latest_water_outcome"] = {
+                "journey_id": latest_water.pk,
+                "status": latest_water.status,
+                "source_location_code": latest_water.source_location.code,
+                "completed_at": latest_water.completed_at,
+            }
         consent = access_requests.get(person.pk)
         visit = active_visits.get(person.pk)
         occupant_visit = guest_cleaning_visits.get(person.pk)

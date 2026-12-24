@@ -10,9 +10,8 @@ from world.v3.choices import (
     freeze_cook_choice, freeze_guest_choice, freeze_ready_meal_choice,
     freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
-    next_choice_available,
+    next_choice_available, eligible_cook_for_run,
 )
-from world.v3.hotel import cook_is_available
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
 from world.v3.sleep import sleep_choice_due, sleep_route_available
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
@@ -141,6 +140,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     if runtime.next_person_fatigue_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_person_fatigue_due_at)
                         if due is not None])
+    if runtime.next_person_thirst_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_person_thirst_due_at)
+                        if due is not None])
+    if runtime.next_water_journey_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_water_journey_due_at)
+                        if due is not None])
     if runtime.next_sleep_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_sleep_due_at)
                         if due is not None])
@@ -171,11 +176,7 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         source_revision=run.revision,
     ).order_by("created_at", "person__code").first()
     if choice is None:
-        cooks = Person.objects.filter(
-            run=run, role=Person.Role.STAFF, job_code="cook", location__code="kitchen",
-        ).select_related("location").order_by("code")
-        cook = next((person for person in cooks
-                     if cook_is_available(person.staff_schedule_code, run.simulation_time)), None)
+        cook = eligible_cook_for_run(run)
         if cook is None:
             raise DecisionError("no_eligible_cook", "There is no on-duty cook in the kitchen")
         choice = freeze_cook_choice(run.pk, cook.pk)
@@ -221,7 +222,10 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         if wait_order is not None:
             from world.v3.choices import freeze_restaurant_wait_choice
 
-            choice = freeze_restaurant_wait_choice(run.pk, wait_order.pk)
+            choice = freeze_restaurant_wait_choice(
+                run.pk, wait_order.pk, owner_id=owner_id,
+                fencing_generation=fencing_generation,
+            )
     if choice is None:
         pending_staff = V3ChoiceRequest.objects.filter(
             run=run, person__role=Person.Role.STAFF,
@@ -229,7 +233,12 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             source_revision=run.revision,
         ).order_by("created_at", "person__code")
         choice = next((candidate for candidate in pending_staff
-                       if any(item.get("kind") in {"sleep_choice", "pressure_deferral"}
+                       if candidate.packet.get("decision_envelope", {}).get("phase")
+                       == "intention"
+                       or any(item.get("kind") in {
+                                  "sleep_choice", "pressure_deferral", "local_pressure_action",
+                                  "travel_to_water", "restaurant_consume_choice",
+                              }
                               for item in candidate.packet.get("options", ()))), None)
     if choice is None:
         ready_order = V3RestaurantOrder.objects.filter(
@@ -237,7 +246,10 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             person__location__code="restaurant",
         ).order_by("arrival_order", "person__code").first()
         if ready_order is not None:
-            choice = freeze_ready_meal_choice(run.pk, ready_order.person_id)
+            choice = freeze_ready_meal_choice(
+                run.pk, ready_order.person_id, owner_id=owner_id,
+                fencing_generation=fencing_generation,
+            )
     if choice is None:
         guests = Person.objects.filter(
             run=run, role=Person.Role.GUEST, v3_room_assignment__isnull=False,
@@ -245,9 +257,12 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         active_sleepers = set(run.v3_sleep_episodes.filter(
             status__in=("travelling", "sleeping"),
         ).values_list("person_id", flat=True))
+        active_water_people = set(run.v3_water_journeys.filter(
+            status__in=("travelling", "drinking"),
+        ).values_list("active_person_id", flat=True))
 
         guest = next((person for person in guests
-                      if person.pk not in active_sleepers
+                      if person.pk not in active_sleepers and person.pk not in active_water_people
                       and _guest_choice_due(person, run)
                       and (_guest_can_stop_cleaning(person, run)
                            or not V3RestaurantOrder.objects.filter(
@@ -267,9 +282,15 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                           if staff_personal_choice_due(person, run.simulation_time)), None)
             if staff is None:
                 return None
-            choice = freeze_staff_personal_choice(run.pk, staff.pk)
+            choice = freeze_staff_personal_choice(
+                run.pk, staff.pk, owner_id=owner_id,
+                fencing_generation=fencing_generation,
+            )
         else:
-            choice = freeze_guest_choice(run.pk, guest.pk)
+            choice = freeze_guest_choice(
+                run.pk, guest.pk, owner_id=owner_id,
+                fencing_generation=fencing_generation,
+            )
     resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id, fencing_generation=fencing_generation)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
     is_consumption = any(
@@ -319,18 +340,29 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     sync_housekeeping_timers(runtime, current_run)
     sync_person_hunger_timers(runtime, current_run)
     from world.v3.sleep import sync_person_fatigue_timers
+    from world.v3.thirst import sync_person_thirst_timers
     from world.v3.sleep import sync_sleep_timers
     sync_person_fatigue_timers(runtime, current_run)
+    sync_person_thirst_timers(runtime, current_run)
     sync_sleep_timers(runtime, current_run)
+    from world.v3.water import sync_water_timers
+    sync_water_timers(runtime, current_run)
     return runtime, result
 
 
 def _guest_choice_due(person: Person, run: Run) -> bool:
+    if run.v3_water_journeys.filter(
+            active_person=person, status__in=("travelling", "drinking"),
+    ).exists():
+        return False
     if (person.location_id == person.v3_room_assignment.room_id
             and guest_hunger_choice_due(person, run.simulation_time)):
         return True
     if (sleep_choice_due(person, run.simulation_time)
             and sleep_route_available(person)):
+        return True
+    from world.v3.choices import _water_options
+    if _water_options(run, person)[0]:
         return True
     return _guest_can_stop_cleaning(person, run)
 
@@ -362,6 +394,9 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                         V3HousekeepingVisit.Status.CLEANING,
                         V3HousekeepingVisit.Status.EXITING),
         ).values_list("housekeeper_id", flat=True))
+        active_owners.update(run.v3_water_journeys.filter(
+            status__in=("travelling", "drinking"),
+        ).values_list("active_person_id", flat=True))
         housekeeper = next((person for person in staff if person.pk not in active_owners
                             and housekeeper_is_available(person.staff_schedule_code,
                                                          run.simulation_time)), None)

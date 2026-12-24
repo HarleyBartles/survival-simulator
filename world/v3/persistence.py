@@ -9,21 +9,27 @@ from django.db.models import Q
 from django.utils import timezone
 
 from world.codex import PressureName, StaffJobName, StaffScheduleName
-from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
+from world.models import (
+    Connection, Evidence, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment,
+)
 from world.models import (
     RunCommand,
     V3HousekeepingObligation,
     V3HousekeepingVisit,
     V3RestaurantOrder,
     V3SleepEpisode,
+    V3WaterJourney,
 )
+from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     assert_run_lease_locked,
     complete_run_command_locked,
 )
 from world.scenarios.catalog import resolve_scenario
-from world.scenarios.manifest import scenario_manifest_for_preset
+from world.scenarios.manifest import (
+    run_supports_first_hotel_hydration, scenario_manifest_for_preset,
+)
 from world.v3.boundary import BoundaryOutcome
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
 from world.v3.runtime import RunIdentity, RunRuntime
@@ -34,6 +40,7 @@ from world.v3.hunger import (
 from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
 )
+from world.v3.thirst import grow_thirst, next_person_thirst_boundary
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,8 @@ class RuntimeSnapshot:
     housekeeping_timers: tuple[tuple[int, str, int], ...]
     hunger_timers: tuple[tuple[int, int], ...]
     fatigue_timers: tuple[tuple[int, int], ...]
+    thirst_timers: tuple[tuple[int, int], ...]
+    water_timers: tuple[tuple[int, int], ...]
     sleep_timers: tuple[tuple[int, int], ...]
 
 
@@ -93,6 +102,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
     ).values_list("person_id", flat=True))
     hunger_timers = []
     fatigue_timers = []
+    thirst_timers = []
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
@@ -109,6 +119,10 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
             due_at = next_person_fatigue_boundary(person, run.simulation_time)
             if due_at is not None and due_at > run.simulation_time:
                 fatigue_timers.append((person.pk, due_at))
+        if person.pk not in active_sleepers and person.thirst_growth_per_hour is not None:
+            due_at = next_person_thirst_boundary(person, run.simulation_time)
+            if due_at is not None and due_at > run.simulation_time:
+                thirst_timers.append((person.pk, due_at))
     sleep_timers = []
     for episode_id, status, arrival_due_at, wake_due_at in run.v3_sleep_episodes.filter(
             status__in=("travelling", "sleeping"),
@@ -117,6 +131,15 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         if due_at is None:
             raise ValueError("active sleep episode is missing its durable deadline")
         sleep_timers.append((episode_id, due_at))
+    water_timers = []
+    for journey_id, status, arrival_due_at, drink_due_at in run.v3_water_journeys.filter(
+            status__in=(V3WaterJourney.Status.TRAVELLING,
+                        V3WaterJourney.Status.DRINKING),
+    ).values_list("pk", "status", "arrival_due_at", "drink_due_at"):
+        due_at = arrival_due_at if status == V3WaterJourney.Status.TRAVELLING else drink_due_at
+        if due_at is None:
+            raise ValueError("active water journey is missing its durable deadline")
+        water_timers.append((journey_id, due_at))
     housekeeping_timers = []
     for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at, exit_due_at in (
             run.v3_housekeeping_visits.filter(
@@ -145,6 +168,8 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         housekeeping_timers=tuple(sorted(housekeeping_timers)),
         hunger_timers=tuple(sorted(hunger_timers)),
         fatigue_timers=tuple(sorted(fatigue_timers)),
+        thirst_timers=tuple(sorted(thirst_timers)),
+        water_timers=tuple(sorted(water_timers)),
         sleep_timers=tuple(sorted(sleep_timers)),
     )
 
@@ -178,6 +203,9 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         runtime.schedule_person_hunger(person_id, due_at)
     for person_id, due_at in snapshot.fatigue_timers:
         runtime.schedule_person_fatigue(person_id, due_at)
+    for person_id, due_at in snapshot.thirst_timers:
+        runtime.schedule_person_thirst(person_id, due_at)
+    runtime.replace_water_journey_timers(dict(snapshot.water_timers))
     runtime.replace_sleep_timers(dict(snapshot.sleep_timers))
     if not runtime_snapshot_is_current(
             snapshot, owner_id=owner_id, fencing_generation=fencing_generation):
@@ -214,29 +242,41 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         seed=settings.seed,
         bootstrap_ruleset="v3.declared_hotel.v1",
     )
+    hydration_enabled = run_supports_first_hotel_hydration(run)
+    thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
+                     if hydration_enabled else {})
+
+    def offered_activities(*activities: str) -> list[str]:
+        return [*activities, "drink_water"] if hydration_enabled else list(activities)
+
     locations = {
         "lobby": Location.objects.create(
             run=run, code="lobby", name="Lobby", x=0, y=0,
-            activities=["rest"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+            activities=offered_activities("rest"), capacities={}, access_roles=[],
+            known_to_roles=["guest", "staff"],
         ),
         "restaurant": Location.objects.create(
             run=run, code="restaurant", name="Restaurant", x=100, y=0,
-            activities=["eat"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+            activities=offered_activities("eat"), capacities={}, access_roles=[],
+            known_to_roles=["guest", "staff"],
         ),
         "kitchen": Location.objects.create(
             run=run, code="kitchen", name="Kitchen", x=200, y=0,
-            activities=["prepare_meal"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+            activities=offered_activities("prepare_meal"), capacities={},
+            access_roles=["staff"], known_to_roles=["staff"],
         ),
         "staffroom": Location.objects.create(
             run=run, code="staffroom", name="Staffroom", x=0, y=100,
-            activities=["sleep"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+            activities=offered_activities("sleep"), capacities={}, access_roles=["staff"],
+            known_to_roles=["staff"],
         ),
     }
     for index in range(1, start.guest_count + 1):
         code = f"room-{index:03d}"
         locations[code] = Location.objects.create(
             run=run, code=code, name=f"Guest room {index}", x=index * 10, y=200,
-            activities=["sleep"], capacities={}, access_roles=["guest", "staff"],
+            activities=offered_activities("sleep"), capacities={},
+            access_roles=["guest", "staff"],
             known_to_roles=["guest", "staff"],
         )
     for origin, destination in combinations(locations.values(), 2):
@@ -249,6 +289,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         job_code=StaffJobName.HOTEL_MANAGER.value,
         staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
         age=40, gender="unspecified", location=locations["lobby"],
+        **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
     head_chef = Person.objects.create(
@@ -256,6 +297,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         job_code=StaffJobName.HEAD_CHEF.value,
         staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
         supervisor=manager, age=40, gender="unspecified", location=locations["kitchen"],
+        **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-head-chef"),
     )
     for index in range(1, start.guest_count + 1):
@@ -272,6 +314,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             fatigue_tolerance=fatigue_profile.tolerance,
             fatigue_recovery_seconds=fatigue_profile.recovery_seconds,
             fatigue_growth_remainder=0,
+            **thirst_fields,
         )
         V3GuestRoomAssignment.objects.create(
             run=run, person=guest, room=room, assigned_at=start.start_time,
@@ -285,6 +328,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
             staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
             supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+            **thirst_fields,
             **_staff_pressure_fields(settings.seed, f"housekeeper-{index:03d}"),
         )
     cook_schedules = list(COOK_ROTA)
@@ -300,11 +344,46 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
             supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
+            **thirst_fields,
             **_staff_pressure_fields(settings.seed, f"cook-{index:03d}"),
         )
+    if hydration_enabled:
+        _seed_scenario_water_source_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
+
+
+def _seed_scenario_water_source_knowledge(run: Run) -> None:
+    """Persist each owner's declared first-hotel source knowledge at Run start."""
+    from world.v3.events import append_event
+
+    locations = list(run.locations.order_by("code"))
+    for person in run.people.order_by("code"):
+        sources = [
+            location for location in locations
+            if "drink_water" in location.activities and person.role in location.known_to_roles
+        ]
+        if not sources:
+            continue
+        source_codes = [location.code for location in sources]
+        event = append_event(
+            run, "v3.scenario.water_sources_known", at=run.simulation_time,
+            person_id=person.pk, actors=(person.code,), location_id=person.location_id,
+            payload={"source_location_codes": source_codes, "definition_version": "2"},
+        )
+        Evidence.objects.bulk_create([
+            Evidence(
+                run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
+                subject_code=location.code,
+                predicate=EvidencePredicate.WATER_SOURCE_OFFERED.value,
+                value=True, kind=EvidenceKind.GENERATED.value,
+                source="first_hotel_definition_v2",
+                learned_at=run.simulation_time, effective_at=run.simulation_time,
+                event=event,
+            )
+            for location in sources
+        ])
 
 
 def _staff_pressure_fields(seed: int, person_code: str) -> dict:
@@ -364,6 +443,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     due_housekeeping = runtime.take_due_housekeeping(at)
     due_hunger = runtime.take_due_person_hunger(at)
     due_fatigue = runtime.take_due_person_fatigue(at)
+    due_thirst = runtime.take_due_person_thirst(at)
+    due_water = runtime.take_due_water_journeys(at)
     due_sleep = runtime.take_due_sleep(at)
     attended = set(attended_order_ids)
     try:
@@ -391,6 +472,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 raise ValueError("v3 boundary cannot pass the Run observation end")
             _grow_person_hunger(run, at - run.simulation_time, at)
             _grow_person_fatigue(run, at - run.simulation_time, at)
+            _grow_person_thirst(run, at - run.simulation_time)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -489,6 +571,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     visit = finish_housekeeper_exit(visit_id, at)
                 settled_housekeeping.append({"visit_id": visit.pk, "phase": phase,
                                              "status": visit.status})
+            from world.v3.water import settle_water_journey
+            settled_water = []
+            for journey_id in due_water:
+                journey = settle_water_journey(journey_id, at=at)
+                settled_water.append({"journey_id": journey.pk, "status": journey.status})
             # Sleep boundary helpers verify the committed time. This update is
             # still inside the command transaction and rolls back with effects.
             run.simulation_time = at
@@ -526,8 +613,10 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
+                "settled_water": settled_water,
                 "hunger_boundaries": sorted(due_hunger),
                 "fatigue_boundaries": sorted(due_fatigue),
+                "thirst_boundaries": sorted(due_thirst),
                 "settled_sleep": settled_sleep,
             }
             complete_run_command_locked(
@@ -543,12 +632,16 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         from world.v3.hunger import sync_person_hunger_timers
         from world.v3.restaurant_runtime import sync_restaurant_timers
         from world.v3.sleep import sync_person_fatigue_timers
+        from world.v3.thirst import sync_person_thirst_timers
+        from world.v3.water import sync_water_timers
         from world.v3.sleep import sync_sleep_timers
 
         sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
         sync_housekeeping_timers(runtime, run)
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
+        sync_person_thirst_timers(runtime, Run.objects.get(pk=run_id))
+        sync_water_timers(runtime, Run.objects.get(pk=run_id))
         sync_sleep_timers(runtime, Run.objects.get(pk=run_id))
         return result
     except Exception:
@@ -611,3 +704,19 @@ def _grow_person_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> No
             person.pressure_deferrals = state
             fields.append("pressure_deferrals")
         person.save(update_fields=fields)
+
+
+def _grow_person_thirst(run: Run, elapsed_seconds: int) -> None:
+    """Apply enabled version-2 thirst growth once, including during sleep."""
+    if elapsed_seconds <= 0:
+        return
+    people = Person.objects.select_for_update().filter(
+        run=run, thirst_growth_per_hour__isnull=False,
+    )
+    for person in people.iterator():
+        if person.thirst_growth_remainder is None:
+            raise ValueError("hydration-enabled person is missing its thirst remainder")
+        person.thirst, person.thirst_growth_remainder = grow_thirst(
+            person.thirst, person.thirst_growth_remainder, elapsed_seconds,
+        )
+        person.save(update_fields=["thirst", "thirst_growth_remainder"])

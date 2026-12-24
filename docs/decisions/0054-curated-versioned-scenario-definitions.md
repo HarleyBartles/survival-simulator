@@ -30,7 +30,7 @@ Matched study arms share the common random streams required by their pairing des
 ## Consequences
 
 - Setup metadata and scenario purpose have one typed, reviewable source. The former v2 scenario-configuration endpoint has been removed; the v3 setup endpoint exposes the declared first-hotel identity and effective v3 settings.
-- Existing codes, scenario construction and Run history remain compatible. New v3 `first_hotel` Runs pin definition version `1`; catalog adoption does not reinterpret old Runs.
+- Existing codes, scenario construction and Run history remain compatible. New v3 `first_hotel` Runs pin their catalog definition version. Definition version `2` explicitly offers ordinary water in existing indoor locations and seeds each person's owner-scoped knowledge only for sources known to their role, linked to a baseline scenario event. Version `1` and unversioned Runs retain their existing behavior; catalog adoption does not reinterpret old Runs.
 - Generation-stream changes, richer setup controls and study adoption remain sequenced follow-up work with their own JITs and behavior evidence.
 - Pydantic validates structure, but existing domain validation and database constraints remain authoritative for scenario-specific invariants.
 - Curated code authorship limits runtime flexibility. That is an intentional cost until a concrete product requirement justifies user-authored composition.

@@ -2563,7 +2563,9 @@ class DecisionPacket(TypedModel):
                     raise ValueError("staff table choice requires a known return location from the restaurant")
                 continue
             if isinstance(option, DecisionOption) and option.kind == "travel_to_water":
-                if (option.intention_code != IntentionName.GET_WATER
+                water_intention = (IntentionName.QUENCH_THIRST if self.contract_version >= 40
+                                   else IntentionName.GET_WATER)
+                if (option.intention_code != water_intention
                         or option.water_route[0].origin_location_id != self.person.location_id
                         or option.water_route[-1].destination_location_id != option.target_location_id
                         or option.target_location_id not in self.person.known_location_codes
