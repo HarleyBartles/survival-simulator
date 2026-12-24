@@ -23,4 +23,5 @@ def identity(request):
         "database_name": settings.DATABASES["default"]["NAME"],
         "engine": "simpy",
         "schema": "current",
+        "capabilities": {"v3_run_creation_idempotency": 1},
     })

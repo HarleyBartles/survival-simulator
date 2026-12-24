@@ -5,7 +5,10 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
-from world.codex import ActivityInterruptionContext, DecisionPacket, NormalizedScalar, StaffSupervisor
+from world.codex import (
+    ActivityInterruptionContext, DecisionPacket, GuestCheckInSituation,
+    NormalizedScalar, StaffSupervisor,
+)
 from world.knowledge.contracts import KnownEvidence, KnownUnderstanding, NoticeInterpretationBelief
 
 
@@ -130,6 +133,7 @@ class NarratorInput(ContractModel):
     person: NarratorPerson
     active_intention: StrictStr | None = None
     active_activity: ActivityInterruptionContext | None = None
+    guest_checkin_situation: GuestCheckInSituation | None = None
     evidence: list[KnownEvidence] = Field(max_length=30)
     understanding: list[KnownUnderstanding] = Field(max_length=30)
     notice_beliefs: list[NoticeInterpretationBelief] = Field(max_length=30)
@@ -413,15 +417,18 @@ class NarratorOutput(ContractModel):
 _EVIDENCE_FIELDS = {
     'notice_interpretation': {'text', 'best_understanding', 'uncertainty'},
     'activity_outcome': {'outcome', 'reason_code', 'activity_code', 'target_location_code'},
+    'personal_room_assignment': {'room_code'},
 }
 _PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'provider'}
 _OPTION_FIELDS = {
+    'intention': {'intention_code', 'feasible_action_ids'},
     'restaurant_meal_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'restaurant_consume_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'pressure_deferral': {'pressure', 'review_interval_seconds'},
     'sleep_choice': {'activity_code', 'intention_code', 'setting',
                      'expected_wake_at', 'expected_wake_label', 'travel_seconds'},
     'task': {'action', 'task_code', 'task_status', 'commitment'},
+    'guest_checkin': {'action', 'review_at'},
 }
 
 
@@ -455,12 +462,14 @@ def narrator_input(
         if option.kind == 'pressure_deferral':
             details.pop('review_interval_seconds', None)
         reason = {
+            'intention': option.reason,
             'restaurant_meal_choice': 'Food is available as a response to hunger.',
             'restaurant_consume_choice': 'The prepared meal is available to eat.',
             'pressure_deferral': 'You can wait and reconsider later.',
             'sleep_choice': 'Rest is available in your assigned room.',
             'task': 'This work is available to consider.',
-        }.get(option.kind, 'This is one of the choices available to you.')
+        }.get(option.kind, option.reason if option.kind == 'guest_checkin'
+              else 'This is one of the choices available to you.')
         options.append(NarratorOption(id=option.id, kind=option.kind, label=option.label,
                                       reason=reason, details=details))
 
@@ -499,6 +508,7 @@ def narrator_input(
                               traits=person.traits, conditions=person.conditions),
         active_intention=packet.decision_envelope.active_intention if packet.decision_envelope else None,
         active_activity=packet.active_activity, evidence=evidence,
+        guest_checkin_situation=packet.guest_checkin_situation,
         understanding=packet.known_understanding,
         notice_beliefs=packet.notice_interpretations.beliefs, options=options,
         personal_beliefs=(

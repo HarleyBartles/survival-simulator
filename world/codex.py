@@ -1542,7 +1542,7 @@ STAFF_WORK_DEFINITIONS = {
         completion_outcome="The manager's guest notice was posted at reception.",
     ),
     StaffWorkName.RECEPTION_SERVICE: StaffWorkDefinition(
-        meaning="Answer the first guest question in the reception queue.",
+        meaning="Provide one requested face-to-face reception service.",
         eligible_jobs=(StaffJobName.RECEPTIONIST,),
         target_scope=StaffWorkTargetScopeName.FIXED_LOCATION,
         location_code="reception", duration_seconds=300, review_interval_seconds=900,
@@ -1762,6 +1762,29 @@ class ReceptionServiceWaitOption(TypedModel):
     reason: str
     label: str
     estimated_duration_seconds: Literal[0] = 0
+
+
+class GuestCheckInSituation(TypedModel):
+    desk_status: Literal["available", "busy", "unattended"]
+    request_status: Literal["not_requested", "waiting", "servicing", "paused"]
+    queue_count: StrictInt = Field(ge=0)
+    wait_deadline: StrictInt | None = Field(default=None, ge=0)
+
+
+class GuestCheckInOption(TypedModel):
+    id: StrictStr
+    kind: Literal["guest_checkin"]
+    action: Literal["request", "defer"]
+    review_at: StrictInt | None = Field(default=None, ge=0)
+    reason: StrictStr
+    label: StrictStr
+    estimated_duration_seconds: Literal[0] = 0
+
+    @model_validator(mode="after")
+    def defer_has_a_review_boundary(self):
+        if (self.action == "defer") != (self.review_at is not None):
+            raise ValueError("check-in deferral must name its review boundary")
+        return self
 
 
 MEAL_SEAT_WAIT_POLICY = MealSeatWaitPolicy(minimum_seconds=300, maximum_seconds=1_800)
@@ -2371,6 +2394,7 @@ class DecisionPacket(TypedModel):
     meal_seat_wait: MealSeatWaitContext | None = None
     reception_inquiry_need: ReceptionInquiryNeedContext | None = None
     reception_service_wait: ReceptionServiceWaitContext | None = None
+    guest_checkin_situation: GuestCheckInSituation | None = None
     staff_room_offer: StaffRoomOfferContext | None = None
     staff_room_coallocation: StaffRoomCoallocationContext | None = None
     staff_room_coallocation_outcomes: list[StaffRoomCoallocationOutcome] = Field(default_factory=list)
@@ -2403,6 +2427,7 @@ class DecisionPacket(TypedModel):
                   HousekeepingCleaningResponseOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
+                  GuestCheckInOption |
                   StaffRoomReleaseOption | StaffRoomCoallocationOption |
                   StaffAccommodationRequestOption | StaffRoomTimeSharingOption |
                   StaffRoomTimeSharingRequestOption] = Field(
@@ -2774,12 +2799,31 @@ class DecisionPacket(TypedModel):
                         raise ValueError("work acceptance must preserve the frozen activity interruption context")
                 elif option.action in (StaffWorkActionName.RESUME, StaffWorkActionName.RELEASE,
                                        StaffWorkActionName.DEFER):
-                    if (option.task_status != StaffWorkStatusName.PAUSED
-                            or option.owner_person_id != self.person.id):
+                    declines_available_reception = (
+                        option.action == StaffWorkActionName.DEFER
+                        and option.task_code == StaffWorkName.RECEPTION_SERVICE
+                        and option.task_status in (StaffWorkStatusName.AVAILABLE,
+                                                   StaffWorkStatusName.PAUSED)
+                        and option.owner_person_id is None
+                        and option.commitment == StaffWorkCommitmentName.VOLUNTARY
+                    )
+                    resumes_handed_off_reception = (
+                        option.action == StaffWorkActionName.RESUME
+                        and option.task_code == StaffWorkName.RECEPTION_SERVICE
+                        and option.task_status == StaffWorkStatusName.PAUSED
+                        and option.owner_person_id is None
+                        and option.commitment == StaffWorkCommitmentName.SHIFT_DUTY
+                        and option.remaining_shift_seconds
+                        == self.person.staff_profile.remaining_shift_seconds
+                    )
+                    if (not declines_available_reception and not resumes_handed_off_reception
+                            and (option.task_status != StaffWorkStatusName.PAUSED
+                                 or option.owner_person_id != self.person.id)):
                         raise ValueError("paused work actions are only valid for the owning person")
                     if option.interrupts_activity is not None:
                         raise ValueError("paused work responses cannot interrupt another activity")
-                    if option.commitment is not None:
+                    if (option.commitment is not None and not declines_available_reception
+                            and not resumes_handed_off_reception):
                         raise ValueError("paused work responses do not carry a new work commitment")
                 else:
                     raise ValueError("unsupported staff work action")
@@ -2885,6 +2929,16 @@ class DecisionPacket(TypedModel):
                         or wait.owner_id != self.person.id
                         or option.request_id != wait.request_id):
                     raise ValueError("reception waiting choices require this guest's own queued request")
+                continue
+            if isinstance(option, GuestCheckInOption):
+                situation = self.guest_checkin_situation
+                if (self.person.role != "guest" or self.person.location_id != "lobby"
+                        or self.person.personal_room_code is not None or situation is None
+                        or situation.request_status in {"waiting", "servicing"}
+                        or (situation.request_status == "paused" and option.action == "request")):
+                    raise ValueError("guest check-in choice must match this unassigned lobby guest")
+                if ((option.action == "defer") != (option.review_at is not None)):
+                    raise ValueError("check-in deferral must match a review time")
                 continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:

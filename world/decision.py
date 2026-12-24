@@ -13,7 +13,7 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, DecisionP
                          NoticeReadOption, TraitName,
                          PressureDeferralOption,
                          RoomVisitAccessOption,
-                         RoomVisitResponseOption, ReceptionInquiryOption,
+                         RoomVisitResponseOption, ReceptionInquiryOption, GuestCheckInOption,
                          HousekeepingCleaningResponseActionName,
                          HousekeepingCleaningResponseOption,
                          StaffRoomOfferOption, StaffAccommodationRequestOption,
@@ -95,6 +95,19 @@ def build_decision_body(packet, model):
                            f"Task action: {option.action.value}",
                            f"Eligible because: {option.reason}",
                            f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+        elif isinstance(option, GuestCheckInOption):
+            description = ["Guest reception: choose whether to request check-in or remain in the lobby.",
+                           option.label, f"Eligible because: {option.reason}"]
+            if option.action == "request":
+                description.append(
+                    "Requesting check-in starts a bounded wait. It does not assign or reveal a room; "
+                    "an eligible Receptionist must separately accept and communicate the assignment."
+                )
+            else:
+                description.append(
+                    f"This leaves the guest in the lobby without requesting service until simulated "
+                    f"second {option.review_at}, when they may reconsider."
+                )
         elif isinstance(option, PressureDeferralOption):
             pressure = packet.pressure_definitions[option.pressure]
             description = [

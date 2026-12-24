@@ -19,6 +19,7 @@ class LocalMcpIdentityApiTests(TestCase):
             "database_name": connection.settings_dict["NAME"],
             "engine": "simpy",
             "schema": "current",
+            "capabilities": {"v3_run_creation_idempotency": 1},
         })
 
     def test_identity_is_not_exposed_to_non_loopback_callers(self):
@@ -154,6 +155,42 @@ class BoundedRunListApiTests(TestCase):
 
 
 class RunCommandLookupByKeyTests(TestCase):
+    def test_v3_creation_reconciliation_checks_payload_and_is_loopback_only(self):
+        payload = {
+            "start": {"code": "first_hotel", "start_time": 64_800,
+                      "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+            "settings": {"seed": 88032},
+        }
+        created = self.client.post(
+            reverse("runs:create-v3"), data=payload, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
+        )
+
+        reconciled = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
+        )
+        changed_payload = {
+            **payload, "settings": {**payload["settings"], "seed": 88033},
+        }
+        conflict = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=changed_payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
+        )
+        hidden_reconcile = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-create-lookup",
+            REMOTE_ADDR="203.0.113.9",
+        )
+
+        self.assertEqual(created.status_code, 201, created.json())
+        self.assertEqual(reconciled.status_code, 200, reconciled.json())
+        self.assertTrue(reconciled.json()["idempotent_replay"])
+        self.assertEqual(reconciled.json()["id"], created.json()["id"])
+        self.assertEqual(conflict.status_code, 409, conflict.json())
+        self.assertEqual(conflict.json()["error"], "idempotency_key_conflict")
+        self.assertEqual(hidden_reconcile.status_code, 404)
+
     def test_command_status_can_be_reconciled_by_idempotency_key(self):
         run = create_run(
             HotelStart("mcp-command-lookup", 0, 1, 4, 1),

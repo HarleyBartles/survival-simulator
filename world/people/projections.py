@@ -14,6 +14,7 @@ from world.people.knowledge_reads import (
     _knowledge,
 )
 from world.people.history_projections import person_detail_history_fields
+from world.reception.projections import guest_check_in_state_for_person
 from world.people.staff_profile_projections import (
     _staff_profile_payload,
     _staff_schedule_projection,
@@ -70,6 +71,7 @@ def serialize_person(run, code, *, bounded_history=False):
         "gender": person.gender,
         "conditions": person.conditions,
         "location": person.location.name,
+        "guest_check_in": guest_check_in_state_for_person(run, person),
         **person_history_fields,
         "intention": person.intention or None,
         "intention_label": (

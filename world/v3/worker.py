@@ -1,16 +1,21 @@
 """V3 actor command handling for one Run owner."""
 
 from world.decision import DecisionError
-from world.models import Person, Run, RunCommand, V3ChoiceRequest, V3HousekeepingVisit, V3RestaurantOrder
+from world.models import (
+    Person, Run, RunCommand, V3ChoiceRequest, V3GuestCheckIn,
+    V3HousekeepingVisit, V3RestaurantOrder,
+)
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.persistence import runtime_from_sql_snapshot
 from world.v3.runtime import RunIdentity, RunRuntime
 from world.v3.choices import (
     apply_cook_choice, apply_guest_choice, apply_ready_meal_choice,
+    apply_guest_checkin_choice, apply_receptionist_checkin_choice,
     freeze_cook_choice, freeze_guest_choice, freeze_ready_meal_choice,
+    freeze_arriving_guest_choice, freeze_receptionist_checkin_choice,
     freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
-    next_choice_available, eligible_cook_for_run,
+    next_choice_available, eligible_cook_for_run, eligible_receptionists_for_checkin,
 )
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
 from world.v3.sleep import sleep_choice_due, sleep_route_available
@@ -117,6 +122,66 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).first()
     if wait_due is not None:
         next_due = min([due for due in (next_due, wait_due) if due is not None])
+    scheduled_arrival_due = run.v3_scheduled_guest_arrivals.filter(
+        status="pending", due_at__gte=run.simulation_time,
+    ).order_by("due_at", "arrival_order").values_list("due_at", flat=True).first()
+    if scheduled_arrival_due is not None:
+        next_due = min([due for due in (next_due, scheduled_arrival_due) if due is not None])
+    checkin_prompt_due = run.v3_scheduled_guest_arrivals.filter(
+        status="arrived", next_checkin_prompt_at__gte=run.simulation_time,
+    ).order_by("next_checkin_prompt_at", "arrival_order").values_list(
+        "next_checkin_prompt_at", flat=True,
+    ).first()
+    if checkin_prompt_due is not None:
+        next_due = min([due for due in (next_due, checkin_prompt_due) if due is not None])
+    for status, patience_deadline, service_due_at, travel_due_at, receptionist_id in (
+        run.v3_guest_checkins.filter(
+            status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
+                        V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
+        ).values_list("status", "patience_deadline", "service_due_at", "travel_due_at",
+                      "receptionist_id")
+    ):
+        if status == V3GuestCheckIn.Status.WAITING:
+            due = patience_deadline
+        elif status == V3GuestCheckIn.Status.PAUSED:
+            due = None
+        elif status == V3GuestCheckIn.Status.TRAVELLING:
+            due = travel_due_at
+        else:
+            due = service_due_at
+            receptionist = Person.objects.get(pk=receptionist_id)
+            from world.codex import StaffDutyStateName, staff_duty_context
+            schedule, duty, remaining = staff_duty_context(
+                receptionist.staff_schedule_code, run.simulation_time,
+            )
+            if duty != StaffDutyStateName.OFF_SHIFT and remaining:
+                shift_end = run.simulation_time + remaining
+                due = min(due, shift_end)
+                if duty == StaffDutyStateName.ON_SHIFT:
+                    clock_time = run.simulation_time % 86_400
+                    seconds_to_break = (
+                        schedule.break_start_seconds - clock_time
+                    ) % 86_400
+                    if seconds_to_break:
+                        due = min(due, run.simulation_time + seconds_to_break)
+        if due is not None:
+            next_due = min([value for value in (next_due, due)
+                            if value is not None])
+    if run.v3_guest_checkins.filter(
+            status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED),
+    ).exists() and not run.v3_guest_checkins.filter(
+            status=V3GuestCheckIn.Status.SERVICING,
+    ).exists():
+        from world.codex import StaffDutyStateName, next_staff_shift_start, staff_duty_context
+        for receptionist in run.people.filter(job_code="receptionist").only(
+                "staff_schedule_code"):
+            _, duty, _ = staff_duty_context(receptionist.staff_schedule_code, run.simulation_time)
+            if duty == StaffDutyStateName.OFF_SHIFT:
+                shift_start = next_staff_shift_start(
+                    receptionist.staff_schedule_code, run.simulation_time,
+                )
+                next_due = min([value for value in (next_due, shift_start)
+                                if value is not None])
     housekeeping_due = [
         V3HousekeepingVisit.objects.filter(
             run=run, status=V3HousekeepingVisit.Status.TRAVELLING,
@@ -209,12 +274,38 @@ def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                       fencing_generation, command_id: int):
-    """Resolve one hungry guest's intention choice and start its travel timer."""
+    """Resolve one guest's due personal action, arrival, or reception choice."""
     choice = V3ChoiceRequest.objects.filter(
         run=run, person__role=Person.Role.GUEST,
         status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
         source_revision=run.revision,
     ).order_by("created_at", "person__code").first()
+    if choice is None:
+        from world.models import V3ScheduledGuestArrival
+        from world.scenarios.manifest import run_supports_first_hotel_checkin
+        if run_supports_first_hotel_checkin(run):
+            arrivals = V3ScheduledGuestArrival.objects.filter(
+                run=run, status=V3ScheduledGuestArrival.Status.ARRIVED,
+                person__v3_room_assignment__isnull=True,
+            ).select_related("person", "person__location").order_by("arrival_order")
+            active_guest_ids = set(V3GuestCheckIn.objects.filter(
+                run=run,
+                status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
+                            V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
+            ).values_list("guest_id", flat=True))
+            active_water_guest_ids = set(run.v3_water_journeys.filter(
+                status__in=("travelling", "drinking"),
+            ).values_list("active_person_id", flat=True))
+            arrival = next((item for item in arrivals
+                            if item.person_id not in active_guest_ids
+                            and item.person_id not in active_water_guest_ids
+                            and (item.next_checkin_prompt_at is None
+                                 or item.next_checkin_prompt_at <= run.simulation_time)), None)
+            if arrival is not None:
+                choice = freeze_arriving_guest_choice(
+                    run.pk, arrival.person_id, owner_id=owner_id,
+                    fencing_generation=fencing_generation,
+                )
     if choice is None:
         wait_order = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE,
@@ -260,9 +351,13 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         active_water_people = set(run.v3_water_journeys.filter(
             status__in=("travelling", "drinking"),
         ).values_list("active_person_id", flat=True))
+        active_checkin_guests = set(run.v3_guest_checkins.filter(
+            status__in=(V3GuestCheckIn.Status.SERVICING, V3GuestCheckIn.Status.TRAVELLING),
+        ).values_list("guest_id", flat=True))
 
         guest = next((person for person in guests
                       if person.pk not in active_sleepers and person.pk not in active_water_people
+                      and person.pk not in active_checkin_guests
                       and _guest_choice_due(person, run)
                       and (_guest_can_stop_cleaning(person, run)
                            or not V3RestaurantOrder.objects.filter(
@@ -293,35 +388,45 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             )
     resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id, fencing_generation=fencing_generation)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
-    is_consumption = any(
-        option.get("id", "").startswith("consume:")
-        for option in resolved.packet.get("options", ())
-    )
-    if is_consumption:
-        applied, order, result = apply_ready_meal_choice(
+    selected_option_id = (resolved.answer or {}).get("answer", {}).get("option_id")
+    selected_option = next((option for option in resolved.packet.get("options", ())
+                            if option.get("id") == selected_option_id), None)
+    is_checkin_choice = selected_option is not None and selected_option.get("kind") == "guest_checkin"
+    if is_checkin_choice:
+        applied, checkin, result = apply_guest_checkin_choice(
             resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
             command_id=command_id,
         )
-    elif any(option.get("id", "").startswith("sleep:")
-             for option in resolved.packet.get("options", ())):
-        selected_id = resolved.answer["answer"]["option_id"]
-        if selected_id.startswith("sleep:"):
-            from world.v3.sleep import apply_sleep_choice
-            applied, episode, result = apply_sleep_choice(
-                resolved.pk, owner_id=owner_id, generation=fencing_generation,
+    else:
+        is_consumption = any(
+            option.get("id", "").startswith("consume:")
+            for option in resolved.packet.get("options", ())
+        )
+        if is_consumption:
+            applied, order, result = apply_ready_meal_choice(
+                resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
                 command_id=command_id,
             )
-            order = None
+        elif any(option.get("id", "").startswith("sleep:")
+                 for option in resolved.packet.get("options", ())):
+            selected_id = resolved.answer["answer"]["option_id"]
+            if selected_id.startswith("sleep:"):
+                from world.v3.sleep import apply_sleep_choice
+                applied, episode, result = apply_sleep_choice(
+                    resolved.pk, owner_id=owner_id, generation=fencing_generation,
+                    command_id=command_id,
+                )
+                order = None
+            else:
+                applied, order, result = apply_guest_choice(
+                    resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+                    command_id=command_id,
+                )
         else:
             applied, order, result = apply_guest_choice(
                 resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
                 command_id=command_id,
             )
-    else:
-        applied, order, result = apply_guest_choice(
-            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
-            command_id=command_id,
-        )
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
         runtime = runtime_from_sql_snapshot(
             run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
@@ -347,6 +452,79 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     sync_sleep_timers(runtime, current_run)
     from world.v3.water import sync_water_timers
     sync_water_timers(runtime, current_run)
+    return runtime, result
+
+
+def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
+                             fencing_generation, command_id: int):
+    """Resolve one voluntary Receptionist decision for an open check-in."""
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    if not run_supports_first_hotel_checkin(run):
+        return None
+
+    active = V3GuestCheckIn.objects.filter(
+        run=run,
+        status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED),
+    ).exists()
+    service_active = V3GuestCheckIn.objects.filter(
+        run=run, status=V3GuestCheckIn.Status.SERVICING,
+    ).exists()
+    if not active or service_active:
+        return None
+
+    receptionist_choices = V3ChoiceRequest.objects.filter(
+        run=run, person__job_code="receptionist",
+        status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
+        source_revision=run.revision,
+    ).order_by("created_at", "person__code")
+    choice = next((candidate for candidate in receptionist_choices
+                   if any(
+                       option.get("kind") == "task"
+                       and option.get("task_code") == "reception_service"
+                       and option.get("id", "").startswith((
+                           "accept-checkin:", "resume-checkin:",
+                       ))
+                       for option in candidate.packet.get("options", ())
+                   )), None)
+    if choice is None:
+        receptionist = next(iter(eligible_receptionists_for_checkin(run)), None)
+        if receptionist is None:
+            return None
+        choice = freeze_receptionist_checkin_choice(
+            run.pk, receptionist.pk, owner_id=owner_id,
+            fencing_generation=fencing_generation,
+        )
+
+    resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id,
+                                      fencing_generation=fencing_generation)
+                if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
+    _, checkin, result = apply_receptionist_checkin_choice(
+        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+        command_id=command_id,
+    )
+    if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
+        runtime = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+        )
+    else:
+        runtime.identity = RunIdentity(
+            run.pk, result["revision"], str(owner_id), fencing_generation,
+            result["decision_state_version"],
+        )
+    from world.v3.restaurant_runtime import sync_restaurant_timers
+    from world.v3.housekeeping import sync_housekeeping_timers
+    from world.v3.sleep import sync_person_fatigue_timers
+    from world.v3.thirst import sync_person_thirst_timers
+    from world.v3.water import sync_water_timers
+    current_run = Run.objects.get(pk=run.pk)
+    sync_restaurant_timers(runtime, current_run)
+    sync_housekeeping_timers(runtime, current_run)
+    sync_person_hunger_timers(runtime, current_run)
+    sync_person_fatigue_timers(runtime, current_run)
+    sync_person_thirst_timers(runtime, current_run)
+    sync_water_timers(runtime, current_run)
+    from world.v3.sleep import sync_sleep_timers
+    sync_sleep_timers(runtime, current_run)
     return runtime, result
 
 

@@ -116,6 +116,36 @@ function PersonDetailHarness(props: typeof pageProps) {
   return <SimulationPage {...props} selectedPersonDetail={currentDetail} updatePersonDetail={setCurrentDetail} />
 }
 
+function GuestCheckInHarness({ state }: {
+  state: NonNullable<PersonDetail['guest_check_in']>
+}) {
+  const [currentDetail, setCurrentDetail] = useState<PersonDetail | null>({ ...detail, guest_check_in: state })
+  const v3Run = { ...run, execution_version: 'v3' } as SimulationRun
+  return <SimulationPage {...pageProps} run={v3Run} selectedPersonDetail={currentDetail}
+    updatePersonDetail={setCurrentDetail} />
+}
+
+test('person panel shows the selected guest check-in phase and boundary', () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <GuestCheckInHarness state={{ status: 'waiting', wait_deadline: 900 }} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText('Arrival and check-in')).toBeInTheDocument()
+  expect(screen.getByText('Waiting for reception')).toBeInTheDocument()
+  expect(screen.getByText('Patience deadline · Day 1 · 00:15:00')).toBeInTheDocument()
+})
+
+test('paused check-in does not display its expired patience deadline as a live boundary', () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <GuestCheckInHarness state={{ status: 'paused' }} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText('Check-in paused')).toBeInTheDocument()
+  expect(screen.queryByText(/Boundary ·/)).not.toBeInTheDocument()
+})
+
 test('person panel reports the active water journey deadline and source', () => {
   const waterPerson = {
     ...person,

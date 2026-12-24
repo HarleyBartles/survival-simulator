@@ -152,11 +152,46 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/V3RunSetup' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+  /api/runs/v3/by-idempotency-key/:
+    description: Loopback-only durable Run creation lookup for ambiguous local MCP requests.
+    x-local-only: true
+    x-authentication: none
+    post:
+      operationId: reconcileV3RunCreationByIdempotencyKey
+      summary: Verify that an ambiguous creation key belongs to this effective configuration
+      description: Read-only and loopback-only. The payload is validated through the same application contract as Run creation.
+      x-csrf-exempt: true
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/V3RunCreateRequest' }
+      responses:
+        '200':
+          description: Existing Run matches the effective request payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/V3RunCreationReceipt' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DomainConflict' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
   /api/runs/v3/:
     post:
       operationId: createV3Run
       summary: Create a declared first-hotel Run
       x-csrf-exempt: true
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Stable key for retrying this exact effective configuration. Reuse with changed configuration returns 409.
+          schema: { type: string, minLength: 1, maxLength: 128 }
       requestBody:
         required: true
         content:
@@ -164,10 +199,15 @@ paths:
             schema: { $ref: '#/components/schemas/V3RunCreateRequest' }
       responses:
         '201':
-          description: Created v3 Run and initial serialized state.
+          description: Created v3 Run; no worker or provider is started.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/V3Run' }
+              schema: { $ref: '#/components/schemas/V3RunCreationReceipt' }
+        '200':
+          description: Existing Run returned for a matching idempotency key and configuration.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/V3RunCreationReceipt' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '409': { $ref: '#/components/responses/DomainConflict' }
         '502': { $ref: '#/components/responses/ProviderFailure' }
@@ -557,12 +597,18 @@ components:
   schemas:
     McpIdentity:
       type: object
-      required: [service, database_name, engine, schema]
+      required: [service, database_name, engine, schema, capabilities]
       properties:
         service: { type: string, const: survival-simulator }
         database_name: { type: string, minLength: 1 }
         engine: { type: string, const: simpy }
         schema: { type: string, const: current }
+        capabilities:
+          type: object
+          required: [v3_run_creation_idempotency]
+          properties:
+            v3_run_creation_idempotency: { type: integer, const: 1 }
+          additionalProperties: false
       additionalProperties: false
     McpRunSummary:
       type: object
@@ -749,24 +795,45 @@ components:
       additionalProperties: false
     V3RunSetup:
       type: object
-      required: [schema_version, scenario, start, guest_count_options, settings]
+      required: [schema_version, scenario, start, arrival_policy, guest_count_options, settings]
       properties:
-        schema_version: { type: integer, const: 2 }
+        schema_version: { type: integer, const: 3 }
         scenario:
           type: object
           required: [code, label, version]
           properties:
             code: { type: string, const: first_hotel }
             label: { type: string, const: First hotel }
-            version: { type: string, const: '2' }
+            version: { type: string, const: '4' }
           additionalProperties: false
         start:
           type: object
-          required: [start_time, cook_count, housekeeper_count]
+          required: [start_time, cook_count, housekeeper_count, receptionist_count]
           properties:
             start_time: { type: integer, const: 64800 }
             cook_count: { type: integer, const: 4 }
             housekeeper_count: { type: integer, const: 2 }
+            receptionist_count: { type: integer, const: 3 }
+          additionalProperties: false
+        arrival_policy:
+          type: object
+          required: [seconds_after_start_by_guest_code, arrivals_by_guest_count]
+          properties:
+            seconds_after_start_by_guest_code:
+              type: object
+              required: [guest-001, guest-002]
+              properties:
+                guest-001: { type: integer, const: 1800 }
+                guest-002: { type: integer, const: 2700 }
+              additionalProperties: false
+            arrivals_by_guest_count:
+              type: object
+              required: ['1', '4', '12']
+              properties:
+                '1': { type: integer, const: 0 }
+                '4': { type: integer, const: 2 }
+                '12': { type: integer, const: 2 }
+              additionalProperties: false
           additionalProperties: false
         guest_count_options:
           type: array
@@ -819,7 +886,8 @@ components:
       type: object
       required: [id, execution_version, scenario, scenario_manifest, status, simulation_time, clock, seed,
                  bootstrap_ruleset, provider, day, revision, available_person_choice, counts, pending_decisions,
-                 people, locations, connections, events, meal_service]
+                 people, locations, connections, events, meal_service, guest_counts,
+                 reception_service]
       properties:
         id: { type: integer }
         execution_version: { type: string, const: v3 }
@@ -839,6 +907,14 @@ components:
         revision: { type: integer, minimum: 0 }
         available_person_choice: { type: boolean }
         counts: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+        guest_counts:
+          type: object
+          required: [expected, present, pending_arrivals]
+          properties:
+            expected: { type: integer, minimum: 0 }
+            present: { type: integer, minimum: 0 }
+            pending_arrivals: { type: integer, minimum: 0 }
+          additionalProperties: false
         pending_decisions: { type: array, items: { type: object, additionalProperties: true } }
         people:
           type: array
@@ -870,7 +946,38 @@ components:
         connections: { type: array, items: { type: object, additionalProperties: true } }
         events: { type: array, items: { type: object, additionalProperties: true } }
         meal_service: { type: object, additionalProperties: true }
+        reception_service:
+          type: object
+          required: [capacity, service_seconds, requests, queued, in_service, guest_check_in]
+          properties:
+            capacity: { type: integer, minimum: 1 }
+            service_seconds: { type: integer, minimum: 1 }
+            requests: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+            queued: { type: integer, minimum: 0 }
+            in_service: { type: integer, minimum: 0 }
+            guest_check_in:
+              type: object
+              required: [scheduled, arrived, waiting, servicing, paused, travelling, checked_in]
+              properties:
+                scheduled: { type: integer, minimum: 0 }
+                arrived: { type: integer, minimum: 0 }
+                waiting: { type: integer, minimum: 0 }
+                servicing: { type: integer, minimum: 0 }
+                paused: { type: integer, minimum: 0 }
+                travelling: { type: integer, minimum: 0 }
+                checked_in: { type: integer, minimum: 0 }
+              additionalProperties: false
+          additionalProperties: true
       additionalProperties: true
+    V3RunCreationReceipt:
+      allOf:
+        - { $ref: '#/components/schemas/V3Run' }
+        - type: object
+          required: [configuration]
+          properties:
+            configuration: { type: object }
+            idempotent_replay: { type: boolean }
+          additionalProperties: true
     SimulationRun:
       type: object
       required: [id, scenario, scenario_manifest, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds, reception_service]
@@ -977,6 +1084,18 @@ components:
             requests: { type: object, additionalProperties: { type: integer, minimum: 0 } }
             queued: { type: integer, minimum: 0 }
             in_service: { type: integer, minimum: 0 }
+            guest_check_in:
+              type: object
+              required: [scheduled, arrived, waiting, servicing, paused, travelling, checked_in]
+              properties:
+                scheduled: { type: integer, minimum: 0 }
+                arrived: { type: integer, minimum: 0 }
+                waiting: { type: integer, minimum: 0 }
+                servicing: { type: integer, minimum: 0 }
+                paused: { type: integer, minimum: 0 }
+                travelling: { type: integer, minimum: 0 }
+                checked_in: { type: integer, minimum: 0 }
+              additionalProperties: false
           additionalProperties: false
       allOf:
         - if:
@@ -1013,6 +1132,17 @@ components:
         needs: { type: object, additionalProperties: { type: number } }
         meal_history: { type: array, items: { type: object, additionalProperties: true } }
         reception_service_history: { type: array, items: { type: object, additionalProperties: true } }
+        guest_check_in:
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [arrived, waiting, servicing, paused, travelling, checked_in, expired] }
+                wait_deadline: { type: integer, minimum: 0 }
+                service_deadline: { type: integer, minimum: 0 }
+                travel_deadline: { type: integer, minimum: 0 }
+              additionalProperties: false
         known_understanding: { type: array, items: { type: object, additionalProperties: true } }
         known_evidence: { type: array, items: { type: object, additionalProperties: true } }
         pressure_deferrals: { type: object, additionalProperties: { type: object, required: [repeat_count], properties: { repeat_count: { type: integer }, review_at: { type: [integer, 'null'] } }, additionalProperties: false } }
@@ -1023,6 +1153,17 @@ components:
           type: array
           items: { $ref: '#/components/schemas/AvailableDecision' }
         room_visits: { type: array, items: { type: object, additionalProperties: true } }
+        guest_check_in:
+          oneOf:
+            - { type: 'null' }
+            - type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [arrived, waiting, servicing, paused, travelling, checked_in, expired] }
+                wait_deadline: { type: integer, minimum: 0 }
+                service_deadline: { type: integer, minimum: 0 }
+                travel_deadline: { type: integer, minimum: 0 }
+              additionalProperties: false
         history_has_older: { type: object, additionalProperties: { type: boolean } }
         meal_seat_wait: { oneOf: [{ type: 'null' }, { type: object, additionalProperties: true }] }
       additionalProperties: true

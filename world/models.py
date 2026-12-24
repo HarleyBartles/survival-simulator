@@ -49,6 +49,10 @@ class Run(models.Model):
         COMPLETE = "complete", "Complete"
 
     scenario = models.CharField(max_length=120, default="storm_hotel")
+    creation_idempotency_key = models.CharField(
+        max_length=128, null=True, blank=True, unique=True,
+    )
+    creation_payload_hash = models.CharField(max_length=64, null=True, blank=True)
     execution_version = models.CharField(
         max_length=2, choices=ExecutionVersion.choices, default=ExecutionVersion.V2,
     )
@@ -104,6 +108,13 @@ class Run(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=(Q(creation_idempotency_key__isnull=True,
+                             creation_payload_hash__isnull=True)
+                           | Q(creation_idempotency_key__isnull=False,
+                               creation_payload_hash__isnull=False)),
+                name="run_creation_idempotency_pair",
+            ),
             models.CheckConstraint(
                 condition=Q(provider_attempt_contract_version__isnull=True)
                 | Q(provider_attempt_contract_version__in=(1, 2)),
@@ -225,6 +236,120 @@ class V3GuestRoomAssignment(models.Model):
             models.UniqueConstraint(fields=("run", "room"), name="v3_guest_room_single_assignment"),
             models.CheckConstraint(condition=Q(assigned_at__gte=0), name="v3_guest_room_assignment_time_valid"),
         ]
+
+
+class V3ScheduledGuestArrival(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending arrival"
+        ARRIVED = "arrived", "Arrived"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_scheduled_guest_arrivals")
+    person = models.OneToOneField(
+        "Person", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="v3_scheduled_arrival",
+    )
+    guest_code = models.CharField(max_length=80)
+    arrival_order = models.PositiveBigIntegerField()
+    due_at = models.PositiveBigIntegerField()
+    next_checkin_prompt_at = models.PositiveBigIntegerField(null=True, blank=True)
+    profile = models.JSONField()
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    arrived_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "guest_code"), name="v3_scheduled_guest_code_unique"),
+            models.UniqueConstraint(fields=("run", "arrival_order"), name="v3_scheduled_guest_order_unique"),
+            models.CheckConstraint(
+                condition=(Q(status="pending", person__isnull=True, arrived_at__isnull=True)
+                           | Q(status="arrived", person__isnull=False, arrived_at=F("due_at"))),
+                name="v3_scheduled_guest_arrival_status_valid",
+            ),
+        ]
+
+
+class V3GuestCheckIn(models.Model):
+    class Status(models.TextChoices):
+        WAITING = "waiting", "Waiting for reception"
+        SERVICING = "servicing", "Being checked in"
+        PAUSED = "paused", "Check-in paused"
+        TRAVELLING = "travelling", "Travelling to the room"
+        COMPLETE = "complete", "Checked in"
+        EXPIRED = "expired", "Request expired"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_guest_checkins")
+    guest = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_guest_checkins")
+    request_order = models.PositiveBigIntegerField()
+    requested_at = models.PositiveBigIntegerField()
+    patience_deadline = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.WAITING)
+    receptionist = models.ForeignKey(
+        "Person", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="v3_owned_checkins",
+    )
+    reserved_room = models.ForeignKey(
+        "Location", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="v3_checkin_reservations",
+    )
+    service_started_at = models.PositiveBigIntegerField(null=True, blank=True)
+    service_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    remaining_service_seconds = models.PositiveIntegerField(default=300)
+    travel_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+    closed_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "request_order"), name="v3_checkin_order_unique"),
+            models.CheckConstraint(condition=Q(patience_deadline__gt=F("requested_at")),
+                                   name="v3_checkin_patience_after_request"),
+            models.CheckConstraint(
+                condition=(
+                    Q(status="waiting", receptionist__isnull=True, reserved_room__isnull=True,
+                      service_started_at__isnull=True, service_due_at__isnull=True,
+                      travel_due_at__isnull=True, completed_at__isnull=True, closed_at__isnull=True)
+                    | Q(status="servicing", receptionist__isnull=False, reserved_room__isnull=False,
+                        service_started_at__isnull=False, service_due_at__isnull=False,
+                        travel_due_at__isnull=True, completed_at__isnull=True, closed_at__isnull=True)
+                    | Q(status="paused", receptionist__isnull=True, reserved_room__isnull=False,
+                        service_started_at__isnull=False, service_due_at__isnull=True,
+                        remaining_service_seconds__gte=0, travel_due_at__isnull=True,
+                        completed_at__isnull=True, closed_at__isnull=True)
+                    | Q(status="travelling", receptionist__isnull=True, reserved_room__isnull=False,
+                        service_started_at__isnull=False, service_due_at__isnull=True,
+                        travel_due_at__isnull=False, completed_at__isnull=True, closed_at__isnull=True)
+                    | Q(status="complete", receptionist__isnull=True, reserved_room__isnull=False,
+                        service_started_at__isnull=False, service_due_at__isnull=True,
+                        travel_due_at__isnull=True, completed_at__isnull=False, closed_at__isnull=True)
+                    | Q(status="expired", receptionist__isnull=True, reserved_room__isnull=True,
+                        service_started_at__isnull=True, service_due_at__isnull=True,
+                        travel_due_at__isnull=True, completed_at__isnull=True, closed_at__isnull=False)
+                ),
+                name="v3_checkin_times_match_status",
+            ),
+        ]
+
+
+class V3GuestCheckInDeferral(models.Model):
+    """A Receptionist declined one waiting guest request and is not re-prompted for it."""
+
+    checkin = models.ForeignKey(
+        V3GuestCheckIn, on_delete=models.CASCADE, related_name="receptionist_deferrals",
+    )
+    receptionist = models.ForeignKey(
+        "Person", on_delete=models.PROTECT, related_name="v3_declined_checkins",
+    )
+    choice = models.OneToOneField(
+        "V3ChoiceRequest", on_delete=models.PROTECT, related_name="reception_checkin_deferral",
+    )
+    deferred_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=("checkin", "receptionist"), name="v3_checkin_receptionist_once",
+        )]
+        indexes = [models.Index(fields=("receptionist", "deferred_at"),
+                                name="v3_checkin_defer_staff_idx")]
 
 
 class V3RestaurantOrder(models.Model):

@@ -1,6 +1,6 @@
 # Local MCP Run inspection
 
-This runbook configures the stdio MCP adapter for one local Survival Simulator worktree. The adapter only connects to an API that listens on loopback and reports the expected worktree database identity. It does not start Django, a worker, a Run, or a decision provider.
+This runbook configures the stdio MCP adapter for one local Survival Simulator worktree. The adapter only connects to an API that listens on loopback and reports the expected worktree database identity. It does not start Django, a worker, or a decision provider. The `create_run` tool can create a persisted but unstarted Run through the existing API.
 
 ## Requirements
 
@@ -27,6 +27,10 @@ Launch `python -m world.mcp` from the worktree root. The server checks API healt
 - `get_history`: one Run event page or one person's event, activity, or decision page, at most 25 rows per request.
 - `advance_run`: submit one existing advance command with a stable idempotency key. A queued or running result is incomplete.
 - `get_command`: read a durable command receipt and its result after completion.
+- `get_run_setup`: read the current supported v3 scenario, setup defaults and setting choices, plus provider options.
+- `create_run`: create a persisted v3 Run with the required stable idempotency key. Supply the supported guest count and optional setup/provider overrides. The returned receipt contains the real Run ID and effective persisted configuration. Creation does not start execution or invoke a provider.
+
+The MCP host's normal tool approvals and policy still apply. Do not substitute MCP when a tool call is denied. If `create_run` returns `unknown`, retain the same key and effective request. The adapter first reconciles by that key and only repeats the identical API POST under the database-backed idempotency contract. Never generate a new key to resolve an ambiguous response.
 
 If an advance POST times out, the adapter queries the durable receipt by the same idempotency key. If the lookup also cannot determine the result, it returns `status: unknown`; retry only with that same key. The application rejects a conflicting payload for a reused key.
 

@@ -175,6 +175,13 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
   const dutyStateLabel = {
     on_shift: 'On shift', off_shift: 'Off shift', break_available: 'Break window open',
   }[staffSchedule?.duty_state || '']
+  const checkIn = detail?.guest_check_in
+  const checkInLabel = checkIn ? ({
+    arrived: 'Arrived in the lobby', waiting: 'Waiting for reception',
+    servicing: 'Being checked in', paused: 'Check-in paused', travelling: 'Travelling to the assigned room',
+    checked_in: 'Checked in', expired: 'Check-in request expired',
+  }[checkIn.status]) : null
+  const checkInDeadline = checkIn?.wait_deadline ?? checkIn?.service_deadline ?? checkIn?.travel_deadline
 
   return <section className="panel person-panel">
     <div className="panel-heading">
@@ -189,6 +196,14 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
       {person.conditions?.wet && <span className="wet-tag">Wet from the storm</span>}
       <span>{person.location_name}</span>
     </div>
+    {checkIn && <div className="work-task-card guest-checkin-card">
+      <div className="eyebrow">Arrival and check-in</div>
+      <strong>{checkInLabel}</strong>
+      {checkInDeadline !== undefined && <span>
+        {checkIn.status === 'waiting' ? 'Patience deadline' : checkIn.status === 'servicing' ? 'Service due'
+            : checkIn.status === 'travelling' ? 'Room arrival due' : 'Boundary'} · {formatClock(checkInDeadline)}
+      </span>}
+    </div>}
     {staffSchedule && <div className="staff-schedule-card">
       <div className="eyebrow">{staffSchedule.shift_label} · {dutyStateLabel}</div>
       <span>{staffSchedule.break_available ? 'Break window open until' : 'Next break window'} · {formatClock(staffSchedule.break_available
@@ -444,7 +459,9 @@ export default function SimulationPage(props: SimulationPageProps) {
         <section className="main-column">
           <div className="board-heading">
             <div><div className="eyebrow">LIVE FLOOR PLAN</div><h2>Where everyone is</h2></div>
-            <div className="board-meta"><span>{run.counts.people} people</span><span>{activities} in activity</span>
+            <div className="board-meta"><span>{run.guest_counts && run.guest_counts.pending_arrivals > 0
+              ? `${run.guest_counts.present}/${run.guest_counts.expected} guests present · ${run.guest_counts.pending_arrivals} arriving`
+              : `${run.counts.people} people`}</span><span>{activities} in activity</span>
               <select value={floor} onChange={(event) => setFloor(Number(event.target.value))} aria-label="Select hotel floor">
                 {floorOptions(run.locations).map(({ value, label }) =>
                   <option value={value} key={value}>{label}</option>)}
@@ -506,6 +523,9 @@ export default function SimulationPage(props: SimulationPageProps) {
                 <div><strong>{run.reception_service.capacity}</strong><span>desk slots</span></div>
                 <div><strong>{run.reception_service.service_seconds}s</strong><span>service duration</span></div>
               </div>}
+              {run.reception_service?.guest_check_in && <p className="muted">
+                Guest check-in: {run.reception_service.guest_check_in.scheduled} scheduled · {run.reception_service.guest_check_in.arrived} arrived · {run.reception_service.guest_check_in.waiting} waiting · {run.reception_service.guest_check_in.servicing} in service · {run.reception_service.guest_check_in.paused} paused · {run.reception_service.guest_check_in.travelling} travelling · {run.reception_service.guest_check_in.checked_in} checked in
+              </p>}
               <div className="section-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Staff tasks</h2></div>
                 <span className="count-pill">{run.staff_tasks?.length || 0}</span></div>
               {!run.staff_tasks?.length ? <p className="muted">No scheduled work.</p> :

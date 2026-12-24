@@ -12,9 +12,12 @@ from world.models import (
     V3WaterJourney,
     RunRuntimeLease,
 )
-from world.scenarios.manifest import scenario_manifest_payload
+from world.scenarios.manifest import (
+    run_supports_first_hotel_checkin, scenario_manifest_payload,
+)
 from world.time_format import clock_label
 from world.v3.choices import next_choice_available
+from world.reception.projections import reception_service_projection
 
 
 def serialize_run(run):
@@ -126,7 +129,7 @@ def serialize_run(run):
                 "department": definition.department.value,
             }
         assignment = getattr(person, "v3_room_assignment", None)
-        if assignment is not None:
+        if assignment is not None and not run_supports_first_hotel_checkin(run):
             item["personal_room_code"] = assignment.room.code
         water_journey = active_water.get(person.pk)
         if water_journey is not None:
@@ -252,6 +255,14 @@ def serialize_run(run):
         "pending_decisions": [],
         "available_person_choice": next_choice_available(run),
         "people": projected_people,
+        "guest_counts": {
+            "expected": run.v3_configuration.get("start", {}).get("guest_count", len(
+                [person for person in people if person.role == "guest"]
+            )),
+            "present": sum(person.role == "guest" for person in people),
+            "pending_arrivals": run.v3_scheduled_guest_arrivals.filter(status="pending").count(),
+        },
+        "reception_service": reception_service_projection(run),
         "locations": projected_locations,
         "connections": connections,
         "events": [_event_payload(event) for event in events],

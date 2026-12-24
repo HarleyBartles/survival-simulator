@@ -31,6 +31,7 @@ def create_server(api: SimulationApi) -> MCPServer:
         "survival-simulator-local",
         version="0.1.0",
         instructions=("Inspect an explicitly configured local Survival Simulator API. "
+                      "Run creation uses the existing setup contract and does not start a worker or provider. "
                       "Advance commands use the existing Run worker and remain pending until their receipt completes."),
         log_level="WARNING",
     )
@@ -201,6 +202,108 @@ def create_server(api: SimulationApi) -> MCPServer:
                              **receipt})
         except McpApiError as error:
             raise ToolError(str(error)) from error
+
+    @server.tool()
+    async def get_run_setup() -> dict[str, Any]:
+        """Read supported v3 start options, setting defaults, and decision-provider choices."""
+        try:
+            return _checked(await api.get_run_setup())
+        except McpApiError as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
+    async def create_run(
+        idempotency_key: str,
+        guest_count: int,
+        scenario_code: str | None = None,
+        start_time: int | None = None,
+        cook_count: int | None = None,
+        housekeeper_count: int | None = None,
+        provider: str | None = None,
+        meal_preparation_seconds: int | None = None,
+        room_cleaning_seconds: int | None = None,
+        restaurant_tables: int | None = None,
+        seed: int | None = None,
+    ) -> dict[str, Any]:
+        """Create a v3 Run idempotently; this does not start execution or call a provider."""
+        if (not 1 <= len(idempotency_key) <= 128
+                or idempotency_key.strip() != idempotency_key):
+            raise ToolError("invalid_request: idempotency_key must contain 1 to 128 characters")
+        try:
+            contract = await api.get_run_setup()
+            setup = contract["setup"]
+            scenario = scenario_code or setup["scenario"]["code"]
+            provider_code = provider or contract["default_provider"]
+            allowed_providers = {item.get("code") for item in contract["providers"]}
+            if scenario != setup["scenario"]["code"]:
+                raise ToolError("invalid_request: scenario_code is not supported by current setup")
+            if type(guest_count) is not int or guest_count not in setup["guest_count_options"]:
+                raise ToolError("invalid_request: guest_count is not supported by current setup")
+            if provider_code not in allowed_providers:
+                raise ToolError("invalid_request: provider is not supported by the decision-provider catalog")
+
+            start_defaults = setup["start"]
+            settings_defaults = setup["settings"]
+            meal_seconds = (meal_preparation_seconds
+                            if meal_preparation_seconds is not None
+                            else settings_defaults["meal_preparation_seconds"]["default"])
+            cleaning_seconds = (room_cleaning_seconds
+                                if room_cleaning_seconds is not None
+                                else settings_defaults["room_cleaning_seconds"]["default"])
+            if meal_seconds not in settings_defaults["meal_preparation_seconds"]["options"]:
+                raise ToolError("invalid_request: meal_preparation_seconds is not a supported setup option")
+            if cleaning_seconds not in settings_defaults["room_cleaning_seconds"]["options"]:
+                raise ToolError("invalid_request: room_cleaning_seconds is not a supported setup option")
+
+            start = {
+                "code": scenario,
+                "start_time": start_defaults["start_time"] if start_time is None else start_time,
+                "guest_count": guest_count,
+                "cook_count": start_defaults["cook_count"] if cook_count is None else cook_count,
+                "housekeeper_count": (start_defaults["housekeeper_count"]
+                                      if housekeeper_count is None else housekeeper_count),
+            }
+            settings = {
+                "meal_preparation_seconds": meal_seconds,
+                "room_cleaning_seconds": cleaning_seconds,
+                "restaurant_tables": (settings_defaults["restaurant_tables"]["default"]
+                                      if restaurant_tables is None else restaurant_tables),
+            }
+            if seed is not None:
+                settings["seed"] = seed
+            result = await api.create_run(
+                {"start": start, "settings": settings, "provider": provider_code},
+                idempotency_key,
+            )
+        except ToolError:
+            raise
+        except (KeyError, TypeError) as error:
+            raise ToolError("invalid_api_response: setup contract is incomplete") from error
+        except McpApiError as error:
+            raise ToolError(str(error)) from error
+
+        if result.get("status") == "unknown":
+            return _checked({
+                "status": "unknown", "idempotency_key": idempotency_key,
+                "error": "creation_outcome_unknown",
+                "message": "The API outcome could not be reconciled. Retry only with this same key and configuration.",
+            })
+        if not isinstance(result.get("id"), int):
+            raise ToolError("invalid_api_response: Run creation did not return a persisted Run ID")
+        return _checked({
+            "status": ("reconciled" if result.get("reconciled") else
+                       "replayed" if result.get("idempotent_replay") else "created"),
+            "idempotency_key": idempotency_key,
+            "run_id": result["id"],
+            "execution_version": result.get("execution_version"),
+            "scenario": result.get("scenario"),
+            "provider": result.get("provider"),
+            "run_status": result.get("status"),
+            "simulation_time": result.get("simulation_time"),
+            "revision": result.get("revision"),
+            "worker_lease": result.get("worker_lease", {}).get("status"),
+            "effective_configuration": result.get("configuration"),
+        })
 
     return server
 

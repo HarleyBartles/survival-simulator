@@ -139,9 +139,10 @@ const djangoProviderCatalog = {
 }
 
 const v3RunSetup = {
-  schema_version: 2,
-  scenario: { code: 'first_hotel', label: 'First hotel', version: '2' },
-  start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
+  schema_version: 3,
+  scenario: { code: 'first_hotel', label: 'First hotel', version: '3' },
+  start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
+  arrival_policy: { seconds_after_start: 1800, arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 } },
   guest_count_options: [1, 4, 12],
   settings: {
     meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },

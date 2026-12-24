@@ -40,7 +40,7 @@ class SimulationApi:
     async def close(self):
         await self._client.aclose()
 
-    async def verify(self):
+    async def verify(self, *, require_run_creation=False):
         try:
             health = await self._get("/api/health/")
         except McpApiError as error:
@@ -56,7 +56,63 @@ class SimulationApi:
                 or identity.get("schema") != "current"
                 or identity.get("engine") != "simpy"):
             raise McpApiError("api_identity_mismatch", "Configured API does not match the expected worktree identity")
+        if (require_run_creation
+                and (identity.get("capabilities") or {}).get("v3_run_creation_idempotency") != 1):
+            raise McpApiError(
+                "api_capability_unavailable",
+                "Configured API does not support idempotent v3 Run creation",
+            )
         return identity
+
+    async def get_run_setup(self):
+        await self.verify()
+        setup = await self._get("/api/runs/v3/setup/")
+        provider_catalog = await self._get("/api/decision-providers/")
+        providers = provider_catalog.get("providers", [])
+        return {
+            "setup": setup,
+            "default_provider": provider_catalog.get("default_provider"),
+            "providers": [{key: item.get(key) for key in ("code", "label", "default", "status")}
+                          for item in providers],
+        }
+
+    async def create_run(self, payload, idempotency_key):
+        await self.verify(require_run_creation=True)
+        headers = {"Idempotency-Key": idempotency_key}
+        try:
+            return await self._request("POST", "/api/runs/v3/", headers=headers, json=payload)
+        except McpApiError as error:
+            if error.code != "api_unavailable":
+                raise
+
+        try:
+            existing = await self._request(
+                "POST", "/api/runs/v3/by-idempotency-key/", headers=headers, json=payload,
+            )
+            return {**existing, "reconciled": True}
+        except McpApiError as error:
+            if error.code == "idempotency_key_conflict":
+                raise
+            if error.code != "not_found":
+                return {"status": "unknown", "idempotency_key": idempotency_key,
+                        "error": "creation_outcome_unknown"}
+
+        # The API persists a unique key and payload hash, so this replay cannot create a duplicate.
+        try:
+            return await self._request("POST", "/api/runs/v3/", headers=headers, json=payload)
+        except McpApiError as error:
+            if error.code != "api_unavailable":
+                raise
+        try:
+            existing = await self._request(
+                "POST", "/api/runs/v3/by-idempotency-key/", headers=headers, json=payload,
+            )
+            return {**existing, "reconciled": True}
+        except McpApiError as error:
+            if error.code == "idempotency_key_conflict":
+                raise
+            return {"status": "unknown", "idempotency_key": idempotency_key,
+                    "error": "creation_outcome_unknown"}
 
     async def list_runs(self, *, limit, before_id, status, execution_version, provider, scenario_prefix):
         params = {"limit": limit}
@@ -119,7 +175,7 @@ class SimulationApi:
     async def _request(self, method, path, *, params=None, headers=None, json=None):
         try:
             response = await self._client.request(method, path, params=params, headers=headers, json=json)
-        except (httpx.TimeoutException, httpx.NetworkError) as error:
+        except httpx.TransportError as error:
             raise McpApiError("api_unavailable", "Configured API did not respond") from error
         try:
             body = response.json()

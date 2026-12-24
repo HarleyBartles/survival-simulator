@@ -141,6 +141,15 @@ class RunRuntimeWorker:
                     if guest_result is not None:
                         self.runtime, result = guest_result
                         return result
+                    from world.v3.worker import resolve_receptionist_one
+
+                    receptionist_result = resolve_receptionist_one(
+                        run, runtime=self.runtime, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                    )
+                    if receptionist_result is not None:
+                        self.runtime, result = receptionist_result
+                        return result
                     if V3RestaurantOrder.objects.filter(
                             run=run, status=V3RestaurantOrder.Status.SEATED,
                             person__location__code="restaurant").exists():

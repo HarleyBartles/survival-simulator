@@ -159,7 +159,7 @@ class OpenApiResponseContractTests(TestCase):
             reverse("runs:create-v3"),
             data=json.dumps({"provider": "scripted", "start": {
                 "code": "first_hotel", "start_time": 64800,
-                "guest_count": 2, "cook_count": 4, "housekeeper_count": 1,
+                "guest_count": 1, "cook_count": 4, "housekeeper_count": 1,
             }, "settings": {"seed": 81103, "room_cleaning_seconds": 300}}),
             content_type="application/json",
         )
@@ -189,6 +189,33 @@ class OpenApiResponseContractTests(TestCase):
         self.assert_json_contract(
             person_summary, "/api/runs/{run_id}/people/{person_code}/mcp-summary/", "get", 200,
         )
+
+    def test_idempotent_v3_creation_and_reconciliation_match_the_openapi_receipt(self):
+        payload = json.dumps({"provider": "scripted", "start": {
+            "code": "first_hotel", "start_time": 64800,
+            "guest_count": 1, "cook_count": 4, "housekeeper_count": 1,
+        }, "settings": {"seed": 81109}})
+        created = self.client.post(
+            reverse("runs:create-v3"), data=payload, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="openapi-v3-creation-receipt",
+        )
+        body = self.assert_json_contract(created, "/api/runs/v3/", "post", 201)
+        replay = self.client.post(
+            reverse("runs:create-v3"), data=payload, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="openapi-v3-creation-receipt",
+        )
+        replay_body = self.assert_json_contract(replay, "/api/runs/v3/", "post", 200)
+        reconciled = self.client.post(
+            reverse("runs:v3-by-idempotency-key"), data=payload,
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="openapi-v3-creation-receipt",
+        )
+        reconciled_body = self.assert_json_contract(
+            reconciled, "/api/runs/v3/by-idempotency-key/", "post", 200,
+        )
+
+        self.assertEqual(replay_body["id"], body["id"])
+        self.assertTrue(replay_body["idempotent_replay"])
+        self.assertEqual(reconciled_body["id"], body["id"])
 
 
 
