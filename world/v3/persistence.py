@@ -39,6 +39,7 @@ from world.v3.hunger import (
 from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
 )
+from world.v3.thirst import grow_thirst, next_person_thirst_boundary
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class RuntimeSnapshot:
     housekeeping_timers: tuple[tuple[int, str, int], ...]
     hunger_timers: tuple[tuple[int, int], ...]
     fatigue_timers: tuple[tuple[int, int], ...]
+    thirst_timers: tuple[tuple[int, int], ...]
     sleep_timers: tuple[tuple[int, int], ...]
 
 
@@ -98,6 +100,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
     ).values_list("person_id", flat=True))
     hunger_timers = []
     fatigue_timers = []
+    thirst_timers = []
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
     ).values_list("person_id", flat=True))
@@ -114,6 +117,10 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
             due_at = next_person_fatigue_boundary(person, run.simulation_time)
             if due_at is not None and due_at > run.simulation_time:
                 fatigue_timers.append((person.pk, due_at))
+        if person.pk not in active_sleepers and person.thirst_growth_per_hour is not None:
+            due_at = next_person_thirst_boundary(person, run.simulation_time)
+            if due_at is not None and due_at > run.simulation_time:
+                thirst_timers.append((person.pk, due_at))
     sleep_timers = []
     for episode_id, status, arrival_due_at, wake_due_at in run.v3_sleep_episodes.filter(
             status__in=("travelling", "sleeping"),
@@ -150,6 +157,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         housekeeping_timers=tuple(sorted(housekeeping_timers)),
         hunger_timers=tuple(sorted(hunger_timers)),
         fatigue_timers=tuple(sorted(fatigue_timers)),
+        thirst_timers=tuple(sorted(thirst_timers)),
         sleep_timers=tuple(sorted(sleep_timers)),
     )
 
@@ -183,6 +191,8 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         runtime.schedule_person_hunger(person_id, due_at)
     for person_id, due_at in snapshot.fatigue_timers:
         runtime.schedule_person_fatigue(person_id, due_at)
+    for person_id, due_at in snapshot.thirst_timers:
+        runtime.schedule_person_thirst(person_id, due_at)
     runtime.replace_sleep_timers(dict(snapshot.sleep_timers))
     if not runtime_snapshot_is_current(
             snapshot, owner_id=owner_id, fencing_generation=fencing_generation):
@@ -220,6 +230,8 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         bootstrap_ruleset="v3.declared_hotel.v1",
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
+    thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
+                     if hydration_enabled else {})
 
     def offered_activities(*activities: str) -> list[str]:
         return [*activities, "drink_water"] if hydration_enabled else list(activities)
@@ -264,6 +276,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         job_code=StaffJobName.HOTEL_MANAGER.value,
         staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
         age=40, gender="unspecified", location=locations["lobby"],
+        **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
     head_chef = Person.objects.create(
@@ -271,6 +284,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         job_code=StaffJobName.HEAD_CHEF.value,
         staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
         supervisor=manager, age=40, gender="unspecified", location=locations["kitchen"],
+        **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-head-chef"),
     )
     for index in range(1, start.guest_count + 1):
@@ -287,6 +301,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             fatigue_tolerance=fatigue_profile.tolerance,
             fatigue_recovery_seconds=fatigue_profile.recovery_seconds,
             fatigue_growth_remainder=0,
+            **thirst_fields,
         )
         V3GuestRoomAssignment.objects.create(
             run=run, person=guest, room=room, assigned_at=start.start_time,
@@ -300,6 +315,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
             staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
             supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
+            **thirst_fields,
             **_staff_pressure_fields(settings.seed, f"housekeeper-{index:03d}"),
         )
     cook_schedules = list(COOK_ROTA)
@@ -315,6 +331,7 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
             supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
+            **thirst_fields,
             **_staff_pressure_fields(settings.seed, f"cook-{index:03d}"),
         )
     if hydration_enabled:
@@ -413,6 +430,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     due_housekeeping = runtime.take_due_housekeeping(at)
     due_hunger = runtime.take_due_person_hunger(at)
     due_fatigue = runtime.take_due_person_fatigue(at)
+    due_thirst = runtime.take_due_person_thirst(at)
     due_sleep = runtime.take_due_sleep(at)
     attended = set(attended_order_ids)
     try:
@@ -440,6 +458,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 raise ValueError("v3 boundary cannot pass the Run observation end")
             _grow_person_hunger(run, at - run.simulation_time, at)
             _grow_person_fatigue(run, at - run.simulation_time, at)
+            _grow_person_thirst(run, at - run.simulation_time)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -577,6 +596,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "settled_housekeeping": settled_housekeeping,
                 "hunger_boundaries": sorted(due_hunger),
                 "fatigue_boundaries": sorted(due_fatigue),
+                "thirst_boundaries": sorted(due_thirst),
                 "settled_sleep": settled_sleep,
             }
             complete_run_command_locked(
@@ -592,12 +612,14 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         from world.v3.hunger import sync_person_hunger_timers
         from world.v3.restaurant_runtime import sync_restaurant_timers
         from world.v3.sleep import sync_person_fatigue_timers
+        from world.v3.thirst import sync_person_thirst_timers
         from world.v3.sleep import sync_sleep_timers
 
         sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
         sync_housekeeping_timers(runtime, run)
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
+        sync_person_thirst_timers(runtime, Run.objects.get(pk=run_id))
         sync_sleep_timers(runtime, Run.objects.get(pk=run_id))
         return result
     except Exception:
@@ -660,3 +682,19 @@ def _grow_person_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> No
             person.pressure_deferrals = state
             fields.append("pressure_deferrals")
         person.save(update_fields=fields)
+
+
+def _grow_person_thirst(run: Run, elapsed_seconds: int) -> None:
+    """Apply enabled version-2 thirst growth once, including during sleep."""
+    if elapsed_seconds <= 0:
+        return
+    people = Person.objects.select_for_update().filter(
+        run=run, thirst_growth_per_hour__isnull=False,
+    )
+    for person in people.iterator():
+        if person.thirst_growth_remainder is None:
+            raise ValueError("hydration-enabled person is missing its thirst remainder")
+        person.thirst, person.thirst_growth_remainder = grow_thirst(
+            person.thirst, person.thirst_growth_remainder, elapsed_seconds,
+        )
+        person.save(update_fields=["thirst", "thirst_growth_remainder"])

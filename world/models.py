@@ -921,6 +921,10 @@ class Person(models.Model):
     hunger_growth_remainder = models.PositiveIntegerField(default=0)
     thirst = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                  decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    thirst_growth_per_hour = models.DecimalField(
+        max_digits=6, decimal_places=5, null=True, blank=True,
+    )
+    thirst_growth_remainder = models.PositiveBigIntegerField(null=True, blank=True)
     fatigue = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                   decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     fatigue_growth_per_hour = models.DecimalField(
@@ -981,6 +985,17 @@ class Person(models.Model):
             models.CheckConstraint(
                 condition=Q(hunger_growth_remainder__gte=0, hunger_growth_remainder__lt=360_000),
                 name="person_hunger_growth_remainder_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=(Q(thirst_growth_per_hour__isnull=True)
+                           | Q(thirst_growth_per_hour="0.06000")),
+                name="person_thirst_growth_rate_v3_fixed",
+            ),
+            models.CheckConstraint(
+                condition=(Q(thirst_growth_remainder__isnull=True)
+                           | Q(thirst_growth_remainder__gte=0,
+                               thirst_growth_remainder__lt=360_000)),
+                name="person_thirst_remainder_v3_range",
             ),
             models.CheckConstraint(
                 condition=(Q(fatigue_growth_per_hour__isnull=True)

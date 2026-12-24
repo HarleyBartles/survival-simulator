@@ -27,6 +27,7 @@ from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, cook_coverage_a
 from world.v3.hunger import (
     effective_hunger, grow_hunger, next_guest_hunger_boundary, profile_for,
 )
+from world.v3.thirst import grow_thirst, seconds_until_threshold
 from world.v3.housekeeping import (
     HousekeepingRuleError,
     arrive_at_room,
@@ -42,6 +43,7 @@ from world.v3.persistence import (
     collect_runtime_snapshot,
     commit_preparation_boundary,
     create_run,
+    runtime_from_sql_snapshot,
     runtime_snapshot_is_current,
 )
 from world.v3.restaurant import RestaurantRuleError, arrive, leave, settle_preparation, start_preparation
@@ -60,6 +62,28 @@ from world.test_decision import packet as valid_d1_packet
 from world.run_runtime_worker import RunRuntimeWorker
 
 
+class V3ThirstArithmeticTests(TestCase):
+    def test_thirst_growth_is_partition_invariant_and_saturates(self):
+        whole = grow_thirst(Decimal("0"), 0, 3600)
+        split = grow_thirst(*grow_thirst(Decimal("0"), 0, 1379), 2221)
+        self.assertEqual(whole, split)
+        self.assertEqual(whole, (Decimal("0.060"), 0))
+        self.assertEqual(grow_thirst(Decimal("0.990"), 0, 3600), (Decimal("1.000"), 0))
+
+    def test_thirst_crossing_uses_first_second_at_or_above_threshold(self):
+        before = grow_thirst(Decimal("0"), 0, 14999)
+        at = grow_thirst(Decimal("0"), 0, 15000)
+        self.assertLess(before[0] + Decimal(before[1]) / Decimal(360_000_000),
+                        Decimal("0.250"))
+        self.assertGreaterEqual(at[0] + Decimal(at[1]) / Decimal(360_000_000),
+                                Decimal("0.250"))
+        self.assertEqual(seconds_until_threshold(Decimal("0"), 0), 15_000)
+
+    def test_thirst_rejects_negative_elapsed_time(self):
+        with self.assertRaisesRegex(ValueError, "negative time"):
+            grow_thirst(Decimal("0"), 0, -1)
+
+
 class V3RunCreationTests(TestCase):
     def test_v2_first_hotel_offers_water_and_seeds_only_owner_known_sources(self):
         start = HotelStart("first_hotel", 70_000, 2, 4, 1)
@@ -68,6 +92,10 @@ class V3RunCreationTests(TestCase):
         locations = {location.code: location for location in run.locations.all()}
         all_source_codes = set(locations)
         self.assertTrue(all("drink_water" in location.activities for location in locations.values()))
+        self.assertTrue(all(person.thirst == 0 for person in run.people.all()))
+        self.assertTrue(all(person.thirst_growth_per_hour == Decimal("0.06000")
+                            and person.thirst_growth_remainder == 0
+                            for person in run.people.all()))
 
         for person in run.people.order_by("code"):
             expected_codes = all_source_codes
@@ -116,6 +144,35 @@ class V3RunCreationTests(TestCase):
             "drink_water" not in location.activities for location in run.locations.all()
         ))
         self.assertFalse(run.evidence.filter(predicate="water_source_offered").exists())
+        self.assertFalse(run.people.exclude(thirst_growth_per_hour__isnull=True).exists())
+        self.assertFalse(run.people.exclude(thirst_growth_remainder__isnull=True).exists())
+
+    def test_v2_thirst_timer_and_growth_commit_at_exact_threshold_boundary(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=814))
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertEqual(runtime.next_person_thirst_due_at, 85_000)
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="v3-thirst-threshold", kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk, command.pk)
+            runtime.advance_to(85_000)
+            result = commit_preparation_boundary(
+                run.pk, runtime, 85_000, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            guest = run.people.get(code="guest-001")
+            guest.refresh_from_db()
+            self.assertEqual(guest.thirst, Decimal("0.250"))
+            self.assertEqual(set(result["thirst_boundaries"]),
+                             set(run.people.values_list("pk", flat=True)))
+            self.assertEqual(result["simulation_time"], 85_000)
+        finally:
+            release_run_lease(run.pk, owner, generation)
 
     def test_narrator_keeps_belief_history_typed_through_schema_and_render(self):
         from world.v3.narrator_contract import (
