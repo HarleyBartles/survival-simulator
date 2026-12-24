@@ -281,7 +281,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         },
         simulation_time=start.start_time,
         seed=settings.seed,
-        bootstrap_ruleset="v3.declared_hotel.v1",
+        bootstrap_ruleset="v3.declared_hotel.v2",
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
     thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}

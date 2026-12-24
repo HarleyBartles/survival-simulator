@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from django.db import close_old_connections, connection, transaction
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -3849,6 +3849,39 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.restaurant_tables.count(), 3)
         self.assertEqual(run.locations.filter(code="kitchen").count(), 1)
         self.assertFalse(Boundary.objects.filter(run=run).exists())
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v2")
+
+    def test_cook_deferral_is_unique_per_order_and_cook_and_links_choice(self):
+        from world import models as world_models
+
+        deferral_model = getattr(world_models, "V3CookWorkDeferral", None)
+        self.assertIsNotNone(deferral_model, "durable cook deferrals must be modeled")
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=619))
+        cook = run.people.filter(job_code="cook").first()
+        guest = run.people.get(role=Person.Role.GUEST)
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=guest, arrival_order=1, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 900,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+        choice = V3ChoiceRequest.objects.create(
+            run=run, person=cook, source_revision=run.revision, packet={},
+            status=V3ChoiceRequest.Status.APPLIED,
+        )
+
+        deferred = deferral_model.objects.create(
+            order=order, cook=cook, choice=choice, deferred_at=run.simulation_time,
+        )
+
+        self.assertEqual(deferred.choice_id, choice.pk)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                deferral_model.objects.create(
+                    order=order, cook=cook, choice=V3ChoiceRequest.objects.create(
+                        run=run, person=cook, source_revision=run.revision + 1, packet={},
+                        status=V3ChoiceRequest.Status.APPLIED,
+                    ), deferred_at=run.simulation_time,
+                )
 
     def test_v3_creation_route_uses_declared_contract(self):
         response = self.client.post(

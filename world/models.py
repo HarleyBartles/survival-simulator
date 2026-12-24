@@ -460,6 +460,26 @@ class V3MealServiceWait(models.Model):
         ]
 
 
+class V3CookWorkDeferral(models.Model):
+    """A cook declined one seated order and is not prompted for it again."""
+
+    order = models.ForeignKey(
+        V3RestaurantOrder, on_delete=models.CASCADE, related_name="cook_deferrals",
+    )
+    cook = models.ForeignKey(
+        "Person", on_delete=models.PROTECT, related_name="v3_declined_cook_orders",
+    )
+    choice = models.OneToOneField(
+        "V3ChoiceRequest", on_delete=models.PROTECT, related_name="cook_work_deferral",
+    )
+    deferred_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=("order", "cook"), name="v3_cook_order_deferred_once",
+        )]
+
+
 class V3ChoiceRequest(models.Model):
     class Status(models.TextChoices):
         FROZEN = "frozen", "Frozen"
