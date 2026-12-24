@@ -5079,8 +5079,7 @@ class V3RestaurantTests(TestCase):
 
     def test_definition_five_close_wins_ties_before_travel_arrival_or_waiter_seating(self):
         from world.v3.restaurant import (
-            arrive_from_travel, begin_restaurant_journey,
-            close_unseated_orders_at_service_close,
+            begin_restaurant_journey, close_unseated_orders_at_service_close,
         )
         from world.v3.worker import advance_one
 
@@ -5153,11 +5152,26 @@ class V3RestaurantTests(TestCase):
             run=run, kind="v3.restaurant.meal_closed_before_seating",
         ).count(), 2)
         returned_at = waiting.arrival_due_at
-        arrive_from_travel(waiting.pk, returned_at)
+        replacement_owner = uuid4()
+        replacement_generation = acquire_run_lease(run.pk, replacement_owner)
+        try:
+            from world.v3.persistence import runtime_from_sql_snapshot
+            return_runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=replacement_owner,
+                fencing_generation=replacement_generation,
+            )
+            self.assertEqual(return_runtime._scheduled_orders[waiting.pk], returned_at)
+            return_runtime.advance_to(returned_at)
+            self.assertEqual(return_runtime.take_due_orders(returned_at), (waiting.pk,))
+        finally:
+            release_run_lease(run.pk, replacement_owner, replacement_generation)
         waiting.refresh_from_db()
         guests[1].refresh_from_db()
-        self.assertEqual(waiting.status, V3RestaurantOrder.Status.LEFT)
-        self.assertEqual(guests[1].location_id, guests[1].v3_room_assignment.room_id)
+        self.assertEqual(waiting.status, V3RestaurantOrder.Status.RETURNING)
+        self.assertEqual(guests[1].location.code, "restaurant")
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.meal_closed_before_seating",
+        ).count(), 2)
 
     def test_boundary_commit_rechecks_choice_due_after_worker_admission(self):
         run = create_run(HotelStart("commit-advance-over-choice", 79200, 2, 4, 1),
