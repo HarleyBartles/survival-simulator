@@ -221,6 +221,41 @@ class McpServerToolTests(SimpleTestCase):
         self.assertTrue(result["reconciled"])
         self.assertEqual(len(posts), 1)
 
+    async def test_creation_remote_protocol_error_reconciles_the_durable_run(self):
+        posts = []
+        reconciliations = []
+
+        def handler(request):
+            if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
+                return self._creation_identity(request)
+            if request.method == "POST" and request.url.path == "/api/runs/v3/":
+                posts.append(request)
+                raise httpx.RemoteProtocolError(
+                    "Server disconnected without sending a response.", request=request,
+                )
+            if request.method == "POST" and request.url.path.endswith("by-idempotency-key/"):
+                reconciliations.append(request)
+                return json_response(request, {
+                    "id": 93, "execution_version": "v3", "scenario": "first_hotel",
+                    "provider": "scripted", "status": "ready", "simulation_time": 64_800,
+                    "revision": 0, "worker_lease": {"status": "unclaimed"},
+                    "configuration": {"start": {"guest_count": 1}, "settings": {"seed": 43}},
+                    "idempotent_replay": True,
+                })
+            self.fail(f"unexpected request {request.method} {request.url}")
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await api.create_run({"start": {}, "settings": {}}, "mcp-create-93")
+        finally:
+            await api.close()
+
+        self.assertEqual(result["id"], 93)
+        self.assertTrue(result["reconciled"])
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(len(reconciliations), 1)
+
     async def test_unknown_creation_outcome_is_explicit_after_same_key_retry_is_unresolved(self):
         post_count = 0
 

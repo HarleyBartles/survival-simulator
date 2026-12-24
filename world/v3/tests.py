@@ -927,6 +927,11 @@ class V3RunCreationTests(TestCase):
             self.assertEqual(checkin.remaining_service_seconds, 200)
             self.assertIsNone(checkin.receptionist_id)
             self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+            from world.people.projections import serialize_person
+            self.assertEqual(
+                serialize_person(Run.objects.get(pk=run.pk), guest.code)["guest_check_in"],
+                {"status": "paused"},
+            )
 
             class ResumeProvider:
                 def choose(self, packet):
@@ -1229,6 +1234,65 @@ class V3RunCreationTests(TestCase):
             self.assertNotIn(receptionist, eligible_receptionists_for_checkin(run))
             with self.assertRaisesRegex(ValueError, "on shift and at the lobby"):
                 accept_checkin(run, receptionist, active, run.simulation_time)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_receptionist_sleep_travel_is_not_present_when_shift_starts(self):
+        from world.codex import StaffDutyStateName, staff_duty_context
+        from world.v3.checkin import accept_checkin, request_checkin, receptionist_is_present
+        from world.v3.choices import eligible_receptionists_for_checkin
+        from world.v3.sleep import apply_sleep_choice
+        from world.v3.worker import advance_one
+
+        run = create_run(HotelStart("first_hotel", 70_170, 4, 4, 1),
+                         HotelSettings(seed=824), scenario_definition_version="3")
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="reception-night-shift-arrival",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            run.refresh_from_db()
+            self.assertEqual(run.simulation_time, 71_970)
+            guest = run.people.get(code="guest-001")
+            checkin = request_checkin(run, guest, run.simulation_time)
+            receptionist = run.people.get(code="receptionist-003")
+            self.assertEqual(staff_duty_context(
+                receptionist.staff_schedule_code, run.simulation_time,
+            )[1], StaffDutyStateName.OFF_SHIFT)
+            receptionist.fatigue = receptionist.fatigue_tolerance
+            receptionist.save(update_fields=["fatigue"])
+            choice = freeze_staff_personal_choice(
+                run.pk, receptionist.pk, owner_id=owner, fencing_generation=generation,
+            )
+            sleep_option = next(option for option in choice.packet["options"]
+                                if option["kind"] == "sleep_choice")
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": sleep_option["id"], "provider": "scripted"}}
+            choice.save(update_fields=["status", "answer"])
+            applied, episode, _ = apply_sleep_choice(
+                choice.pk, owner_id=owner, generation=generation,
+            )
+            self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+            self.assertEqual(episode.status, V3SleepEpisode.Status.TRAVELLING)
+            self.assertEqual(episode.arrival_due_at, 72_030)
+
+            run.simulation_time = 72_000
+            run.save(update_fields=["simulation_time"])
+
+            self.assertEqual(staff_duty_context(
+                receptionist.staff_schedule_code, run.simulation_time,
+            )[1], StaffDutyStateName.ON_SHIFT)
+            self.assertFalse(receptionist_is_present(receptionist, run.simulation_time))
+            self.assertNotIn(receptionist, eligible_receptionists_for_checkin(run))
+            with self.assertRaisesRegex(ValueError, "on shift and at the lobby"):
+                accept_checkin(run, receptionist, checkin, run.simulation_time)
         finally:
             release_run_lease(run.pk, owner, generation)
 

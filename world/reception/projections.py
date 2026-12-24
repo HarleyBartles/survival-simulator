@@ -121,7 +121,7 @@ def guest_check_in_state_for_person(run, person):
         return {"status": "arrived"}
     status = "checked_in" if checkin.status == V3GuestCheckIn.Status.COMPLETE else checkin.status
     result = {"status": status}
-    if checkin.status in (V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED):
+    if checkin.status == V3GuestCheckIn.Status.WAITING:
         result["wait_deadline"] = checkin.patience_deadline
     elif checkin.status == V3GuestCheckIn.Status.SERVICING:
         result["service_deadline"] = checkin.service_due_at

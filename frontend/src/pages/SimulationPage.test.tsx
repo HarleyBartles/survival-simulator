@@ -136,6 +136,16 @@ test('person panel shows the selected guest check-in phase and boundary', () => 
   expect(screen.getByText('Patience deadline · Day 1 · 00:15:00')).toBeInTheDocument()
 })
 
+test('paused check-in does not display its expired patience deadline as a live boundary', () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <GuestCheckInHarness state={{ status: 'paused' }} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText('Check-in paused')).toBeInTheDocument()
+  expect(screen.queryByText(/Boundary ·/)).not.toBeInTheDocument()
+})
+
 test('person panel reports the active water journey deadline and source', () => {
   const waterPerson = {
     ...person,

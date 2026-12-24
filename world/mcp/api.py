@@ -175,7 +175,7 @@ class SimulationApi:
     async def _request(self, method, path, *, params=None, headers=None, json=None):
         try:
             response = await self._client.request(method, path, params=params, headers=headers, json=json)
-        except (httpx.TimeoutException, httpx.NetworkError) as error:
+        except httpx.TransportError as error:
             raise McpApiError("api_unavailable", "Configured API did not respond") from error
         try:
             body = response.json()

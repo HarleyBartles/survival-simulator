@@ -4,7 +4,7 @@ from world.codex import StaffJobName, staff_duty_context, StaffDutyStateName
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.models import (
     Evidence, Person, Run, V3GuestCheckIn, V3GuestRoomAssignment, V3RestaurantOrder,
-    V3WaterJourney,
+    V3SleepEpisode, V3WaterJourney,
     V3ScheduledGuestArrival,
 )
 from world.scenarios.manifest import run_supports_first_hotel_checkin
@@ -68,6 +68,11 @@ def receptionist_is_present(receptionist: Person, at: int) -> bool:
     if V3WaterJourney.objects.filter(
             run=receptionist.run, active_person=receptionist,
             status=V3WaterJourney.Status.TRAVELLING,
+    ).exists():
+        return False
+    if V3SleepEpisode.objects.filter(
+            run=receptionist.run, active_person=receptionist,
+            status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
     ).exists():
         return False
     return not V3RestaurantOrder.objects.filter(
