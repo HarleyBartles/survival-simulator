@@ -16,6 +16,7 @@ from world.v3.choices import (
     freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
     next_choice_available, eligible_cook_for_run, eligible_receptionists_for_checkin,
+    next_cook_work_boundary,
 )
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
 from world.v3.sleep import sleep_choice_due, sleep_route_available
@@ -156,6 +157,14 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).first()
     if checkin_prompt_due is not None:
         next_due = min([due for due in (next_due, checkin_prompt_due) if due is not None])
+    seated_kitchen_demand = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.SEATED,
+        person__location__code="restaurant",
+    ).exists()
+    if seated_kitchen_demand and eligible_cook_for_run(run) is None:
+        cook_boundary = next_cook_work_boundary(run)
+        if cook_boundary is not None:
+            next_due = min([due for due in (next_due, cook_boundary) if due is not None])
     for status, patience_deadline, service_due_at, travel_due_at, receptionist_id in (
         run.v3_guest_checkins.filter(
             status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,

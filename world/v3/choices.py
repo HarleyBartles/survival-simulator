@@ -864,6 +864,40 @@ def eligible_cook_for_run(run: Run):
     return None
 
 
+def next_cook_work_boundary(run: Run) -> int | None:
+    """Return the next kitchen shift or break end that can reconsider seated demand."""
+    if not V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.SEATED,
+            person__location__code="restaurant",
+    ).exists():
+        return None
+    from world.codex import next_staff_shift_start
+    active_water_people = set(run.v3_water_journeys.filter(
+        status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).values_list("active_person_id", flat=True))
+    active_meal_waiters = set(run.v3_meal_service_waits.filter(
+        status__in=(V3MealServiceWait.Status.TRAVELLING, V3MealServiceWait.Status.WAITING),
+    ).values_list("person_id", flat=True))
+    boundaries = []
+    for cook in Person.objects.filter(
+            run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK,
+            location__code="kitchen",
+    ).select_related("location").order_by("code"):
+        if cook.pk in active_water_people or cook.pk in active_meal_waiters:
+            continue
+        schedule, duty, _ = staff_duty_context(cook.staff_schedule_code, run.simulation_time)
+        if duty == StaffDutyStateName.OFF_SHIFT:
+            due = next_staff_shift_start(cook.staff_schedule_code, run.simulation_time)
+        elif duty == StaffDutyStateName.BREAK_AVAILABLE:
+            due = (run.simulation_time - run.simulation_time % 86_400
+                   + schedule.break_end_seconds)
+        else:
+            continue
+        if due > run.simulation_time:
+            boundaries.append(due)
+    return min(boundaries, default=None)
+
+
 def staff_personal_choice_due(staff: Person, at: int) -> bool:
     """Whether idle staff has an eligible personal pressure choice."""
     from world.v3.sleep import sleep_choice_due, sleep_route_available

@@ -22,6 +22,7 @@ class VoluntaryCookChoiceTests(TestCase):
         self.run = create_run(
             HotelStart("first_hotel", 20 * 3600, 1, 4, 1), HotelSettings(seed=6190),
         )
+        self.run.people.update(hunger=0, fatigue=0, thirst=0)
         self.run.people.filter(job_code="cook").update(staff_schedule_code="day_cook_early")
         self.cook = self.run.people.filter(job_code="cook").order_by("code").first()
         self.cook.location = self.run.locations.get(code="kitchen")
@@ -267,6 +268,93 @@ class VoluntaryCookChoiceTests(TestCase):
         self.assertFalse(WorldEvent.objects.filter(
             run=self.run, kind="v3.kitchen.work_accepted",
         ).exists())
+
+    def test_decline_hands_demand_to_another_cook_and_new_order_restores_first(self):
+        from world.codex import DecisionPacket
+        from world.models import V3ChoiceRequest, V3RestaurantOrder
+        from world.v3.choices import (
+            apply_cook_choice, cook_work_commitment, eligible_cook_for_run,
+            freeze_cook_choice, next_choice_available,
+        )
+
+        other_cook = self.run.people.filter(job_code="cook").exclude(pk=self.cook.pk).order_by("code").first()
+        other_cook.staff_schedule_code = "day_cook_early"
+        other_cook.location = self.run.locations.get(code="kitchen")
+        other_cook.save(update_fields=["staff_schedule_code", "location"])
+        choice = freeze_cook_choice(self.run.pk, self.cook.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"defer-v3-order-{self.order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+        apply_cook_choice(choice.pk)
+
+        self.assertTrue(next_choice_available(self.run))
+        self.assertEqual(eligible_cook_for_run(self.run).pk, other_cook.pk)
+        self.assertIsNone(cook_work_commitment(self.run, self.cook))
+
+        second_order = V3RestaurantOrder.objects.create(
+            run=self.run, person=self.guest, arrival_order=2,
+            arrived_at=self.run.simulation_time,
+            patience_deadline=self.run.simulation_time + 900,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+
+        self.assertEqual(cook_work_commitment(self.run, self.cook), "voluntary")
+        self.assertIn(f"accept-v3-order-{second_order.pk}", {
+            option.id for option in DecisionPacket.model_validate(
+                freeze_cook_choice(self.run.pk, self.cook.pk).packet,
+            ).options
+        })
+
+    def test_advance_waits_for_next_cook_shift_when_every_present_volunteer_declines(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from world.models import V3ChoiceRequest, V3CookWorkDeferral
+        from world.v3.choices import next_cook_work_boundary, next_choice_available
+        from world.v3.worker import advance_one
+
+        cooks = list(self.run.people.filter(job_code="cook").order_by("code"))
+        kitchen = self.run.locations.get(code="kitchen")
+        for cook in cooks:
+            cook.staff_schedule_code = "day_cook_early"
+            cook.location = kitchen
+            cook.save(update_fields=["staff_schedule_code", "location"])
+            choice = V3ChoiceRequest.objects.create(
+                run=self.run, person=cook, source_revision=self.run.revision,
+                packet={}, status=V3ChoiceRequest.Status.APPLIED,
+            )
+            V3CookWorkDeferral.objects.create(
+                order=self.order, cook=cook, choice=choice,
+                deferred_at=self.run.simulation_time,
+            )
+
+        boundary = 30 * 3600
+        self.assertFalse(next_choice_available(self.run))
+        self.assertEqual(next_cook_work_boundary(self.run), boundary)
+        runtime = SimpleNamespace(
+            invalidated=False,
+            identity=SimpleNamespace(
+                revision=self.run.revision,
+                decision_state_version=self.run.decision_state_version,
+            ),
+            env=SimpleNamespace(now=self.run.simulation_time),
+            next_person_hunger_due_at=None, next_meal_service_wait_due_at=None,
+            next_person_fatigue_due_at=None, next_person_thirst_due_at=None,
+            next_water_journey_due_at=None, next_sleep_due_at=None,
+        )
+        runtime.advance_to = lambda at: setattr(runtime.env, "now", at)
+        with patch("world.v3.worker.commit_preparation_boundary",
+                   return_value={"simulation_time": boundary}) as commit:
+            _, result = advance_one(
+                self.run, runtime=runtime, owner_id="owner", fencing_generation=1,
+                command_id=1,
+            )
+
+        self.assertEqual(result["simulation_time"], boundary)
+        self.assertEqual(runtime.env.now, boundary)
+        self.assertEqual(commit.call_args.args[2], boundary)
+        type(self.run).objects.filter(pk=self.run.pk).update(simulation_time=boundary)
+        self.run.refresh_from_db()
+        self.assertTrue(next_choice_available(self.run))
 
 
 class StaffMealEligibilityTests(TestCase):
