@@ -98,10 +98,30 @@ class V3ThirstArithmeticTests(TestCase):
 
 
 class V3RunCreationTests(TestCase):
+    def test_default_definition_five_persists_versioned_daily_meal_windows(self):
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
+        self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
+            "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+            "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+            "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
+        })
+        self.assertEqual(run.schedule["meal_windows"]["breakfast"], {
+            "start_seconds": 25_200, "end_seconds": 36_000,
+        })
+        self.assertEqual(run.schedule["meal_windows"]["dinner"], {
+            "start_seconds": 64_800, "end_seconds": 72_000,
+        })
+
     def test_definition_three_persists_frozen_arrivals_after_the_run_start(self):
         start = HotelStart("first_hotel", 70_000, 4, 4, 1)
         run = create_run(start, HotelSettings(seed=809), scenario_definition_version="3")
 
+        self.assertEqual(run.scenario_manifest["definition_version"], "3")
+        self.assertNotIn("meal_service_windows", run.v3_configuration["effective_settings"])
         self.assertEqual(set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
                          {"guest-003", "guest-004"})
         initial_knowledge_sources = set(Evidence.objects.filter(
@@ -126,12 +146,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_four_persists_staggered_solo_arrivals(self):
+    def test_default_definition_five_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -149,21 +169,33 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v4"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v5"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_four_keeps_single_guest_in_house(self):
+    def test_default_definition_five_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
         self.assertFalse(guest.party_code)
+
+    def test_explicit_definition_four_keeps_continuous_service_contract(self):
+        from world.scenarios.manifest import run_supports_first_hotel_meal_windows
+
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8241),
+            scenario_definition_version="4",
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertNotIn("meal_service_windows", run.v3_configuration["effective_settings"])
+        self.assertFalse(run_supports_first_hotel_meal_windows(run))
 
     def test_staggered_arrival_and_each_checkin_recover_independently(self):
         from world.v3.checkin import accept_checkin, request_checkin

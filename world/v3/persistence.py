@@ -39,6 +39,7 @@ from world.v3.hunger import (
     effective_hunger, grow_hunger, next_guest_hunger_boundary,
     next_staff_hunger_boundary, profile_for,
 )
+from world.v3.meal_schedule import resolve_v3_meal_windows
 from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
 )
@@ -221,12 +222,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4"}
+        and preset.version in {"3", "4", "5"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -266,6 +267,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "room_cleaning_seconds": settings.room_cleaning_seconds,
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
+                **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
+                    and preset.code.value == "first_hotel" and preset.version == "5" else {}),
             },
         },
         simulation_time=start.start_time,

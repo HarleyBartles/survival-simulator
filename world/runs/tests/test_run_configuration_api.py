@@ -43,6 +43,11 @@ class RunConfigurationApiTests(TestCase):
         self.assertEqual(run.provider, "system_one")
         self.assertEqual(run.configuration if hasattr(run, "configuration") else run.v3_configuration,
                          first.json()["configuration"])
+        self.assertEqual(first.json()["configuration"]["effective_settings"]["meal_service_windows"], {
+            "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+            "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+            "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
+        })
         self.assertFalse(RunCommand.objects.filter(run=run).exists())
         self.assertFalse(ProviderInvocation.objects.filter(run=run).exists())
         self.assertFalse(RunRuntimeLease.objects.filter(run=run).exists())
@@ -72,7 +77,7 @@ class RunConfigurationApiTests(TestCase):
         setup = response.json()
         self.assertEqual(setup["schema_version"], 3)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "4",
+            "code": "first_hotel", "label": "First hotel", "version": "5",
         })
 
     def test_v3_create_rejects_unknown_or_tooling_scenario_without_run(self):
@@ -105,7 +110,12 @@ class RunConfigurationApiTests(TestCase):
         })
         self.assertEqual(setup["schema_version"], 3)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "4",
+            "code": "first_hotel", "label": "First hotel", "version": "5",
+        })
+        self.assertEqual(setup["settings"]["meal_service_windows"], {
+            "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+            "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+            "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
         self.assertEqual(setup["start"], {
             "start_time": 64_800, "cook_count": 4, "housekeeper_count": 2,
@@ -121,6 +131,7 @@ class RunConfigurationApiTests(TestCase):
         self.assertEqual(setup["guest_count_options"], [1, 4, 12])
         self.assertEqual(set(setup["settings"]), {
             "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables",
+            "meal_service_windows",
         })
         self.assertEqual(setup["settings"]["meal_preparation_seconds"], {
             "default": 900, "options": [600, 900, 1200],

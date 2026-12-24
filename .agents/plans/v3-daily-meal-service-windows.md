@@ -40,6 +40,7 @@
 - Modify: `world/scenarios/catalog.py`
 - Modify: `world/scenarios/manifest.py`
 - Modify: `world/v3/persistence.py`
+- Modify: `world/v3/hotel.py`
 - Modify: `world/runs/setup/views.py` (only if new default schedule details must be exposed)
 - Modify: `world/mcp/server.py` and `world/test_mcp_server.py` (only to assert the existing create flow returns the effective saved v3 configuration)
 - Modify: `world/v3/tests.py`
@@ -47,11 +48,11 @@
 
 **Interfaces:** Definition 5 uses a strict v3 meal-window model serialized under `Run.v3_configuration.effective_settings.meal_service_windows`; definitions 3 and 4 remain on their current paths. Reuse shared interval validation and existing meal window IDs/labels where compatible, but keep this v3 model separate from `RunSchedule` because legacy window durations and validation differ. Resolve exact half-open second ranges from ADR-0073 at Run creation and preserve them with the scenario definition identity.
 
-- [ ] Add failing tests that definition 5 persists the exact three windows in `v3_configuration.effective_settings.meal_service_windows` and setup, API, and MCP create responses report the effective saved values, while legacy `Run.schedule` defaults and validation remain unchanged.
-- [ ] Add failing tests that definition 3 and definition 4 Runs retain all-day behavior and their saved manifest is unchanged.
-- [ ] Run those focused tests to prove they fail on the current behavior.
-- [ ] Implement version-gated scenario schedule resolution and persistence, including exact opening/close and cross-midnight validation rules for this fixed schedule.
-- [ ] Run the focused manifest, persistence, and API tests.
+- [x] Add failing tests that definition 5 persists the exact three windows in `v3_configuration.effective_settings.meal_service_windows` and setup, API, and MCP create responses report the effective saved values, while legacy `Run.schedule` defaults and validation remain unchanged.
+- [x] Add failing tests that definition 3 and definition 4 Runs retain all-day behavior and their saved manifest is unchanged.
+- [x] Run those focused tests to prove they fail on the current behavior.
+- [x] Implement version-gated scenario schedule resolution and persistence, including exact opening/close and cross-midnight validation rules for this fixed schedule.
+- [x] Run the focused manifest, persistence, and API tests.
 
 ### Task 2: Make meal eligibility and waiting follow the windows
 

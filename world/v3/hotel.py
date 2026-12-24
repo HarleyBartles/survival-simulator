@@ -120,6 +120,7 @@ def setup_configuration_payload() -> dict:
     preset = resolve_scenario(ScenarioName.FIRST_HOTEL.value)
     if preset is None:
         raise RuntimeError("the first-hotel scenario preset is not registered")
+    from world.v3.meal_schedule import resolve_v3_meal_windows
     return {
         "schema_version": 3,
         "scenario": {
@@ -151,5 +152,6 @@ def setup_configuration_payload() -> dict:
                 "options": list(ROOM_CLEANING_SECONDS_OPTIONS),
             },
             "restaurant_tables": {"default": defaults.restaurant_tables},
+            "meal_service_windows": resolve_v3_meal_windows(),
         },
     }
