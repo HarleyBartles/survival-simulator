@@ -135,10 +135,17 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
         predicate=EvidencePredicate.WATER_SOURCE_OFFERED.value, value=True,
     ).select_related("event").order_by("subject_code", "pk"))
     locations = {location.code: location for location in run.locations.all()}
-    valid = [fact for fact in evidence if fact.event_id is not None
-             and fact.subject_code in locations
-             and _water_location_accessible(person, locations[fact.subject_code])]
-    valid = valid[:30]
+    valid_by_source = {}
+    for fact in evidence:
+        location = locations.get(fact.subject_code)
+        if (fact.event_id is None or location is None
+                or not _water_location_accessible(person, location)):
+            continue
+        current = valid_by_source.get(fact.subject_code)
+        if current is None or (fact.learned_at, fact.effective_at, fact.pk) > (
+                current.learned_at, current.effective_at, current.pk):
+            valid_by_source[fact.subject_code] = fact
+    valid = [valid_by_source[code] for code in sorted(valid_by_source)[:30]]
     known_codes = {fact.subject_code for fact in valid}
     known = [KnownEvidence(
         subject_kind=fact.subject_kind, subject_id=fact.subject_code,
@@ -186,15 +193,24 @@ def _water_location_accessible(person: Person, location) -> bool:
     if ("drink_water" not in location.activities
             or (location.access_roles and person.role not in location.access_roles)):
         return False
-    return not (person.role == Person.Role.STAFF
-                and _setting_for_location(location) == SettingName.PRIVATE)
+    if _setting_for_location(location) == SettingName.PRIVATE:
+        if person.role != Person.Role.GUEST:
+            return False
+        from world.models import V3GuestRoomAssignment
+        return V3GuestRoomAssignment.objects.filter(
+            person_id=person.pk, room_id=location.pk,
+        ).exists()
+    return True
 
 
 @transaction.atomic
 def _select_singleton_intention(run_id: int, person_id: int, expected_revision: int,
-                                intention: IntentionName, action_ids: list[str]) -> int:
+                                intention: IntentionName, action_ids: list[str], *,
+                                owner_id=None, fencing_generation=None) -> int:
     """Commit an unambiguous intention before freezing its action phase."""
     run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
     if run.revision != expected_revision:
         raise DecisionError("stale_choice_packet", "Run changed before the singleton intention committed")
     person = Person.objects.select_for_update().get(pk=person_id, run=run)
@@ -219,6 +235,33 @@ def _select_singleton_intention(run_id: int, person_id: int, expected_revision: 
     return event.sequence
 
 
+@transaction.atomic
+def _abandon_active_intention(run_id: int, person_id: int, expected_revision: int, *,
+                              owner_id=None, fencing_generation=None) -> int:
+    """Clear an unsupported intention and append its causal event under one Run lock."""
+    run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    if run.revision != expected_revision:
+        raise DecisionError("stale_choice_packet", "Run changed before the intention was abandoned")
+    person = Person.objects.select_for_update().get(pk=person_id, run=run)
+    if not person.intention:
+        return run.revision
+    active = person.intention
+    person.intention = ""
+    person.save(update_fields=["intention"])
+    from world.v3.events import append_event
+    append_event(
+        run, "v3.intention.abandoned", person_id=person.pk,
+        actors=(person.code,), location_id=person.location_id,
+        payload={"intention_code": active, "reason": "no_feasible_action"},
+    )
+    _advance_decision_state(run)
+    run.revision += 1
+    run.save(update_fields=["revision"])
+    return run.revision
+
+
 def _append_intention_selected_event(run: Run, person: Person, intention: IntentionName,
                                      *, action_ids: list[str], selection_mode: str,
                                      choice_id: int | None = None):
@@ -233,7 +276,7 @@ def _append_intention_selected_event(run: Run, person: Person, intention: Intent
 
 
 def clear_active_intention(run: Run, person: Person, *, reason: str,
-                           choice_id: int | None = None) -> None:
+                           choice_id: int | None = None, at: int | None = None) -> None:
     if not person.intention:
         return
     from world.v3.events import append_event
@@ -242,14 +285,15 @@ def clear_active_intention(run: Run, person: Person, *, reason: str,
     person.intention = ""
     person.save(update_fields=["intention"])
     append_event(
-        run, "v3.intention.completed", person_id=person.pk,
+        run, "v3.intention.completed", at=at, person_id=person.pk,
         actors=(person.code,), location_id=person.location_id,
         payload={"intention_code": code, "reason": reason,
                  "choice_request_id": choice_id},
     )
 
 
-def _phase_options(run: Run, person: Person, options: list, candidate_intentions: dict[str, str]):
+def _phase_options(run: Run, person: Person, options: list, candidate_intentions: dict[str, str], *,
+                   owner_id=None, fencing_generation=None):
     """Return a v40+ intention or action phase with its causal predecessor."""
     grouped: dict[str, list] = {}
     for option in options:
@@ -258,19 +302,26 @@ def _phase_options(run: Run, person: Person, options: list, candidate_intentions
     if not grouped:
         raise DecisionError("no_intention_candidates", "Cannot freeze an empty personal phase")
 
+    manifest = run.scenario_manifest or {}
+    definition_version = manifest.get("definition_version") if isinstance(manifest, dict) else None
+    if definition_version != "2" and not person.intention:
+        # Keep the existing flat choice contract for version-1 and unversioned
+        # Runs. The phase lifecycle is part of the v2 hydration activation; a
+        # persisted intention from an already-running worker still needs its
+        # action phase after process recovery.
+        active = next(iter(grouped)) if len(grouped) == 1 else None
+        phase = (DecisionPhaseName.COMPETING if len(grouped) > 1
+                 else DecisionPhaseName.ACTION)
+        return phase, active, options, candidate_intentions, None
+
     active = person.intention or None
     if active is not None and active not in grouped:
-        person.intention = ""
-        person.save(update_fields=["intention"])
-        from world.v3.events import append_event
-        append_event(
-            run, "v3.intention.abandoned", person_id=person.pk,
-            actors=(person.code,), location_id=person.location_id,
-            payload={"intention_code": active, "reason": "no_feasible_action"},
+        _abandon_active_intention(
+            run.pk, person.pk, run.revision, owner_id=owner_id,
+            fencing_generation=fencing_generation,
         )
-        _advance_decision_state(run)
-        run.revision += 1
-        run.save(update_fields=["revision"])
+        person.refresh_from_db(fields=["intention"])
+        run.refresh_from_db(fields=["revision", "decision_state_version"])
         active = None
 
     if active is None and len(grouped) > 1:
@@ -287,7 +338,8 @@ def _phase_options(run: Run, person: Person, options: list, candidate_intentions
         intention = IntentionName(code)
         predecessor = _select_singleton_intention(
             run.pk, person.pk, run.revision, intention,
-            [option.id for option in grouped[code]],
+            [option.id for option in grouped[code]], owner_id=owner_id,
+            fencing_generation=fencing_generation,
         )
         person.refresh_from_db(fields=["intention"])
         run.refresh_from_db(fields=["revision"])
@@ -354,8 +406,11 @@ async def _choose(provider, packet):
 
 
 @transaction.atomic
-def freeze_choice(run_id: int, person_id: int, packet_data: dict) -> V3ChoiceRequest:
+def freeze_choice(run_id: int, person_id: int, packet_data: dict, *, owner_id=None,
+                  fencing_generation=None) -> V3ChoiceRequest:
     run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
     if run.execution_version != Run.ExecutionVersion.V3:
         raise DecisionError("wrong_execution_version", "v3 choices require a v3 Run")
     person = run.people.filter(pk=person_id).first()
@@ -551,10 +606,11 @@ def next_choice_available(run: Run) -> bool:
     ).select_related("location").order_by("code"):
         if staff_personal_choice_due(staff, run.simulation_time):
             return True
-    if V3RestaurantOrder.objects.filter(
+    seated_orders = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
             person__location__code="restaurant",
-    ).exists():
+    )
+    if seated_orders.exists() and eligible_cook_for_run(run) is not None:
         return True
     if V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.READY,
@@ -581,6 +637,21 @@ def next_choice_available(run: Run) -> bool:
         and eligible_room_obligations(run.pk, person.pk, run.simulation_time)
         for person in run.people.filter(role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER)
     )
+
+
+def eligible_cook_for_run(run: Run):
+    """Return the first on-duty kitchen cook not committed to a water journey."""
+    active_water_people = set(run.v3_water_journeys.filter(
+        status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).values_list("active_person_id", flat=True))
+    for cook in Person.objects.filter(
+            run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK,
+            location__code="kitchen",
+    ).select_related("location").order_by("code"):
+        if (cook.pk not in active_water_people
+                and cook_is_available(cook.staff_schedule_code, run.simulation_time)):
+            return cook
+    return None
 
 
 def staff_personal_choice_due(staff: Person, at: int) -> bool:
@@ -806,7 +877,8 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
     return freeze_choice(run.pk, housekeeper.pk, packet.model_dump(mode="json"))
 
 
-def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
+def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
+                                 fencing_generation=None) -> V3ChoiceRequest:
     """Freeze one idle staff member's due meal and/or sleep pressure choices."""
     from world.codex import staff_duty_context
     from world.v3.sleep import (
@@ -955,10 +1027,13 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
         candidate_intentions[sleep.id] = IntentionName.REST.value
         candidate_intentions[defer_fatigue.id] = IntentionName.REST.value
     phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
-        run, staff, options, candidate_intentions,
+        run, staff, options, candidate_intentions, owner_id=owner_id,
+        fencing_generation=fencing_generation,
     )
     intention_keys = ({IntentionName(active_intention)} if active_intention is not None else
-                      {option.intention_code for option in options})
+                      {IntentionName(candidate_intentions[option.id])
+                       if option.id in candidate_intentions else option.intention_code
+                       for option in options})
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
@@ -978,10 +1053,12 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int) -> V3ChoiceRequest:
         setting_definitions=settings,
         known_evidence=water_evidence, options=options,
     )
-    return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
-def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
+def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
+                        fencing_generation=None) -> V3ChoiceRequest:
     """Freeze feasible personal pressure or active room-visit choices for a guest."""
     run = Run.objects.get(pk=run_id)
     guest = Person.objects.select_related("location", "v3_room_assignment").filter(
@@ -1166,10 +1243,13 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             "ongoing_effects_per_hour": {PressureName.FATIGUE: recovery_rate},
         })
     phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
-        run, guest, options, candidate_intentions,
+        run, guest, options, candidate_intentions, owner_id=owner_id,
+        fencing_generation=fencing_generation,
     )
     intention_keys = ({IntentionName(active_intention)} if active_intention is not None else
-                      {option.intention_code for option in options})
+                      {IntentionName(candidate_intentions[option.id])
+                       if option.id in candidate_intentions else option.intention_code
+                       for option in options})
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
@@ -1193,13 +1273,17 @@ def freeze_guest_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
             visit_id=stop_visit.pk, room_code=stop_visit.obligation.room.code,
             housekeeper_code=stop_visit.housekeeper.code,
             cleaning_due_at=stop_visit.cleaning_due_at,
-        ) if stop_visit is not None and phase != DecisionPhaseName.INTENTION else None),
+        ) if stop_visit is not None and any(
+            isinstance(option, HousekeepingCleaningResponseOption) for option in options
+        ) else None),
         options=options,
     )
-    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
-def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest:
+def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
+                                  fencing_generation=None) -> V3ChoiceRequest:
     """Offer a diner a real wait-or-leave choice after arriving to a full room."""
     from world.v3.restaurant import _shortest_route
 
@@ -1238,6 +1322,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
     phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
         run, diner, options,
         {option.id: IntentionName.OBTAIN_FOOD.value for option in options},
+        owner_id=owner_id, fencing_generation=fencing_generation,
     )
     if diner.role == Person.Role.GUEST:
         room = diner.v3_room_assignment.room
@@ -1316,10 +1401,12 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int) -> V3ChoiceRequest
         setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
         known_evidence=[], options=options,
     )
-    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
-def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
+def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
+                             fencing_generation=None) -> V3ChoiceRequest:
     """Offer a diner their own prepared meal as a choice to eat now."""
     run = Run.objects.get(pk=run_id)
     diner = Person.objects.select_related("location", "v3_room_assignment", "supervisor").filter(
@@ -1393,6 +1480,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
     )
     phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
         run, diner, [option], {option.id: IntentionName.OBTAIN_FOOD.value},
+        owner_id=owner_id, fencing_generation=fencing_generation,
     )
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
@@ -1415,7 +1503,8 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int) -> V3ChoiceRequest:
         setting_definitions={SettingName.DINING: SETTING_DEFINITIONS[SettingName.DINING]},
         known_evidence=[], options=options,
     )
-    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"))
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
 
 
 def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,

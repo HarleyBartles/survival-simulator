@@ -87,10 +87,10 @@ class StaffMealEligibilityTests(TestCase):
         self.assertIn("defer:hunger", option_ids)
         self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
 
-    def test_simultaneous_staff_hunger_and_fatigue_use_intention_phase(self):
+    def test_simultaneous_staff_hunger_and_fatigue_use_intention_phase_in_version_two(self):
         from world.v3.choices import freeze_staff_personal_choice
 
-        run = create_run(HotelStart("staff-meal-competing", 18 * 3600, 1, 4, 1),
+        run = create_run(HotelStart("first_hotel", 18 * 3600, 1, 4, 1),
                          HotelSettings(seed=20261244))
         manager = run.people.get(code="staff-manager")
         manager.hunger = manager.hunger_tolerance
@@ -105,6 +105,24 @@ class StaffMealEligibilityTests(TestCase):
         self.assertEqual(set(intentions), {"obtain_food", "rest"})
         self.assertIn("meal:standard", intentions["obtain_food"]["feasible_action_ids"])
         self.assertIn("sleep:natural", intentions["rest"]["feasible_action_ids"])
+
+    def test_unversioned_staff_pressure_choices_keep_the_existing_competing_packet(self):
+        from world.v3.choices import freeze_staff_personal_choice
+
+        run = create_run(HotelStart("staff-meal-competing-legacy", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=20261246))
+        manager = run.people.get(code="staff-manager")
+        manager.hunger = manager.hunger_tolerance
+        manager.fatigue = manager.fatigue_tolerance
+        manager.save(update_fields=["hunger", "fatigue"])
+
+        choice = freeze_staff_personal_choice(run.pk, manager.pk)
+
+        self.assertEqual(choice.packet["decision_envelope"]["phase"], "competing")
+        self.assertEqual(
+            {option["id"] for option in choice.packet["options"]},
+            {"meal:standard", "defer:hunger", "sleep:natural", "defer:fatigue"},
+        )
 
     def test_staff_meal_packet_is_rejected_by_the_pre_meal_contract(self):
         from world.codex import DecisionPacket
@@ -219,6 +237,47 @@ class StaffMealEligibilityTests(TestCase):
 
         self.assertIsNone(result)
         self.assertFalse(run.v3_restaurant_orders.filter(person=manager).exists())
+
+    def test_worker_reuses_an_answered_staff_intention_after_restart(self):
+        from unittest.mock import patch
+        from world.models import Run, V3ChoiceRequest
+        from world.run_runtime_worker import RunRuntimeWorker
+        from world.v3.choices import freeze_staff_personal_choice
+        from world.v3.worker import resolve_guest_one
+
+        run = create_run(HotelStart("first_hotel", 18 * 3600, 1, 4, 1),
+                         HotelSettings(seed=20261245))
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        manager = run.people.get(code="staff-manager")
+        manager.hunger = manager.hunger_tolerance
+        manager.fatigue = manager.fatigue_tolerance
+        manager.save(update_fields=["hunger", "fatigue"])
+        choice = freeze_staff_personal_choice(run.pk, manager.pk)
+        self.assertEqual(choice.packet["decision_envelope"]["phase"], "intention")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "intention:obtain_food"}}
+        choice.save(update_fields=["status", "answer"])
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch("world.v3.worker.freeze_staff_personal_choice",
+                       wraps=freeze_staff_personal_choice) as freeze_again:
+                _, result = resolve_guest_one(
+                    Run.objects.get(pk=run.pk), runtime=worker.runtime,
+                    owner_id=worker.owner_id, fencing_generation=worker.generation,
+                    command_id=None,
+                )
+                freeze_again.assert_not_called()
+        finally:
+            worker.close()
+
+        choice.refresh_from_db()
+        manager.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(result["applied_choice_id"], choice.pk)
+        self.assertEqual(manager.intention, "obtain_food")
+        self.assertEqual(V3ChoiceRequest.objects.filter(run=run, person=manager).count(), 1)
 
     def test_staff_table_leave_uses_persisted_work_location_return_route(self):
         from world.v3.choices import (

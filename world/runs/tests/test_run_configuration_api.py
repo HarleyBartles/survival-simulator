@@ -18,7 +18,7 @@ class RunConfigurationApiTests(TestCase):
         setup = response.json()
         self.assertEqual(setup["schema_version"], 2)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "1",
+            "code": "first_hotel", "label": "First hotel", "version": "2",
         })
 
     def test_v3_create_rejects_unknown_or_tooling_scenario_without_run(self):
@@ -50,7 +50,7 @@ class RunConfigurationApiTests(TestCase):
         })
         self.assertEqual(setup["schema_version"], 2)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "1",
+            "code": "first_hotel", "label": "First hotel", "version": "2",
         })
         self.assertEqual(setup["start"], {
             "start_time": 64_800, "cook_count": 4, "housekeeper_count": 2,

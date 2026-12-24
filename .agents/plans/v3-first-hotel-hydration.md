@@ -8,6 +8,8 @@
 
 The current v3 packet builder has an unfinished phase-aware envelope: it labels flat action alternatives as competing, but ADR-0049 requires the new packet lifecycle to select deduplicated intentions before actions. Water is its first proving case. New guest/staff personal pressure packets offer one `IntentionChoiceOption` per feasible intention, persist selection under the Run lock, then freeze a separately validated action packet from current state. A singleton intention is internally applied through the same durable transition and causal event without a provider call. `Person.intention` carries the selected goal across water travel and arrival; clear it only when the goal completes or is deliberately deferred or abandoned. Action packets link to the committed intention event. Historical packet versions retain their saved joint-choice meaning.
 
+The phased lifecycle applies to newly created Runs whose saved first-hotel definition is version 2. New choices on version-1 and unversioned Runs keep the existing single/competing packet and direct-action behavior; a persisted v2 intention still resumes its action phase after worker recovery.
+
 **Tech Stack:** Django, MySQL, Pydantic decision packets, SimPy, v3 domain services and React projections.
 
 **Execution Strategy:** `executing-plans` - inline implementation keeps the tightly coupled profile, pressure, operation, recovery and packet contract in one owner session; use a fresh independent read-only reviewer for the exact final diff.

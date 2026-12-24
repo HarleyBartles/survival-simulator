@@ -56,9 +56,9 @@ def begin_local_water_drink(run: Run, person: Person, choice: V3ChoiceRequest,
                             selected) -> V3WaterJourney:
     run = Run.objects.select_for_update().get(pk=run.pk)
     person = Person.objects.select_for_update().get(pk=person.pk, run=run)
+    from world.v3.choices import _water_location_accessible
     if (person.location.code != selected.target_location_id
-            or "drink_water" not in person.location.activities
-            or (person.location.access_roles and person.role not in person.location.access_roles)):
+            or not _water_location_accessible(person, person.location)):
         raise ValueError("local water is no longer offered or accessible")
     journey = V3WaterJourney.objects.select_for_update().filter(
         run=run, person=person, status=V3WaterJourney.Status.ARRIVED,
@@ -102,6 +102,21 @@ def settle_water_journey(journey_id: int, *, at: int) -> V3WaterJourney:
     person = Person.objects.select_for_update().get(pk=journey.person_id, run=run)
     if (journey.status == V3WaterJourney.Status.TRAVELLING
             and journey.arrival_due_at == at):
+        from world.v3.choices import _water_location_accessible
+        if not _water_location_accessible(person, journey.source_location):
+            journey.status = V3WaterJourney.Status.FAILED
+            journey.arrival_due_at = None
+            journey.completed_at = at
+            journey.active_person = None
+            journey.save(update_fields=["status", "arrival_due_at", "completed_at", "active_person"])
+            append_event(
+                run, "v3.water.travel_failed", at=at, person_id=person.pk,
+                actors=(person.code,), location_id=person.location_id,
+                payload={"journey_id": journey.pk,
+                         "source_location_code": journey.source_location.code,
+                         "reason": "source_unavailable"},
+            )
+            return journey
         person.location = journey.source_location
         person.save(update_fields=["location"])
         journey.status = V3WaterJourney.Status.ARRIVED
@@ -138,7 +153,7 @@ def settle_water_journey(journey_id: int, *, at: int) -> V3WaterJourney:
         )
         from world.v3.choices import clear_active_intention
         clear_active_intention(run, person, reason="water_drunk",
-                               choice_id=journey.drink_choice_request_id)
+                               choice_id=journey.drink_choice_request_id, at=at)
         journey.status = V3WaterJourney.Status.COMPLETE
         journey.completed_at = at
         journey.drink_due_at = None
