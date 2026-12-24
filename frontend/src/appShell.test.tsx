@@ -92,7 +92,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
       settings: {
         meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
         room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
-        restaurant_tables: { default: 6 },
+          restaurant_tables: { default: 8 },
           meal_service_windows: {
             breakfast: { start_seconds: 25_200, end_seconds: 32_400 },
             lunch: { start_seconds: 43_200, end_seconds: 50_400 },
