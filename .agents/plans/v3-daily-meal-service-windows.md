@@ -20,6 +20,7 @@
 - Hunger grows from each person's persisted profile and creates an optional choice at personal tolerance; no schedule forces a person to eat.
 - A closed-window wait creates no order, seat claim, preparation, portion, served event, or hunger effect; opening leads to a fresh owner choice.
 - At exact close, close precedes seat allocation. Unseated people reconsider; already seated orders and meals finish durably after close.
+- An unseated diner already at the restaurant returns durably to their saved room or work location before receiving a fresh choice; a diner whose outbound travel has not arrived remains at the origin.
 - Only a person's own relevant schedule Evidence may reach their D1/Qwen packet; hidden or other-person state remains excluded.
 - Restaurant decisions and mechanics stay engine-owned. Qwen presents only existing eligible options and supplied owner-scoped facts.
 - Cooking remains demand-backed; job title, hunger, and open windows alone do not force staff work.

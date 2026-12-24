@@ -605,6 +605,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             _grow_person_hunger(run, at - run.simulation_time, at)
             _grow_person_fatigue(run, at - run.simulation_time, at)
             _grow_person_thirst(run, at - run.simulation_time)
+            from world.v3.restaurant import close_unseated_orders_at_service_close
+            closed_before_seating = close_unseated_orders_at_service_close(run, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -830,6 +832,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "observation_window_ended": observation_window_ended,
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
+                "closed_before_seating": list(closed_before_seating),
                 "settled_housekeeping": settled_housekeeping,
                 "arrived_guests": arrived_guests,
                 "settled_checkins": settled_checkins,

@@ -49,3 +49,43 @@ def resolve_v3_meal_windows(windows=None):
         ).model_dump(mode="json")
     except (TypeError, ValueError) as error:
         raise ValueError(f"invalid v3 meal-service windows: {error}") from error
+
+
+def meal_windows_for_run(run):
+    """Return persisted definition-5 windows, leaving historical Runs unchanged."""
+    if (run is None or (run.scenario_manifest or {}).get("definition_version") != "5"):
+        return None
+    settings = (run.v3_configuration or {}).get("effective_settings", {})
+    windows = settings.get("meal_service_windows")
+    if windows is None:
+        raise ValueError("definition-5 Run is missing its persisted meal-service windows")
+    return resolve_v3_meal_windows(windows)
+
+
+def is_meal_service_close_boundary(run, at: int) -> bool:
+    """Whether an absolute simulation second is one of this Run's close instants."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return False
+    second_of_day = at % SECONDS_PER_DAY
+    return any(window["end_seconds"] == second_of_day for window in windows.values())
+
+
+def next_meal_service_close_after(run, after: int) -> int | None:
+    """Return the next strict close instant using this Run's saved definition."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return None
+    day = after // SECONDS_PER_DAY
+    closes = [day * SECONDS_PER_DAY + window["end_seconds"]
+              for window in windows.values()]
+    next_close = min((close for close in closes if close > after), default=None)
+    if next_close is not None:
+        return next_close
+    return (day + 1) * SECONDS_PER_DAY + min(
+        window["end_seconds"] for window in windows.values()
+    )

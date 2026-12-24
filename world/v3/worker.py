@@ -122,6 +122,16 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).first()
     if wait_due is not None:
         next_due = min([due for due in (next_due, wait_due) if due is not None])
+    if V3RestaurantOrder.objects.filter(
+        run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                            V3RestaurantOrder.Status.WAIT_CHOICE,
+                            V3RestaurantOrder.Status.WAITING),
+    ).exists():
+        from world.v3.meal_schedule import next_meal_service_close_after
+
+        service_close = next_meal_service_close_after(run, run.simulation_time)
+        if service_close is not None:
+            next_due = min([due for due in (next_due, service_close) if due is not None])
     scheduled_arrival_due = run.v3_scheduled_guest_arrivals.filter(
         status="pending", due_at__gte=run.simulation_time,
     ).order_by("due_at", "arrival_order").values_list("due_at", flat=True).first()

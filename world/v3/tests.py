@@ -5050,6 +5050,88 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(command.status, RunCommand.Status.FAILED)
         self.assertEqual(command.error_code, "person_choice_due")
 
+    def test_definition_five_close_wins_ties_before_travel_arrival_or_waiter_seating(self):
+        from world.v3.restaurant import (
+            arrive_from_travel, begin_restaurant_journey,
+            close_unseated_orders_at_service_close,
+        )
+        from world.v3.worker import advance_one
+
+        run = _create_run(
+            HotelStart("first_hotel", 79_100, 12, 4, 1), HotelSettings(seed=8281),
+        )
+        guests = [run.people.get(code=code) for code in ("guest-003", "guest-004")]
+        choices = [V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=run.revision, packet={},
+            status=V3ChoiceRequest.Status.APPLIED,
+        ) for guest in guests]
+        travelling = begin_restaurant_journey(
+            run.pk, guests[0].pk, run.simulation_time, 600, "standard",
+            choice_request_id=choices[0].pk,
+        )
+        travelling.arrival_due_at = 79_200
+        travelling.save(update_fields=["arrival_due_at"])
+        guests[1].location = run.locations.get(code="restaurant")
+        guests[1].save(update_fields=["location"])
+        waiting = V3RestaurantOrder.objects.create(
+            run=run, person=guests[1], choice_request=choices[1], arrival_order=2,
+            arrived_at=79_100, patience_deadline=79_200, meal_choice="standard",
+            status=V3RestaurantOrder.Status.WAITING,
+        )
+        seated_diner = run.people.get(code="guest-005")
+        seated_diner.location = run.locations.get(code="restaurant")
+        seated_diner.save(update_fields=["location"])
+        active_cook = run.people.filter(job_code=StaffJobName.COOK.value).order_by("code").first()
+        seated = V3RestaurantOrder.objects.create(
+            run=run, person=seated_diner, arrival_order=3, arrived_at=79_100,
+            patience_deadline=79_100, meal_choice="standard",
+            status=V3RestaurantOrder.Status.PREPARING,
+            table=RestaurantTable.objects.filter(run=run).order_by("code").first(),
+            cook=active_cook, ordered_at=79_100, preparation_due_at=79_200,
+        )
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-close-before-seating", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, owner, generation)
+        try:
+            _runtime, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        travelling.refresh_from_db()
+        waiting.refresh_from_db()
+        seated.refresh_from_db()
+        self.assertEqual(result["simulation_time"], 79_200)
+        self.assertCountEqual(result["closed_before_seating"], [travelling.pk, waiting.pk])
+        self.assertEqual(travelling.status, V3RestaurantOrder.Status.LEFT)
+        self.assertEqual(waiting.status, V3RestaurantOrder.Status.RETURNING)
+        self.assertIsNone(travelling.table_id)
+        self.assertIsNone(waiting.table_id)
+        self.assertGreater(waiting.arrival_due_at, 79_200)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(seated.preparation_due_at, 79_200)
+        events = list(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.meal_closed_before_seating",
+        ).order_by("person__code"))
+        self.assertEqual(len(events), 2)
+        self.assertEqual({event.payload["choice_request_id"] for event in events},
+                         {choice.pk for choice in choices})
+        self.assertEqual(close_unseated_orders_at_service_close(run, 79_200), ())
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.meal_closed_before_seating",
+        ).count(), 2)
+        returned_at = waiting.arrival_due_at
+        arrive_from_travel(waiting.pk, returned_at)
+        waiting.refresh_from_db()
+        guests[1].refresh_from_db()
+        self.assertEqual(waiting.status, V3RestaurantOrder.Status.LEFT)
+        self.assertEqual(guests[1].location_id, guests[1].v3_room_assignment.room_id)
+
     def test_boundary_commit_rechecks_choice_due_after_worker_admission(self):
         run = create_run(HotelStart("commit-advance-over-choice", 79200, 2, 4, 1),
                          HotelSettings(restaurant_tables=1, seed=1203))

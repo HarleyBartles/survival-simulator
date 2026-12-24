@@ -1,7 +1,39 @@
 from django.test import SimpleTestCase
+from types import SimpleNamespace
 
 
 class V3MealScheduleTests(SimpleTestCase):
+    def test_next_close_and_exact_close_are_versioned_half_open_boundaries(self):
+        from world.v3.meal_schedule import (
+            is_meal_service_close_boundary, next_meal_service_close_after,
+        )
+
+        run = SimpleNamespace(
+            scenario_manifest={"definition_version": "5"},
+            v3_configuration={"effective_settings": {
+                "meal_service_windows": {
+                    "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+                    "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+                    "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
+                },
+            }},
+        )
+
+        self.assertEqual(next_meal_service_close_after(run, 50_400), 79_200)
+        self.assertFalse(is_meal_service_close_boundary(run, 79_199))
+        self.assertTrue(is_meal_service_close_boundary(run, 79_200))
+        self.assertEqual(next_meal_service_close_after(run, 79_200), 118_800)
+
+    def test_legacy_runs_have_no_v3_service_close_boundary(self):
+        from world.v3.meal_schedule import (
+            is_meal_service_close_boundary, next_meal_service_close_after,
+        )
+
+        run = SimpleNamespace(scenario_manifest={"definition_version": "4"},
+                              v3_configuration={"effective_settings": {}})
+        self.assertIsNone(next_meal_service_close_after(run, 70_000))
+        self.assertFalse(is_meal_service_close_boundary(run, 79_200))
+
     def test_definition_five_schedule_has_selected_half_open_windows(self):
         from world.v3.meal_schedule import resolve_v3_meal_windows
 
