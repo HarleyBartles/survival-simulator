@@ -30,6 +30,7 @@ from world.run_runtime_commands import (
 from world.scenarios.catalog import resolve_scenario
 from world.scenarios.manifest import (
     run_supports_first_hotel_hydration, scenario_manifest_for_preset,
+    scenario_manifest_payload,
 )
 from world.v3.boundary import BoundaryOutcome
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
@@ -220,32 +221,46 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
-        preset is not None and preset.code.value == "first_hotel" and preset.version == "3"
+        preset is not None and preset.code.value == "first_hotel"
+        and preset.version in {"3", "4"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
-        raise ValueError("first-hotel definition 3 supports guest counts 1, 4, or 12")
-    scheduled_guest_codes = {"guest-001", "guest-002"} if checkin_enabled and start.guest_count > 1 else set()
+        raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
+    scheduled_guest_offsets = {}
+    arrival_policy = None
+    if checkin_enabled:
+        if preset.version == "3":
+            scheduled_guest_offsets = {"guest-001": 1800, "guest-002": 1800}
+            arrival_policy = {
+                "seconds_after_start": 1800,
+                "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
+            }
+        else:
+            scheduled_guest_offsets = {"guest-001": 1800, "guest-002": 2700}
+            arrival_policy = {
+                "seconds_after_start_by_guest_code": scheduled_guest_offsets,
+                "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
+            }
+    scheduled_guest_codes = set(scheduled_guest_offsets) if start.guest_count > 1 else set()
     run = Run.objects.create(
         execution_version=Run.ExecutionVersion.V3,
         provider_attempt_contract_version=2,
         scenario=start.code,
         scenario_manifest=(scenario_manifest_for_preset(preset) if preset is not None else None),
         v3_configuration={
-            "contract": "v3.first_hotel.v3" if checkin_enabled else "v3.declared_hotel.v1",
+            "contract": f"v3.first_hotel.v{preset.version}" if checkin_enabled
+            else "v3.declared_hotel.v1",
             "start": {
                 "start_time": start.start_time,
                 "guest_count": start.guest_count,
                 "cook_count": start.cook_count,
                 "housekeeper_count": start.housekeeper_count,
             },
-            **({"arrival_policy": {
-                "seconds_after_start": 1800,
-                "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
-            }} if checkin_enabled else {}),
+            **({"arrival_policy": arrival_policy} if checkin_enabled else {}),
             "effective_settings": {
                 "meal_preparation_seconds": settings.meal_preparation_seconds,
                 "room_cleaning_seconds": settings.room_cleaning_seconds,
@@ -372,7 +387,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 run=run,
                 guest_code=code,
                 arrival_order=arrival_order,
-                due_at=start.start_time + 1800,
+                due_at=start.start_time + scheduled_guest_offsets[code],
                 profile={
                     "name": f"Guest {int(code[-3:])}",
                     "age": 30,
@@ -455,6 +470,7 @@ def _seed_scenario_water_source_knowledge(run: Run) -> None:
 
 def _seed_initial_room_knowledge(run: Run) -> None:
     """Record each in-house guest's own room as an initial scenario fact."""
+    manifest = scenario_manifest_payload(run)
     Evidence.objects.bulk_create([
         Evidence(
             run=run,
@@ -464,7 +480,7 @@ def _seed_initial_room_knowledge(run: Run) -> None:
             predicate=EvidencePredicate.PERSONAL_ROOM_ASSIGNMENT.value,
             value={"room_code": assignment.room.code},
             kind=EvidenceKind.GENERATED.value,
-            source="first_hotel_definition_v3",
+            source=f"first_hotel_definition_v{manifest['definition_version']}",
             learned_at=run.simulation_time,
             effective_at=run.simulation_time,
             event=None,

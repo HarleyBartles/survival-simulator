@@ -134,7 +134,10 @@ def setup_configuration_payload() -> dict:
             "receptionist_count": 3,
         },
         "arrival_policy": {
-            "seconds_after_start": 1800,
+            "seconds_after_start_by_guest_code": {
+                "guest-001": 1800,
+                "guest-002": 2700,
+            },
             "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
         },
         "guest_count_options": list(FIRST_HOTEL_GUEST_COUNT_OPTIONS),

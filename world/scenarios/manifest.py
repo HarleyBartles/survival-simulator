@@ -59,13 +59,13 @@ def run_supports_first_hotel_hydration(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"2", "3"})
+            and manifest["definition_version"] in {"2", "3", "4"})
 
 
 def run_supports_first_hotel_checkin(run) -> bool:
-    """Enable scheduled arrivals only for Runs pinned to first-hotel definition 3."""
+    """Enable scheduled arrivals for first-hotel definitions 3 and 4."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] == "3")
+            and manifest["definition_version"] in {"3", "4"})

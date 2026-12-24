@@ -804,7 +804,7 @@ components:
           properties:
             code: { type: string, const: first_hotel }
             label: { type: string, const: First hotel }
-            version: { type: string, const: '3' }
+            version: { type: string, const: '4' }
           additionalProperties: false
         start:
           type: object
@@ -817,9 +817,15 @@ components:
           additionalProperties: false
         arrival_policy:
           type: object
-          required: [seconds_after_start, arrivals_by_guest_count]
+          required: [seconds_after_start_by_guest_code, arrivals_by_guest_count]
           properties:
-            seconds_after_start: { type: integer, const: 1800 }
+            seconds_after_start_by_guest_code:
+              type: object
+              required: [guest-001, guest-002]
+              properties:
+                guest-001: { type: integer, const: 1800 }
+                guest-002: { type: integer, const: 2700 }
+              additionalProperties: false
             arrivals_by_guest_count:
               type: object
               required: ['1', '4', '12']

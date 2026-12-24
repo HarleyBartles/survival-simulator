@@ -50,7 +50,13 @@ class ScenarioManifestApiTests(TestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()["scenario_manifest"], pinned)
 
-    def test_first_hotel_hydration_requires_saved_v3_definition_version_two(self):
+    def test_first_hotel_hydration_uses_only_saved_supported_definitions(self):
+        version_four = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "4",
+            },
+        )
         version_three = Run.objects.create(
             execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
             scenario_manifest={
@@ -87,6 +93,7 @@ class ScenarioManifestApiTests(TestCase):
         )
 
         self.assertTrue(run_supports_first_hotel_hydration(version_three))
+        self.assertTrue(run_supports_first_hotel_hydration(version_four))
         self.assertTrue(run_supports_first_hotel_hydration(version_two))
         self.assertFalse(run_supports_first_hotel_hydration(version_one))
         self.assertFalse(run_supports_first_hotel_hydration(unversioned))
@@ -101,6 +108,12 @@ class ScenarioManifestApiTests(TestCase):
             execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
             scenario_manifest={
                 "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "3",
+            },
+        )
+        definition_four = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "4",
             },
         )
         definition_two = Run.objects.create(
@@ -127,6 +140,7 @@ class ScenarioManifestApiTests(TestCase):
         )
 
         self.assertTrue(helper(definition_three))
+        self.assertTrue(helper(definition_four))
         self.assertFalse(helper(definition_two))
         self.assertFalse(helper(unversioned))
         self.assertFalse(helper(historical_v2))

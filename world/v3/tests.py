@@ -104,6 +104,10 @@ class V3RunCreationTests(TestCase):
 
         self.assertEqual(set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
                          {"guest-003", "guest-004"})
+        initial_knowledge_sources = set(Evidence.objects.filter(
+            run=run, predicate="personal_room_assignment",
+        ).values_list("source", flat=True))
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v3"})
         arrivals = list(V3ScheduledGuestArrival.objects.filter(run=run).order_by("arrival_order"))
         self.assertEqual([item.guest_code for item in arrivals], ["guest-001", "guest-002"])
         self.assertEqual([item.due_at for item in arrivals], [71_800, 71_800])
@@ -122,7 +126,134 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_scheduled_arrival_materializes_once_after_worker_reconstruction(self):
+    def test_default_definition_four_persists_staggered_solo_arrivals(self):
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertEqual(run.v3_configuration["arrival_policy"], {
+            "seconds_after_start_by_guest_code": {
+                "guest-001": 1800, "guest-002": 2700,
+            },
+            "arrivals_by_guest_count": {"1": 0, "4": 2, "12": 2},
+        })
+        arrivals = list(run.v3_scheduled_guest_arrivals.order_by("arrival_order"))
+        self.assertEqual([item.guest_code for item in arrivals], ["guest-001", "guest-002"])
+        self.assertEqual([item.due_at for item in arrivals], [71_800, 72_700])
+        self.assertTrue(all(item.person_id is None for item in arrivals))
+        self.assertEqual(
+            set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
+            {"guest-003", "guest-004"},
+        )
+        initial_knowledge_sources = set(Evidence.objects.filter(
+            run=run, predicate="personal_room_assignment",
+        ).values_list("source", flat=True))
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v4"})
+        self.assertTrue(all(not item.party_code for item in run.people.filter(
+            role=Person.Role.GUEST,
+        )))
+
+    def test_default_definition_four_keeps_single_guest_in_house(self):
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
+        guest = run.people.get(role=Person.Role.GUEST)
+        self.assertIsNotNone(guest.v3_room_assignment)
+        self.assertFalse(guest.party_code)
+
+    def test_staggered_arrival_and_each_checkin_recover_independently(self):
+        from world.v3.checkin import accept_checkin, request_checkin
+        from world.v3.choices import eligible_receptionists_for_checkin
+        from world.v3.worker import advance_one
+
+        run = _create_run(
+            HotelStart("first_hotel", 64_800, 4, 4, 1), HotelSettings(seed=827),
+        )
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+
+        def advance(key):
+            command, _ = submit_run_command(
+                run.pk, idempotency_key=key, kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            return result
+
+        def replace_worker():
+            nonlocal owner, generation
+            release_run_lease(run.pk, owner, generation)
+            owner = uuid4()
+            generation = acquire_run_lease(run.pk, owner)
+
+        try:
+            first_arrival = advance("v4-first-solo-arrival")
+            self.assertEqual(first_arrival["simulation_time"], 66_600)
+            self.assertEqual(len(first_arrival["arrived_guests"]), 1)
+            first_guest = run.people.get(code="guest-001")
+            second_arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-002")
+            self.assertEqual(second_arrival.status, V3ScheduledGuestArrival.Status.PENDING)
+            self.assertEqual(second_arrival.due_at, 67_500)
+
+            first_request = request_checkin(run, first_guest, first_arrival["simulation_time"])
+            first_service = accept_checkin(
+                run, eligible_receptionists_for_checkin(run)[0], first_request,
+                first_arrival["simulation_time"],
+            )
+            replace_worker()
+            self.assertEqual(advance("v4-first-service-recovery")["simulation_time"], 66_900)
+            first_service.refresh_from_db()
+            self.assertEqual(first_service.status, V3GuestCheckIn.Status.TRAVELLING)
+            self.assertEqual(advance("v4-first-room-travel-recovery")["simulation_time"], 66_960)
+            first_service.refresh_from_db()
+            self.assertEqual(first_service.status, V3GuestCheckIn.Status.COMPLETE)
+
+            second_result = advance("v4-second-solo-arrival")
+            self.assertEqual(second_result["simulation_time"], 67_500)
+            self.assertEqual(len(second_result["arrived_guests"]), 1)
+            second_guest = run.people.get(code="guest-002")
+            self.assertFalse(first_guest.party_code)
+            self.assertFalse(second_guest.party_code)
+            self.assertEqual(first_service.guest_id, first_guest.pk)
+
+            second_request = request_checkin(run, second_guest, second_result["simulation_time"])
+            second_service = accept_checkin(
+                run, eligible_receptionists_for_checkin(run)[0], second_request,
+                second_result["simulation_time"],
+            )
+            replace_worker()
+            self.assertEqual(advance("v4-second-service-recovery")["simulation_time"], 67_800)
+            second_service.refresh_from_db()
+            self.assertEqual(second_service.status, V3GuestCheckIn.Status.TRAVELLING)
+            self.assertEqual(advance("v4-second-room-travel-recovery")["simulation_time"], 67_860)
+            second_service.refresh_from_db()
+            self.assertEqual(second_service.status, V3GuestCheckIn.Status.COMPLETE)
+
+            assignments = list(V3GuestRoomAssignment.objects.filter(
+                person__in=(first_guest, second_guest),
+            ).values_list("person_id", "room_id"))
+            self.assertEqual(len(assignments), 2)
+            self.assertEqual(len({room_id for _, room_id in assignments}), 2)
+            self.assertEqual(V3GuestCheckIn.objects.filter(
+                guest__in=(first_guest, second_guest), status=V3GuestCheckIn.Status.COMPLETE,
+            ).count(), 2)
+            for checkin in (first_service, second_service):
+                self.assertEqual(Evidence.objects.filter(
+                    owner=checkin.guest,
+                    predicate="personal_room_assignment",
+                    event__kind="v3.guest.checkin_completed",
+                ).count(), 1)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_simultaneous_definition_three_arrivals_materialize_after_worker_reconstruction(self):
         from world.v3.worker import advance_one
 
         run = create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
@@ -150,6 +281,7 @@ class V3RunCreationTests(TestCase):
             arrivals = list(V3ScheduledGuestArrival.objects.filter(run=run).order_by("arrival_order"))
             self.assertTrue(all(item.status == V3ScheduledGuestArrival.Status.ARRIVED
                                 and item.arrived_at == 71_800 and item.person_id for item in arrivals))
+            self.assertTrue(all(not item.person.party_code for item in arrivals))
             self.assertEqual(set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
                              {"guest-001", "guest-002", "guest-003", "guest-004"})
             self.assertEqual(run.events.filter(kind="v3.guest.arrived").count(), 2)
@@ -679,12 +811,17 @@ class V3RunCreationTests(TestCase):
         finally:
             release_run_lease(run.pk, owner, generation)
 
-    def test_second_waiting_guest_does_not_block_active_service_or_next_fifo_task(self):
+    def test_simultaneous_solo_arrivals_queue_independently_for_checkin_and_rooms(self):
         from world.v3.checkin import accept_checkin, request_checkin
         from world.v3.worker import advance_one, resolve_receptionist_one
 
-        run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
-                         HotelSettings(seed=799), scenario_definition_version="3")
+        run = _create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                          HotelSettings(seed=799))
+        second_arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-002")
+        second_arrival.due_at = run.v3_scheduled_guest_arrivals.get(
+            guest_code="guest-001",
+        ).due_at
+        second_arrival.save(update_fields=["due_at"])
         owner = uuid4()
         generation = acquire_run_lease(run.pk, owner)
         try:
@@ -700,12 +837,17 @@ class V3RunCreationTests(TestCase):
             run.refresh_from_db()
             guest_one = run.people.get(code="guest-001")
             guest_two = run.people.get(code="guest-002")
+            self.assertFalse(guest_one.party_code)
+            self.assertFalse(guest_two.party_code)
             receptionist = run.people.get(code="receptionist-002")
             first = request_checkin(run, guest_one, run.simulation_time)
             second = request_checkin(run, guest_two, run.simulation_time)
             first = accept_checkin(run, receptionist, first, run.simulation_time)
             self.assertEqual(first.status, V3GuestCheckIn.Status.SERVICING)
             self.assertEqual(second.status, V3GuestCheckIn.Status.WAITING)
+            release_run_lease(run.pk, owner, generation)
+            owner = uuid4()
+            generation = acquire_run_lease(run.pk, owner)
             self.assertIsNone(resolve_receptionist_one(
                 Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
                 fencing_generation=generation, command_id=None,
@@ -743,6 +885,11 @@ class V3RunCreationTests(TestCase):
             self.assertEqual(result["checkin_id"], second.pk)
             self.assertEqual(second.status, V3GuestCheckIn.Status.SERVICING)
             self.assertEqual(second.receptionist_id, receptionist.pk)
+            self.assertNotEqual(first.reserved_room_id, second.reserved_room_id)
+            self.assertEqual(run.events.filter(kind="v3.guest.arrived").count(), 2)
+            self.assertEqual(V3GuestCheckIn.objects.filter(
+                run=run, status=V3GuestCheckIn.Status.SERVICING,
+            ).count(), 1)
         finally:
             release_run_lease(run.pk, owner, generation)
 
@@ -3540,7 +3687,7 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "3",
+            "definition_version": "4",
         })
         self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
         self.assertEqual(run.simulation_time, 70000)
