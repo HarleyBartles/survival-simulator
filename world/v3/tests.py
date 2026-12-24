@@ -11,10 +11,12 @@ from unittest.mock import patch
 import threading
 
 from world.models import (
-    Boundary, Connection, Location, Person, RestaurantTable, Run, RunCommand, RunRuntimeLease,
+    Boundary, Connection, Evidence, Location, Person, RestaurantTable, Run, RunCommand,
+    RunRuntimeLease,
     V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent,
     V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, WorldEvent,
 )
+from world.knowledge import EvidenceKind, EvidenceSubjectKind
 from world.codex import ChoiceAnswer, DecisionPacket
 from world.decision import DecisionError, build_decision_body
 from world.run_runtime_commands import (
@@ -59,6 +61,62 @@ from world.run_runtime_worker import RunRuntimeWorker
 
 
 class V3RunCreationTests(TestCase):
+    def test_v2_first_hotel_offers_water_and_seeds_only_owner_known_sources(self):
+        start = HotelStart("first_hotel", 70_000, 2, 4, 1)
+        run = create_run(start, HotelSettings(seed=812))
+
+        locations = {location.code: location for location in run.locations.all()}
+        all_source_codes = set(locations)
+        self.assertTrue(all("drink_water" in location.activities for location in locations.values()))
+
+        for person in run.people.order_by("code"):
+            expected_codes = all_source_codes
+            if person.role == Person.Role.GUEST:
+                expected_codes = {
+                    code for code, location in locations.items()
+                    if Person.Role.GUEST in location.known_to_roles
+                }
+            evidence = list(Evidence.objects.filter(
+                run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
+                predicate="water_source_offered",
+            ).select_related("event"))
+            self.assertEqual({fact.subject_code for fact in evidence}, expected_codes)
+            self.assertTrue(all(fact.value is True for fact in evidence))
+            self.assertTrue(all(fact.kind == EvidenceKind.GENERATED.value for fact in evidence))
+            self.assertTrue(all(fact.source == "first_hotel_definition_v2" for fact in evidence))
+            self.assertTrue(all(fact.learned_at == start.start_time for fact in evidence))
+            self.assertTrue(all(fact.effective_at == start.start_time for fact in evidence))
+            self.assertEqual(len({fact.event_id for fact in evidence}), 1)
+            source_event = evidence[0].event
+            self.assertEqual(source_event.person_id, person.pk)
+            self.assertEqual(source_event.simulation_time, start.start_time)
+            self.assertEqual(source_event.kind, "v3.scenario.water_sources_known")
+            self.assertEqual(
+                set(source_event.payload["source_location_codes"]), expected_codes,
+            )
+
+        guest = run.people.get(code="guest-001")
+        guest_codes = set(Evidence.objects.filter(
+            run=run, owner=guest,
+            predicate="water_source_offered",
+        ).values_list("subject_code", flat=True))
+        self.assertNotIn("kitchen", guest_codes)
+        self.assertNotIn("staffroom", guest_codes)
+        self.assertFalse(run.evidence.filter(kind=EvidenceKind.EXPERIENCED.value).exists())
+        self.assertFalse(run.events.filter(kind__startswith="v3.water.").exists())
+
+    def test_unversioned_declared_start_does_not_gain_hydration_offerings_or_sources(self):
+        run = create_run(
+            HotelStart("unversioned-hydration-control", 70_000, 1, 4, 1),
+            HotelSettings(seed=813),
+        )
+
+        self.assertIsNone(run.scenario_manifest)
+        self.assertTrue(all(
+            "drink_water" not in location.activities for location in run.locations.all()
+        ))
+        self.assertFalse(run.evidence.filter(predicate="water_source_offered").exists())
+
     def test_narrator_keeps_belief_history_typed_through_schema_and_render(self):
         from world.v3.narrator_contract import (
             NarratorBeliefMemory, NarratorHistoryEntry, NarratorOutput,
@@ -1449,7 +1507,7 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "1",
+            "definition_version": "2",
         })
         self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
         self.assertEqual(run.simulation_time, 70000)

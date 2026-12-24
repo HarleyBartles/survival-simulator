@@ -11,6 +11,16 @@ Before changing simulation behavior, option generation, state, time, persistence
 5. Keep causal explanations visible from a person's observed situation and pressures, through eligible options and choice, to mechanical outcome.
 6. For staff organization, follow [ADR-0010](docs/decisions/0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0015](docs/decisions/0015-explicit-staff-reporting-and-role-work.md), and [ADR-0030](docs/decisions/0030-active-role-obligations-for-demand-backed-work.md): derive titles and departments from the typed job catalog, expose only the decision owner's role and direct supervisor, keep real demand-backed shift work visible without forcing work from job title alone, and keep reporting separate from access, trust, knowledge, task acceptance and coworkers' live state.
 
+## Plan execution approval
+
+For work already authorized by the user, the session owner may approve an implementation plan and select its execution method without waiting for another user review or approval. This overrides skill instructions that require presenting the plan to the user or obtaining their approval before implementation.
+
+Before execution, check the plan against the authorized goal, current repository state, acceptance criteria, dependencies, recovery cases and stop conditions. Use a fresh-context read-only review or a suitable dry run when it would materially improve confidence. Address actionable findings, then proceed within the authorized scope. A fresh subagent may perform that review when available and permitted; the session owner remains accountable for the decision.
+
+Ask the user when a consequential product decision remains genuinely unresolved, the plan exceeds the authorized scope, or the user has explicitly reserved approval. Do not treat an existing v2 behavior as an automatic v3 requirement.
+
+This instruction does not bypass required final independent review, exact-head checks, or explicit user limits on merge, deployment, data deletion or other actions.
+
 At the start of design or implementation work, read the [ADR index](docs/decisions/README.md) and relevant decisions to understand the existing contracts and identify conflicts with the proposed work. Before handoff, review the implemented change against those ADRs and decide whether the work needs a new ADR or an existing decision modified or superseded. Follow the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for that assessment.
 
 Treat [.agents/design-principles.md](.agents/design-principles.md) as living guidance. When accepted user direction, an ADR/invariant change, or implementation evidence materially shifts a principle, update or retire the affected guidance in the same reviewed planning/decision slice. This is BAU; keep detailed contracts in their canonical ADRs and invariants, and do not use principles to settle open product decisions.

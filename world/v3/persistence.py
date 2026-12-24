@@ -9,7 +9,9 @@ from django.db.models import Q
 from django.utils import timezone
 
 from world.codex import PressureName, StaffJobName, StaffScheduleName
-from world.models import Connection, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment
+from world.models import (
+    Connection, Evidence, Location, Person, RestaurantTable, Run, V3GuestRoomAssignment,
+)
 from world.models import (
     RunCommand,
     V3HousekeepingObligation,
@@ -17,13 +19,16 @@ from world.models import (
     V3RestaurantOrder,
     V3SleepEpisode,
 )
+from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     assert_run_lease_locked,
     complete_run_command_locked,
 )
 from world.scenarios.catalog import resolve_scenario
-from world.scenarios.manifest import scenario_manifest_for_preset
+from world.scenarios.manifest import (
+    run_supports_first_hotel_hydration, scenario_manifest_for_preset,
+)
 from world.v3.boundary import BoundaryOutcome
 from world.v3.hotel import COOK_ROTA, HotelSettings, HotelStart, validate_cook_coverage
 from world.v3.runtime import RunIdentity, RunRuntime
@@ -214,29 +219,39 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
         seed=settings.seed,
         bootstrap_ruleset="v3.declared_hotel.v1",
     )
+    hydration_enabled = run_supports_first_hotel_hydration(run)
+
+    def offered_activities(*activities: str) -> list[str]:
+        return [*activities, "drink_water"] if hydration_enabled else list(activities)
+
     locations = {
         "lobby": Location.objects.create(
             run=run, code="lobby", name="Lobby", x=0, y=0,
-            activities=["rest"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+            activities=offered_activities("rest"), capacities={}, access_roles=[],
+            known_to_roles=["guest", "staff"],
         ),
         "restaurant": Location.objects.create(
             run=run, code="restaurant", name="Restaurant", x=100, y=0,
-            activities=["eat"], capacities={}, access_roles=[], known_to_roles=["guest", "staff"],
+            activities=offered_activities("eat"), capacities={}, access_roles=[],
+            known_to_roles=["guest", "staff"],
         ),
         "kitchen": Location.objects.create(
             run=run, code="kitchen", name="Kitchen", x=200, y=0,
-            activities=["prepare_meal"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+            activities=offered_activities("prepare_meal"), capacities={},
+            access_roles=["staff"], known_to_roles=["staff"],
         ),
         "staffroom": Location.objects.create(
             run=run, code="staffroom", name="Staffroom", x=0, y=100,
-            activities=["sleep"], capacities={}, access_roles=["staff"], known_to_roles=["staff"],
+            activities=offered_activities("sleep"), capacities={}, access_roles=["staff"],
+            known_to_roles=["staff"],
         ),
     }
     for index in range(1, start.guest_count + 1):
         code = f"room-{index:03d}"
         locations[code] = Location.objects.create(
             run=run, code=code, name=f"Guest room {index}", x=index * 10, y=200,
-            activities=["sleep"], capacities={}, access_roles=["guest", "staff"],
+            activities=offered_activities("sleep"), capacities={},
+            access_roles=["guest", "staff"],
             known_to_roles=["guest", "staff"],
         )
     for origin, destination in combinations(locations.values(), 2):
@@ -302,9 +317,43 @@ def create_run(start: HotelStart, settings: HotelSettings) -> Run:
             supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
             **_staff_pressure_fields(settings.seed, f"cook-{index:03d}"),
         )
+    if hydration_enabled:
+        _seed_scenario_water_source_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
+
+
+def _seed_scenario_water_source_knowledge(run: Run) -> None:
+    """Persist each owner's declared first-hotel source knowledge at Run start."""
+    from world.v3.events import append_event
+
+    locations = list(run.locations.order_by("code"))
+    for person in run.people.order_by("code"):
+        sources = [
+            location for location in locations
+            if "drink_water" in location.activities and person.role in location.known_to_roles
+        ]
+        if not sources:
+            continue
+        source_codes = [location.code for location in sources]
+        event = append_event(
+            run, "v3.scenario.water_sources_known", at=run.simulation_time,
+            person_id=person.pk, actors=(person.code,), location_id=person.location_id,
+            payload={"source_location_codes": source_codes, "definition_version": "2"},
+        )
+        Evidence.objects.bulk_create([
+            Evidence(
+                run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
+                subject_code=location.code,
+                predicate=EvidencePredicate.WATER_SOURCE_OFFERED.value,
+                value=True, kind=EvidenceKind.GENERATED.value,
+                source="first_hotel_definition_v2",
+                learned_at=run.simulation_time, effective_at=run.simulation_time,
+                event=event,
+            )
+            for location in sources
+        ])
 
 
 def _staff_pressure_fields(seed: int, person_code: str) -> dict:
