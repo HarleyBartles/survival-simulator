@@ -3435,6 +3435,12 @@ class V3WaterJourneyTests(TransactionTestCase):
             _recent_history(next_choice)[0].outcome,
             "You left the restaurant before the meal was ready.",
         )
+        order.meal_outcome = "service_closed"
+        order.save(update_fields=["meal_outcome"])
+        self.assertEqual(
+            _recent_history(next_choice)[0].outcome,
+            "The restaurant closed before you reached a table.",
+        )
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
