@@ -418,6 +418,7 @@ _EVIDENCE_FIELDS = {
     'notice_interpretation': {'text', 'best_understanding', 'uncertainty'},
     'activity_outcome': {'outcome', 'reason_code', 'activity_code', 'target_location_code'},
     'personal_room_assignment': {'room_code'},
+    'meal_service_schedule': {'breakfast', 'lunch', 'dinner'},
 }
 _PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'provider'}
 _OPTION_FIELDS = {

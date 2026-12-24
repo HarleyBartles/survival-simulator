@@ -434,6 +434,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
+    if (scenario_manifest_payload(run) or {}).get("definition_version") == "5":
+        _seed_initial_meal_schedule_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
@@ -491,6 +493,28 @@ def _seed_initial_room_knowledge(run: Run) -> None:
         for assignment in V3GuestRoomAssignment.objects.filter(
             run=run,
         ).select_related("person", "room").order_by("person__code")
+    ])
+
+
+def _seed_initial_meal_schedule_knowledge(run: Run) -> None:
+    """Record the definition-5 schedule as an initial fact for in-house guests and reception."""
+    windows = run.v3_configuration["effective_settings"]["meal_service_windows"]
+    owners = [assignment.person for assignment in V3GuestRoomAssignment.objects.filter(
+        run=run,
+    ).select_related("person").order_by("person__code")]
+    owners.extend(run.people.filter(
+        role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+    ).order_by("code"))
+    Evidence.objects.bulk_create([
+        Evidence(
+            run=run, owner=owner, subject_kind=EvidenceSubjectKind.WORLD.value,
+            subject_code="restaurant",
+            predicate=EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+            value=windows, kind=EvidenceKind.GENERATED.value,
+            source="first_hotel_definition_v5", learned_at=run.simulation_time,
+            effective_at=run.simulation_time, event=None,
+        )
+        for owner in owners
     ])
 
 

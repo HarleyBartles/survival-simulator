@@ -86,12 +86,12 @@
 
 **Interfaces:** Reuse `Evidence`, `EvidencePredicate.MEAL_SERVICE_SCHEDULE`, and the existing `meal_service_windows_for` projection. Definition-5 in-house guests and Receptionists receive scenario-source own schedule Evidence effective and learned at Run start without a fabricated event. A completed definition-5 check-in communicates the persisted schedule facts only from the Receptionist's owner-known Evidence and creates recipient-owned guest Evidence linked to the existing communication event. Earlier definitions keep their current check-in communication.
 
-- [ ] Add failing tests distinguishing saved Run schedule from owner knowledge and initial Evidence from in-simulation communication.
-- [ ] Add a check-in test proving the arrival guest receives the schedule only at completed communication, while an internal room reservation or incomplete service does not communicate it.
-- [ ] Add a test proving the Receptionist can communicate only the schedule fact they personally know and schedule Evidence is not copied from another staff or guest owner.
-- [ ] Add privacy tests proving another person's schedule Evidence and private facts never enter a guest's all-people projection or D1 packet.
-- [ ] Implement typed, bounded schedule Evidence using current event and source contracts; do not add a parallel knowledge store.
-- [ ] Run focused check-in, Evidence, and projection tests.
+- [x] Add failing tests distinguishing saved Run schedule from owner knowledge and initial Evidence from in-simulation communication.
+- [x] Add a check-in test proving the arrival guest receives the schedule only at completed communication, while an internal room reservation or incomplete service does not communicate it.
+- [x] Add a test proving the Receptionist can communicate only the schedule fact they personally know and schedule Evidence is not copied from another staff or guest owner.
+- [x] Add privacy tests proving another person's schedule Evidence and private facts never enter a guest's all-people projection or D1 packet.
+- [x] Implement typed, bounded schedule Evidence using current event and source contracts; do not add a parallel knowledge store.
+- [x] Run focused check-in, Evidence, and projection tests.
 
 ### Task 4: Pass only relevant known schedule facts to Qwen and recover boundaries
 

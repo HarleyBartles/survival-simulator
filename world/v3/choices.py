@@ -1111,7 +1111,8 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         intention_definitions=intentions,
         activity_definitions=activities,
         setting_definitions=settings,
-        known_evidence=water_evidence, options=options,
+        known_evidence=[*water_evidence, *_relevant_meal_schedule_evidence(run, staff, options)],
+        options=options,
     )
     return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"),
                          owner_id=owner_id, fencing_generation=fencing_generation)
@@ -1427,6 +1428,29 @@ def _relevant_room_evidence(run: Run, guest: Person, options: list) -> list:
     )]
 
 
+def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) -> list:
+    """Return this owner's schedule fact only when a meal choice makes it relevant."""
+    if (run.scenario_manifest.get("definition_version") != "5"
+            or not any(option.kind in {"restaurant_meal_choice", "restaurant_consume_choice"}
+                       for option in options)):
+        return []
+    from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
+    fact = Evidence.objects.filter(
+        run=run, owner=person, subject_kind=EvidenceSubjectKind.WORLD.value,
+        subject_code="restaurant", predicate=EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+        learned_at__lte=run.simulation_time,
+    ).order_by("-learned_at", "-pk").first()
+    if fact is None:
+        return []
+    return [KnownEvidence(
+        subject_kind=fact.subject_kind, subject_id=fact.subject_code,
+        predicate=fact.predicate, value=fact.value, kind=fact.kind,
+        source=fact.source, learned_at=fact.learned_at,
+        effective_at=fact.effective_at,
+        source_event_sequence=fact.event.sequence if fact.event_id else None,
+    )]
+
+
 def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                         fencing_generation=None) -> V3ChoiceRequest:
     """Freeze feasible personal pressure or active room-visit choices for a guest."""
@@ -1650,7 +1674,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         intention_definitions={key: INTENTION_DEFINITIONS[key] for key in intention_keys},
         activity_definitions=activity_definitions,
         setting_definitions={key: SETTING_DEFINITIONS[key] for key in setting_keys},
-        known_evidence=[*water_evidence, *_relevant_room_evidence(run, guest, options)],
+        known_evidence=[*water_evidence, *_relevant_room_evidence(run, guest, options),
+                        *_relevant_meal_schedule_evidence(run, guest, options)],
         active_housekeeping_cleaning=(HousekeepingCleaningContext(
             visit_id=stop_visit.pk, room_code=stop_visit.obligation.room.code,
             housekeeper_code=stop_visit.housekeeper.code,
