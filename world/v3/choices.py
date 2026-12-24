@@ -565,6 +565,8 @@ def resolve_frozen_choice(choice_id: int, *, owner_id=None, fencing_generation=N
 
 def next_choice_available(run: Run) -> bool:
     """Report whether a guest or staff member can make a choice now."""
+    from world.models import V3GuestCheckIn, V3ScheduledGuestArrival
+
     if V3ChoiceRequest.objects.filter(
             run=run, source_revision=run.revision,
             status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
@@ -582,6 +584,9 @@ def next_choice_available(run: Run) -> bool:
     active_water_people = set(run.v3_water_journeys.filter(
         status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
     ).values_list("active_person_id", flat=True))
+    active_checkin_guests = set(run.v3_guest_checkins.filter(
+        status__in=(V3GuestCheckIn.Status.SERVICING, V3GuestCheckIn.Status.TRAVELLING),
+    ).values_list("guest_id", flat=True))
     for guest in Person.objects.filter(
             run=run, role=Person.Role.GUEST, v3_room_assignment__isnull=False,
     ).select_related("v3_room_assignment", "location").order_by("code"):
@@ -590,6 +595,7 @@ def next_choice_available(run: Run) -> bool:
                 and active_cleaning_visit_for_occupant(run, guest) is not None):
             return True
         if (guest.pk not in active_sleepers and guest.pk not in active_water_people
+                and guest.pk not in active_checkin_guests
                 and ((guest.location_id == guest.v3_room_assignment.room_id
                       and guest_hunger_choice_due(guest, run.simulation_time))
                      or (sleep_choice_due(guest, run.simulation_time)
@@ -624,8 +630,10 @@ def next_choice_available(run: Run) -> bool:
         return True
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
-        from world.models import V3GuestCheckIn, V3ScheduledGuestArrival
         from world.v3.checkin import receptionist_is_present
+        active_water_people = set(run.v3_water_journeys.filter(
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+        ).values_list("active_person_id", flat=True))
 
         arrivals = V3ScheduledGuestArrival.objects.filter(
             run=run, status=V3ScheduledGuestArrival.Status.ARRIVED,
@@ -636,9 +644,10 @@ def next_choice_available(run: Run) -> bool:
                 V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING,
             ),
         ).select_related("person").order_by("arrival_order")
-        if any(item.next_checkin_prompt_at is None
+        if any(item.person_id not in active_water_people
+               and (item.next_checkin_prompt_at is None
                or item.next_checkin_prompt_at <= run.simulation_time
-               for item in arrivals):
+               ) for item in arrivals):
             return True
         active_service = V3GuestCheckIn.objects.filter(
             run=run, status=V3GuestCheckIn.Status.SERVICING,
@@ -1264,6 +1273,11 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                     V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
     ).exists():
         raise DecisionError("guest_checkin_unavailable", "Guest already has an active check-in request")
+    if V3WaterJourney.objects.filter(
+            run=run, active_person=guest,
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).exists():
+        raise DecisionError("guest_checkin_unavailable", "Guest is busy with a water action")
     if arrival.next_checkin_prompt_at is not None and arrival.next_checkin_prompt_at > run.simulation_time:
         raise DecisionError("guest_checkin_not_due", "Guest is not due to reconsider check-in")
     active_service = V3GuestCheckIn.objects.filter(
@@ -1416,6 +1430,11 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                                 grow_fatigue, sleep_choice_due, sleep_kind_at,
                                 sleep_route_available, room_assignment_for)
     assignment = room_assignment_for(guest) if guest is not None else None
+    if (guest is not None and V3GuestCheckIn.objects.filter(
+            run=run, guest=guest,
+            status__in=(V3GuestCheckIn.Status.SERVICING, V3GuestCheckIn.Status.TRAVELLING),
+    ).exists()):
+        raise DecisionError("guest_choice_unavailable", "Guest is completing check-in or travelling to their room")
     at_home = (assignment is not None and guest.location_id == assignment.room_id)
     from world.v3.housekeeping import active_cleaning_visit_for_occupant
     stop_visit = (active_cleaning_visit_for_occupant(run, guest)

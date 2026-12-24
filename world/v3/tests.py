@@ -328,6 +328,12 @@ class V3RunCreationTests(TestCase):
 
         run.simulation_time = completed_at
         run.save(update_fields=["simulation_time"])
+        guest.thirst = Decimal("0.250")
+        guest.save(update_fields=["thirst"])
+        run.revision += 1
+        run.save(update_fields=["revision"])
+        with self.assertRaisesRegex(DecisionError, "completing check-in"):
+            freeze_guest_choice(run.pk, guest.pk)
 
         request = arrive_in_room(run, request, request.travel_due_at)
         run.simulation_time = request.completed_at
@@ -335,9 +341,10 @@ class V3RunCreationTests(TestCase):
         guest.refresh_from_db()
         self.assertEqual(request.status, V3GuestCheckIn.Status.COMPLETE)
         self.assertEqual(guest.location.code, "room-001")
+        guest.thirst = Decimal("0")
         guest.fatigue = guest.fatigue_tolerance
         guest.hunger = guest.hunger_tolerance
-        guest.save(update_fields=["fatigue", "hunger"])
+        guest.save(update_fields=["thirst", "fatigue", "hunger"])
         run.revision += 1
         run.save(update_fields=["revision"])
         from world.v3.narrator_contract import narrator_input
@@ -615,7 +622,7 @@ class V3RunCreationTests(TestCase):
             release_run_lease(run.pk, owner, generation)
 
     def test_arriving_guest_keeps_an_eligible_lobby_water_choice_alongside_checkin(self):
-        from world.v3.choices import freeze_arriving_guest_choice
+        from world.v3.choices import freeze_arriving_guest_choice, next_choice_available
         from world.v3.worker import advance_one, resolve_guest_one
 
         run = create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
@@ -634,6 +641,9 @@ class V3RunCreationTests(TestCase):
             )
             run.refresh_from_db()
             guest = run.people.get(code="guest-001")
+            other_arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-002")
+            other_arrival.next_checkin_prompt_at = run.simulation_time + 1_000
+            other_arrival.save(update_fields=["next_checkin_prompt_at"])
             guest.thirst = Decimal("0.250")
             guest.save(update_fields=["thirst"])
             packet = DecisionPacket.model_validate(
@@ -663,6 +673,9 @@ class V3RunCreationTests(TestCase):
             self.assertEqual(journey.status, V3WaterJourney.Status.DRINKING)
             self.assertEqual(journey.active_person_id, guest.pk)
             self.assertFalse(V3GuestCheckIn.objects.filter(guest=guest).exists())
+            self.assertFalse(next_choice_available(Run.objects.get(pk=run.pk)))
+            with self.assertRaisesRegex(DecisionError, "busy with a water action"):
+                freeze_arriving_guest_choice(run.pk, guest.pk)
         finally:
             release_run_lease(run.pk, owner, generation)
 
@@ -1140,7 +1153,10 @@ class V3RunCreationTests(TestCase):
 
     def test_receptionist_personal_travel_pauses_checkin_before_departure(self):
         from world.v3.checkin import accept_checkin, request_checkin
-        from world.v3.choices import apply_guest_checkin_choice, freeze_arriving_guest_choice
+        from world.v3.choices import (
+            apply_guest_checkin_choice, eligible_receptionists_for_checkin,
+            freeze_arriving_guest_choice,
+        )
         from world.v3.worker import advance_one
 
         run = create_run(HotelStart("first_hotel", 73_000, 4, 4, 1),
@@ -1210,6 +1226,9 @@ class V3RunCreationTests(TestCase):
             ).exists())
             self.assertEqual(result["water_status"], V3WaterJourney.Status.TRAVELLING)
             self.assertFalse(V3GuestRoomAssignment.objects.filter(person=guest).exists())
+            self.assertNotIn(receptionist, eligible_receptionists_for_checkin(run))
+            with self.assertRaisesRegex(ValueError, "on shift and at the lobby"):
+                accept_checkin(run, receptionist, active, run.simulation_time)
         finally:
             release_run_lease(run.pk, owner, generation)
 

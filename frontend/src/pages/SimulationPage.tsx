@@ -175,6 +175,13 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
   const dutyStateLabel = {
     on_shift: 'On shift', off_shift: 'Off shift', break_available: 'Break window open',
   }[staffSchedule?.duty_state || '']
+  const checkIn = detail?.guest_check_in
+  const checkInLabel = checkIn ? ({
+    arrived: 'Arrived in the lobby', waiting: 'Waiting for reception',
+    servicing: 'Being checked in', paused: 'Check-in paused', travelling: 'Travelling to the assigned room',
+    checked_in: 'Checked in', expired: 'Check-in request expired',
+  }[checkIn.status]) : null
+  const checkInDeadline = checkIn?.wait_deadline ?? checkIn?.service_deadline ?? checkIn?.travel_deadline
 
   return <section className="panel person-panel">
     <div className="panel-heading">
@@ -189,6 +196,14 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
       {person.conditions?.wet && <span className="wet-tag">Wet from the storm</span>}
       <span>{person.location_name}</span>
     </div>
+    {checkIn && <div className="work-task-card guest-checkin-card">
+      <div className="eyebrow">Arrival and check-in</div>
+      <strong>{checkInLabel}</strong>
+      {checkInDeadline !== undefined && <span>
+        {checkIn.status === 'waiting' ? 'Patience deadline' : checkIn.status === 'servicing' ? 'Service due'
+            : checkIn.status === 'travelling' ? 'Room arrival due' : 'Boundary'} · {formatClock(checkInDeadline)}
+      </span>}
+    </div>}
     {staffSchedule && <div className="staff-schedule-card">
       <div className="eyebrow">{staffSchedule.shift_label} · {dutyStateLabel}</div>
       <span>{staffSchedule.break_available ? 'Break window open until' : 'Next break window'} · {formatClock(staffSchedule.break_available

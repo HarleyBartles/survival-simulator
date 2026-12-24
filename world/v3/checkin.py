@@ -3,7 +3,8 @@
 from world.codex import StaffJobName, staff_duty_context, StaffDutyStateName
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.models import (
-    Evidence, Person, Run, V3GuestCheckIn, V3GuestRoomAssignment,
+    Evidence, Person, Run, V3GuestCheckIn, V3GuestRoomAssignment, V3RestaurantOrder,
+    V3WaterJourney,
     V3ScheduledGuestArrival,
 )
 from world.scenarios.manifest import run_supports_first_hotel_checkin
@@ -62,7 +63,17 @@ def receptionist_is_present(receptionist: Person, at: int) -> bool:
             or receptionist.location.code != "lobby"):
         return False
     _, duty, _ = staff_duty_context(receptionist.staff_schedule_code, at)
-    return duty == StaffDutyStateName.ON_SHIFT
+    if duty != StaffDutyStateName.ON_SHIFT:
+        return False
+    if V3WaterJourney.objects.filter(
+            run=receptionist.run, active_person=receptionist,
+            status=V3WaterJourney.Status.TRAVELLING,
+    ).exists():
+        return False
+    return not V3RestaurantOrder.objects.filter(
+        run=receptionist.run, person=receptionist,
+        status=V3RestaurantOrder.Status.TRAVELLING,
+    ).exists()
 
 
 def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: int) -> V3GuestCheckIn:

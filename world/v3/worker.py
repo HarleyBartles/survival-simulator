@@ -293,8 +293,12 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                 status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
                             V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
             ).values_list("guest_id", flat=True))
+            active_water_guest_ids = set(run.v3_water_journeys.filter(
+                status__in=("travelling", "drinking"),
+            ).values_list("active_person_id", flat=True))
             arrival = next((item for item in arrivals
                             if item.person_id not in active_guest_ids
+                            and item.person_id not in active_water_guest_ids
                             and (item.next_checkin_prompt_at is None
                                  or item.next_checkin_prompt_at <= run.simulation_time)), None)
             if arrival is not None:
@@ -347,9 +351,13 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         active_water_people = set(run.v3_water_journeys.filter(
             status__in=("travelling", "drinking"),
         ).values_list("active_person_id", flat=True))
+        active_checkin_guests = set(run.v3_guest_checkins.filter(
+            status__in=(V3GuestCheckIn.Status.SERVICING, V3GuestCheckIn.Status.TRAVELLING),
+        ).values_list("guest_id", flat=True))
 
         guest = next((person for person in guests
                       if person.pk not in active_sleepers and person.pk not in active_water_people
+                      and person.pk not in active_checkin_guests
                       and _guest_choice_due(person, run)
                       and (_guest_can_stop_cleaning(person, run)
                            or not V3RestaurantOrder.objects.filter(
