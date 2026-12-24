@@ -140,7 +140,7 @@ const djangoProviderCatalog = {
 
 const v3RunSetup = {
   schema_version: 2,
-  scenario: { code: 'first_hotel', label: 'First hotel', version: '1' },
+  scenario: { code: 'first_hotel', label: 'First hotel', version: '2' },
   start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
   guest_count_options: [1, 4, 12],
   settings: {
@@ -290,7 +290,7 @@ test('v3 setup parser accepts the current Django first-hotel contract', async ()
 test('v3 setup parser rejects the previous unversioned scenario contract', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ ...v3RunSetup, schema_version: 1 }))
     .mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
-      scenario: { ...v3RunSetup.scenario, version: '2' },
+      scenario: { ...v3RunSetup.scenario, version: '1' },
     })))
   await expect(getV3RunSetup()).rejects.toThrow('invalid response')
   await expect(getV3RunSetup()).rejects.toThrow('invalid response')

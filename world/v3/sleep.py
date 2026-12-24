@@ -298,6 +298,8 @@ def settle_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
                  actors=(person.code,), location_id=person.location_id,
                  payload={"episode_id": episode.pk, "wake_reason": episode.wake_reason,
                           "remaining_fatigue": str(person.fatigue)})
+    from world.v3.choices import clear_active_intention
+    clear_active_intention(run, person, reason="rested", choice_id=episode.choice_id)
     return episode
 
 

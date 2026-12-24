@@ -129,7 +129,15 @@ function isPerson(value: unknown): value is Person {
       && (record.visit_id === undefined || isNumber(record.visit_id))
       && (record.person_id === undefined || isNumber(record.person_id))
       && isStringOrUndefined(record.requester_name)
-      && isOptional(record.latest_outcome, (outcome) => hasFields(outcome, (item) => isString(item.outcome))))))
+      && isOptional(record.latest_outcome, (outcome) => hasFields(outcome, (item) => isString(item.outcome)))))
+    && isOptional(item.water_journey, (journey) => hasFields(journey, (record) =>
+      isNumber(record.id) && isString(record.status) && isString(record.source_location_code)
+      && isNumber(record.started_at) && isNumber(record.remaining_seconds)
+      && (record.deadline_at === undefined || isNullableNumber(record.deadline_at))))
+    && isOptional(item.latest_water_outcome, (outcome) => hasFields(outcome, (record) =>
+      isNumber(record.journey_id) && isString(record.status)
+      && isString(record.source_location_code)
+      && (record.completed_at === undefined || isNullableNumber(record.completed_at)))))
 }
 
 function isLocation(value: unknown): value is SimulationRun['locations'][number] {
@@ -327,7 +335,7 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
   return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
     hasFields(value, (item) => item.schema_version === 2
       && hasFields(item.scenario, (scenario) => scenario.code === 'first_hotel'
-        && scenario.label === 'First hotel' && scenario.version === '1')
+        && scenario.label === 'First hotel' && scenario.version === '2')
       && hasFields(item.start, (start) => isNumber(start.start_time)
         && isNumber(start.cook_count) && isNumber(start.housekeeper_count))
       && isArrayOf(item.guest_count_options, isNumber)

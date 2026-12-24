@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections, connection, transaction
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -13,8 +13,9 @@ import threading
 from world.models import (
     Boundary, Connection, Evidence, Location, Person, RestaurantTable, Run, RunCommand,
     RunRuntimeLease,
-    V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent,
-    V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, WorldEvent,
+    V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3SleepEpisode,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3RestaurantOrder, V3WaterJourney,
+    WorldEvent,
 )
 from world.knowledge import EvidenceKind, EvidenceSubjectKind
 from world.codex import ChoiceAnswer, DecisionPacket
@@ -55,9 +56,12 @@ from world.v3.choices import (
     freeze_choice,
     freeze_cook_choice,
     freeze_guest_choice,
+    freeze_staff_personal_choice,
     next_choice_available,
     resolve_frozen_choice,
+    validate_water_choice,
 )
+from world.v3.water import settle_water_journey
 from world.test_decision import packet as valid_d1_packet
 from world.run_runtime_worker import RunRuntimeWorker
 
@@ -173,6 +177,526 @@ class V3RunCreationTests(TestCase):
             self.assertEqual(result["simulation_time"], 85_000)
         finally:
             release_run_lease(run.pk, owner, generation)
+
+    def test_sleep_suppresses_thirst_wake_timer_but_pressure_grows_at_wake(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826))
+        guest = run.people.get(code="guest-001")
+        choice = V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=run.revision, packet={},
+            status=V3ChoiceRequest.Status.APPLIED,
+        )
+        episode = V3SleepEpisode.objects.create(
+            run=run, person=guest, active_person=guest, return_location=guest.location,
+            choice=choice, kind="natural", status=V3SleepEpisode.Status.SLEEPING,
+            selected_at=70_000, sleep_started_at=70_000, wake_due_at=70_100,
+            initial_fatigue=guest.fatigue, initial_fatigue_remainder=0,
+            recovery_seconds=28_800, dnd_was_enabled=False, route=[],
+        )
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertNotIn(guest.pk, runtime._scheduled_person_thirst)
+            self.assertEqual(runtime.next_sleep_due_at, 70_100)
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="sleep-thirst-recovery", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            runtime.advance_to(70_100)
+            commit_preparation_boundary(
+                run.pk, runtime, 70_100, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            guest.refresh_from_db()
+            episode.refresh_from_db()
+            self.assertEqual(guest.thirst, Decimal("0.001000000000"))
+            self.assertEqual(episode.status, V3SleepEpisode.Status.COMPLETE)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+
+class V3WaterJourneyTests(TransactionTestCase):
+    def _answered_water_choice(self, run, guest, option_kind):
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        option = next(item for item in choice.packet["options"] if item["kind"] == option_kind)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": option["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        return choice
+
+    def test_local_drink_clears_thirst_only_after_five_second_completion(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=818))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.save(update_fields=["thirst"])
+        choice = self._answered_water_choice(run, guest, "local_pressure_action")
+
+        applied, _, result = apply_guest_choice(choice.pk)
+
+        journey = V3WaterJourney.objects.get(pk=result["water_journey_id"])
+        guest.refresh_from_db()
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(journey.status, V3WaterJourney.Status.DRINKING)
+        self.assertEqual(journey.drink_due_at, run.simulation_time + 5)
+        self.assertEqual(guest.thirst, Decimal("0.250"))
+        self.assertFalse(guest.known_evidence.filter(kind=EvidenceKind.EXPERIENCED.value).exists())
+        guest.hunger = Decimal("1")
+        guest.save(update_fields=["hunger"])
+        with self.assertRaisesMessage(DecisionError, "no current restaurant journey choice"):
+            freeze_guest_choice(run.pk, guest.pk)
+        from world.v3.projections import serialize_run
+        projected = next(item for item in serialize_run(run)["people"]
+                         if item["code"] == guest.code)
+        self.assertEqual(projected["water_journey"]["status"], V3WaterJourney.Status.DRINKING)
+        self.assertEqual(projected["water_journey"]["remaining_seconds"], 5)
+
+        journey = settle_water_journey(journey.pk, at=journey.drink_due_at)
+
+        guest.refresh_from_db()
+        evidence = guest.known_evidence.get(predicate="water_source_offered",
+                                            kind=EvidenceKind.EXPERIENCED.value)
+        self.assertEqual(journey.status, V3WaterJourney.Status.COMPLETE)
+        self.assertEqual(guest.thirst, Decimal("0"))
+        self.assertEqual(evidence.event.kind, "v3.water.drink_completed")
+        projected = next(item for item in serialize_run(run)["people"]
+                         if item["code"] == guest.code)
+        self.assertEqual(projected["latest_water_outcome"]["status"],
+                         V3WaterJourney.Status.COMPLETE)
+        with self.assertRaisesMessage(ValueError, "not due at this boundary"):
+            settle_water_journey(journey.pk, at=journey.completed_at)
+
+    def test_remote_choice_persists_travel_without_reducing_thirst(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=819))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        choice = self._answered_water_choice(run, guest, "travel_to_water")
+
+        applied, _, result = apply_guest_choice(choice.pk)
+
+        journey = V3WaterJourney.objects.get(pk=result["water_journey_id"])
+        guest.refresh_from_db()
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(journey.status, V3WaterJourney.Status.TRAVELLING)
+        self.assertEqual(journey.arrival_due_at, run.simulation_time + 60)
+        self.assertEqual(guest.thirst, Decimal("0.250"))
+
+    def test_remote_choice_is_rejected_if_source_is_no_longer_offered(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=820))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        choice = self._answered_water_choice(run, guest, "travel_to_water")
+        selected = next(item for item in choice.packet["options"]
+                        if item["kind"] == "travel_to_water")
+        target = run.locations.get(code=selected["target_location_id"])
+        target.activities = [activity for activity in target.activities if activity != "drink_water"]
+        target.save(update_fields=["activities"])
+
+        with self.assertRaisesMessage(DecisionError, "Known water source changed or is not accessible"):
+            apply_guest_choice(choice.pk)
+
+    def test_arrived_journey_releases_person_for_other_choices_without_orphaning_water(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=823))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        travel_choice = self._answered_water_choice(run, guest, "travel_to_water")
+        _, _, result = apply_guest_choice(travel_choice.pk)
+        journey = V3WaterJourney.objects.get(pk=result["water_journey_id"])
+        arrival_at = journey.arrival_due_at
+        run.refresh_from_db()
+        run.simulation_time = arrival_at
+        run.revision += 1
+        run.save(update_fields=["simulation_time", "revision"])
+        journey = settle_water_journey(journey.pk, at=arrival_at)
+        self.assertEqual(journey.status, V3WaterJourney.Status.ARRIVED)
+        self.assertIsNone(journey.active_person_id)
+
+        journey.refresh_from_db()
+        guest.refresh_from_db()
+        run.refresh_from_db()
+        drink_choice = self._answered_water_choice(run, guest, "local_pressure_action")
+        _, _, drink_result = apply_guest_choice(drink_choice.pk)
+        journey.refresh_from_db()
+        self.assertEqual(drink_result["water_journey_id"], journey.pk)
+        self.assertEqual(journey.status, V3WaterJourney.Status.DRINKING)
+        self.assertEqual(journey.active_person_id, guest.pk)
+
+    def test_active_water_travel_suppresses_due_guest_pressure_choice(self):
+        run = create_run(HotelStart("first_hotel", 36_000, 1, 4, 1), HotelSettings(seed=824))
+        run.v3_housekeeping_obligations.update(status=V3HousekeepingObligation.Status.COMPLETED)
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        choice = self._answered_water_choice(run, guest, "travel_to_water")
+        apply_guest_choice(choice.pk)
+        guest.refresh_from_db()
+        guest.hunger = Decimal("1")
+        guest.save(update_fields=["hunger"])
+
+        self.assertFalse(next_choice_available(Run.objects.get(pk=run.pk)))
+
+    def test_active_water_drink_suppresses_housekeeper_work_choice(self):
+        run = create_run(HotelStart("first_hotel", 36_000, 1, 4, 1), HotelSettings(seed=825))
+        housekeeper = run.people.get(code="housekeeper-001")
+        housekeeper.thirst = Decimal("0.250")
+        housekeeper.save(update_fields=["thirst"])
+        choice = freeze_staff_personal_choice(run.pk, housekeeper.pk)
+        option = next(item for item in choice.packet["options"]
+                      if item["kind"] == "local_pressure_action")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": option["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(choice.pk)
+
+        self.assertTrue(run.v3_housekeeping_obligations.filter(
+            status=V3HousekeepingObligation.Status.AVAILABLE,
+        ).exists())
+        self.assertFalse(next_choice_available(Run.objects.get(pk=run.pk)))
+
+    def test_worker_boundaries_make_arrival_then_drinking_durable(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=821))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        travel_choice = self._answered_water_choice(run, guest, "travel_to_water")
+        _, _, travel_result = apply_guest_choice(travel_choice.pk)
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        probe = runtime_from_sql_snapshot(
+            run.pk, owner_id=owner, fencing_generation=generation,
+        )
+        arrival_at = travel_result["water_due_at"]
+        self.assertEqual(probe.next_water_journey_due_at, arrival_at)
+        release_run_lease(run.pk, owner, generation)
+        connection.close()
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            run.refresh_from_db()
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertEqual(runtime.next_water_journey_due_at, arrival_at)
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="water-arrive", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            runtime.advance_to(arrival_at)
+            arrived = commit_preparation_boundary(
+                run.pk, runtime, arrival_at, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            journey = V3WaterJourney.objects.get(pk=travel_result["water_journey_id"])
+            guest.refresh_from_db()
+            self.assertEqual(arrived["settled_water"], [{
+                "journey_id": journey.pk, "status": V3WaterJourney.Status.ARRIVED,
+            }])
+            self.assertEqual(guest.location_id, journey.source_location_id)
+            self.assertGreater(guest.thirst, Decimal("0.250"))
+            self.assertTrue(next_choice_available(Run.objects.get(pk=run.pk)))
+            from world.v3.projections import serialize_run
+            projected_guest = next(item for item in serialize_run(Run.objects.get(pk=run.pk))["people"]
+                                   if item["code"] == guest.code)
+            self.assertEqual(projected_guest["latest_water_outcome"]["status"],
+                             V3WaterJourney.Status.ARRIVED)
+
+            run.refresh_from_db()
+            drink_choice = self._answered_water_choice(run, guest, "local_pressure_action")
+            _, _, drink_result = apply_guest_choice(drink_choice.pk)
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            drink_at = drink_result["water_due_at"]
+            self.assertEqual(runtime.next_water_journey_due_at, drink_at)
+            release_run_lease(run.pk, owner, generation)
+            connection.close()
+            owner = uuid4()
+            generation = acquire_run_lease(run.pk, owner)
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertEqual(runtime.next_water_journey_due_at, drink_at)
+            run.refresh_from_db()
+            run.observation_end_seconds = drink_at
+            run.save(update_fields=["observation_end_seconds"])
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="water-complete", kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            runtime.advance_to(drink_at)
+            completed = commit_preparation_boundary(
+                run.pk, runtime, drink_at, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            journey.refresh_from_db()
+            guest.refresh_from_db()
+            self.assertEqual(journey.status, V3WaterJourney.Status.COMPLETE)
+            self.assertEqual(guest.thirst, Decimal("0"))
+            self.assertEqual(completed["settled_water"], [{
+                "journey_id": journey.pk, "status": V3WaterJourney.Status.COMPLETE,
+            }])
+            self.assertTrue(completed["observation_window_ended"])
+            self.assertEqual(Run.objects.get(pk=run.pk).status, Run.Status.PAUSED)
+            self.assertEqual(guest.known_evidence.filter(
+                kind=EvidenceKind.EXPERIENCED.value,
+            ).count(), 1)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_thirst_choice_offers_only_a_local_drink_when_current_room_has_water(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=815))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.save(update_fields=["thirst"])
+        Evidence.objects.filter(
+            run=run, owner=guest, subject_code=guest.location.code,
+            predicate="water_source_offered",
+        ).delete()
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        options = choice.packet["options"]
+        self.assertIn("drink_water", {option["activity_code"] for option in options})
+        self.assertNotIn("travel_to_water_source", {option["activity_code"] for option in options})
+        packet = DecisionPacket.model_validate(choice.packet)
+        selected = next(option for option in packet.options
+                        if option.kind == "local_pressure_action")
+        validate_water_choice(run, guest, selected)
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        with self.assertRaisesMessage(DecisionError, "Local water is no longer offered or accessible"):
+            validate_water_choice(run, guest, selected)
+
+    def test_thirst_choice_uses_owner_known_reachable_source_when_local_water_is_absent(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=816))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        travel = [option for option in choice.packet["options"]
+                  if option["kind"] == "travel_to_water"]
+        self.assertTrue(travel)
+        self.assertTrue(all(option["water_source_evidence_id"] for option in travel))
+        self.assertTrue(all(option["water_source_event_sequence"] for option in travel))
+        self.assertTrue(all(option["water_route"] for option in travel))
+        self.assertTrue(all(option["target_location_id"] != guest.location.code for option in travel))
+        self.assertTrue(all("drink_water" not in option["activity_code"] for option in travel))
+        forged = json.loads(json.dumps(choice.packet))
+        forged_option = next(option for option in forged["options"]
+                             if option["kind"] == "travel_to_water")
+        forged_option["water_route"][0]["travel_seconds"] += 1
+        with self.assertRaisesRegex(ValueError, "water travel requires its own source, route"):
+            DecisionPacket.model_validate(forged)
+        packet = DecisionPacket.model_validate(choice.packet)
+        self.assertEqual(packet.decision_envelope.phase, "action")
+        self.assertEqual(packet.decision_envelope.active_intention, "quench_thirst")
+        selected_event = run.events.get(person=guest, kind="v3.intention.selected")
+        self.assertEqual(packet.decision_envelope.predecessor_boundary_sequence,
+                         selected_event.sequence)
+        selected = next(option for option in packet.options if option.kind == "travel_to_water")
+        validate_water_choice(run, guest, selected)
+        legacy_packet = json.loads(json.dumps(choice.packet))
+        legacy_packet["contract_version"] = 39
+        legacy_packet.pop("decision_envelope")
+        for option in legacy_packet["options"]:
+            if option["kind"] == "travel_to_water":
+                option["intention_code"] = "get_water"
+        legacy_packet["intention_definitions"]["get_water"] = legacy_packet[
+            "intention_definitions"].pop("quench_thirst")
+        DecisionPacket.model_validate(legacy_packet)
+        foreign = Evidence.objects.get(
+            owner=run.people.get(code="staff-manager"),
+            subject_code=selected.target_location_id, predicate="water_source_offered",
+        )
+        with self.assertRaisesMessage(DecisionError, "Known water source changed or is not accessible"):
+            validate_water_choice(
+                run, guest, selected.model_copy(update={
+                    "water_source_evidence_id": foreign.pk,
+                    "water_source_event_sequence": foreign.event.sequence,
+                }),
+            )
+
+    def test_thirst_choice_does_not_use_another_persons_source_knowledge(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=817))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        Evidence.objects.filter(run=run, owner=guest,
+                                predicate="water_source_offered").delete()
+
+        with self.assertRaisesMessage(DecisionError, "no current restaurant journey choice"):
+            freeze_guest_choice(run.pk, guest.pk)
+
+    def test_staff_personal_choice_includes_due_local_water(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=822))
+        staff = run.people.get(code="staff-manager")
+        staff.thirst = Decimal("0.250")
+        staff.save(update_fields=["thirst"])
+
+        choice = freeze_staff_personal_choice(run.pk, staff.pk)
+
+        self.assertIn("drink_water", {option["activity_code"] for option in choice.packet["options"]})
+        DecisionPacket.model_validate(choice.packet)
+
+    def test_staff_personal_choice_excludes_private_guest_room_water(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=823))
+        staff = run.people.get(code="staff-manager")
+        room = run.locations.get(code="room-001")
+        room.access_roles = [Person.Role.STAFF]
+        room.activities = ["drink_water"]
+        room.save(update_fields=["access_roles", "activities"])
+        staff.location = room
+        staff.thirst = Decimal("0.250")
+        staff.save(update_fields=["location", "thirst"])
+        fact = staff.known_evidence.filter(
+            predicate="water_source_offered", value=True, subject_code=room.code,
+        ).first()
+        self.assertIsNotNone(fact)
+
+        from world.v3.choices import _water_options
+        water_options = _water_options(run, staff)[0]
+        self.assertFalse(any(option.target_location_id.startswith("room-")
+                             for option in water_options))
+        self.assertNotIn("drink_water", {option.activity_code for option in water_options})
+
+    def test_guest_choice_selects_deduplicated_intentions_before_water_actions(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=825))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["hunger", "thirst"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
+
+        self.assertEqual(packet.decision_envelope.phase, "intention",
+                         [(option.id, getattr(option, "intention_code", None))
+                          for option in packet.options])
+        self.assertTrue(all(option.kind == "intention" for option in packet.options))
+        by_intention = {option.intention_code.value: option for option in packet.options}
+        self.assertEqual(set(by_intention), {"obtain_food", "quench_thirst"})
+        water = by_intention["quench_thirst"]
+        self.assertTrue(any(action.startswith("water:travel:")
+                            for action in water.feasible_action_ids))
+        self.assertGreater(sum(action.startswith("water:travel:")
+                               for action in water.feasible_action_ids), 1)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": water.id}}
+        choice.save(update_fields=["status", "answer"])
+        _, _, selected = apply_guest_choice(choice.pk)
+        guest.refresh_from_db()
+        intention_event = run.events.get(
+            person=guest, kind="v3.intention.selected",
+            payload__intention_code="quench_thirst",
+        )
+        self.assertEqual(guest.intention, "quench_thirst")
+        self.assertEqual(selected["simulation_time"], run.simulation_time)
+        self.assertTrue(next_choice_available(Run.objects.get(pk=run.pk)))
+
+        action_choice = freeze_guest_choice(run.pk, guest.pk)
+        action_packet = DecisionPacket.model_validate(action_choice.packet)
+        self.assertEqual(action_packet.decision_envelope.phase, "action")
+        self.assertEqual(action_packet.decision_envelope.active_intention, "quench_thirst")
+        self.assertEqual(action_packet.decision_envelope.predecessor_boundary_sequence,
+                         intention_event.sequence)
+        self.assertTrue(all(option.kind == "travel_to_water" for option in action_packet.options))
+
+    def test_live_worker_choice_syncs_water_deadline_into_existing_runtime(self):
+        from world.v3.worker import resolve_guest_one
+
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=824))
+        guest = run.people.get(code="guest-001")
+        guest.thirst = Decimal("0.250")
+        guest.location.activities = ["sleep"]
+        guest.location.save(update_fields=["activities"])
+        guest.save(update_fields=["thirst"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        travel = next(item for item in choice.packet["options"] if item["kind"] == "travel_to_water")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": travel["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertIsNone(runtime.next_water_journey_due_at)
+            resolved_runtime, result = resolve_guest_one(
+                Run.objects.get(pk=run.pk), runtime=runtime, owner_id=owner,
+                fencing_generation=generation, command_id=None,
+            )
+            self.assertIs(resolved_runtime, runtime)
+            self.assertEqual(runtime.next_water_journey_due_at, result["water_due_at"])
+            self.assertGreater(runtime.next_water_journey_due_at, runtime.env.now)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+    def test_committed_thirst_intention_rebuilds_action_phase_after_worker_restart(self):
+        run = create_run(HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=827))
+        guest = run.people.get(code="guest-001")
+        guest.hunger = guest.hunger_tolerance
+        guest.thirst = Decimal("0.250")
+        guest.save(update_fields=["hunger", "thirst"])
+        intention_choice = freeze_guest_choice(run.pk, guest.pk)
+        water_intention = next(option for option in intention_choice.packet["options"]
+                               if option["intention_code"] == "quench_thirst")
+        intention_choice.status = V3ChoiceRequest.Status.ANSWERED
+        intention_choice.answer = {"answer": {"option_id": water_intention["id"]}}
+        intention_choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(intention_choice.pk)
+        run.provider = "scripted"
+        run.save(update_fields=["provider"])
+        connection.close()
+
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            from world.v3.worker import resolve_guest_one
+            runtime, result = resolve_guest_one(
+                Run.objects.get(pk=run.pk), runtime=worker.runtime,
+                owner_id=worker.owner_id, fencing_generation=worker.generation,
+                command_id=None,
+            )
+            journey = V3WaterJourney.objects.get(pk=result["water_journey_id"])
+            self.assertEqual(runtime.next_water_journey_due_at, result["water_due_at"])
+            self.assertEqual(journey.status, V3WaterJourney.Status.DRINKING)
+            from world.v3.projections import serialize_run
+            projected_guest = next(item for item in serialize_run(Run.objects.get(pk=run.pk))["people"]
+                                   if item["code"] == guest.code)
+            self.assertEqual(projected_guest["intention_label"], "Quench thirst")
+            self.assertEqual(run.events.filter(
+                person=guest, kind="v3.intention.selected",
+                payload__intention_code="quench_thirst",
+            ).count(), 1)
+            action_choice = journey.drink_choice_request
+            self.assertEqual(
+                action_choice.packet["decision_envelope"]["predecessor_boundary_sequence"],
+                run.events.get(person=guest, kind="v3.intention.selected").sequence,
+            )
+        finally:
+            worker.close()
 
     def test_narrator_keeps_belief_history_typed_through_schema_and_render(self):
         from world.v3.narrator_contract import (
@@ -1323,14 +1847,10 @@ class V3RunCreationTests(TestCase):
                 answer={"answer": {"option_id": "meal:standard"}},
             ))
 
-        next_first = freeze_guest_choice(run.pk, first_guest.pk)
-        next_first.source_revision = 7
-        next_first.save(update_fields=["source_revision"])
-        next_other = freeze_guest_choice(run.pk, other_guest.pk)
-        next_other.source_revision = 7
-        next_other.save(update_fields=["source_revision"])
         run.revision = 7
         run.save(update_fields=["revision"])
+        next_first = freeze_guest_choice(run.pk, first_guest.pk)
+        next_other = freeze_guest_choice(run.pk, other_guest.pk)
 
         first_history = _recent_history(next_first)
         other_history = _recent_history(next_other)
@@ -2167,9 +2687,10 @@ class V3RestaurantTests(TestCase):
             meal_events = list(run.events.filter(person=guest).order_by("sequence"))
             self.assertEqual(
                 [event.kind for event in meal_events],
-                ["v3.restaurant.meal_chosen", "v3.restaurant.guest_arrived",
+                ["v3.intention.selected", "v3.restaurant.meal_chosen", "v3.restaurant.guest_arrived",
                  "v3.restaurant.guest_seated", "v3.kitchen.preparation_started",
-                 "v3.kitchen.preparation_settled", "v3.restaurant.meal_consumed"],
+                 "v3.kitchen.preparation_settled", "v3.restaurant.meal_consumed",
+                 "v3.intention.completed"],
             )
             self.assertEqual(
                 [event.causal_event_sequence for event in meal_events[1:]],
@@ -2178,7 +2699,7 @@ class V3RestaurantTests(TestCase):
             applied_choice = V3ChoiceRequest.objects.filter(
                 run=run, person=guest, status=V3ChoiceRequest.Status.APPLIED,
             ).order_by("created_at").first()
-            self.assertEqual(meal_events[0].payload["choice_request_id"], applied_choice.pk)
+            self.assertEqual(meal_events[1].payload["choice_request_id"], applied_choice.pk)
             self.assertEqual(order.choice_request_id, applied_choice.pk)
             retained = worker.runtime.env is environment and not worker.runtime.invalidated
         finally:
@@ -3700,7 +4221,7 @@ class V3IndependentWorkerConnectionTests(TransactionTestCase):
         entered, resume = threading.Event(), threading.Event()
         results, errors = [], []
         baseline_events = WorldEvent.objects.filter(run=run).count()
-        source_revision = run.revision
+        source_revision = choice.source_revision
 
         def delayed_qwen(source):
             self.assertEqual(source.recent_history, [])

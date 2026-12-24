@@ -87,7 +87,7 @@ class StaffMealEligibilityTests(TestCase):
         self.assertIn("defer:hunger", option_ids)
         self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
 
-    def test_simultaneous_staff_hunger_and_fatigue_use_competing_intentions(self):
+    def test_simultaneous_staff_hunger_and_fatigue_use_intention_phase(self):
         from world.v3.choices import freeze_staff_personal_choice
 
         run = create_run(HotelStart("staff-meal-competing", 18 * 3600, 1, 4, 1),
@@ -99,10 +99,12 @@ class StaffMealEligibilityTests(TestCase):
 
         choice = freeze_staff_personal_choice(run.pk, manager.pk)
 
-        self.assertEqual(choice.packet["decision_envelope"]["phase"], "competing")
-        intentions = choice.packet["decision_envelope"]["candidate_intentions"]
-        self.assertEqual(intentions["meal:standard"], "obtain_food")
-        self.assertEqual(intentions["sleep:natural"], "rest")
+        self.assertEqual(choice.packet["decision_envelope"]["phase"], "intention")
+        intentions = {item["intention_code"]: item
+                      for item in choice.packet["options"]}
+        self.assertEqual(set(intentions), {"obtain_food", "rest"})
+        self.assertIn("meal:standard", intentions["obtain_food"]["feasible_action_ids"])
+        self.assertIn("sleep:natural", intentions["rest"]["feasible_action_ids"])
 
     def test_staff_meal_packet_is_rejected_by_the_pre_meal_contract(self):
         from world.codex import DecisionPacket

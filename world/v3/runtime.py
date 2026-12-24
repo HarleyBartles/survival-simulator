@@ -37,6 +37,8 @@ class RunRuntime:
         self._scheduled_person_fatigue: dict[int, int] = {}
         self._due_person_thirst: dict[int, list[tuple[int, int]]] = defaultdict(list)
         self._scheduled_person_thirst: dict[int, int] = {}
+        self._due_water_journeys: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        self._scheduled_water_journeys: dict[int, int] = {}
         self._due_sleep: dict[int, list[tuple[int, int]]] = defaultdict(list)
         self._scheduled_sleep: dict[int, int] = {}
 
@@ -238,6 +240,39 @@ class RunRuntime:
             if self._scheduled_person_thirst.get(person_id) == due_at:
                 self._scheduled_person_thirst.pop(person_id, None)
                 ready.append(person_id)
+        return tuple(ready)
+
+    def replace_water_journey_timers(self, timers: dict[int, int]) -> None:
+        timers = {int(journey_id): int(due_at) for journey_id, due_at in timers.items()}
+        old = self._scheduled_water_journeys.copy()
+        self._scheduled_water_journeys = {}
+        for journey_id, due_at in sorted(timers.items()):
+            if old.get(journey_id) == due_at:
+                self._scheduled_water_journeys[journey_id] = due_at
+                continue
+            if due_at < self.env.now:
+                raise ValueError("water journey boundary cannot precede the runtime clock")
+            self._scheduled_water_journeys[journey_id] = due_at
+            self.env.process(self._water_journey_timer(journey_id, due_at))
+            self.env.step()
+
+    def _water_journey_timer(self, journey_id: int, due_at: int):
+        yield self.env.timeout(due_at - self.env.now)
+        self._due_water_journeys[int(self.env.now)].append((journey_id, due_at))
+
+    @property
+    def next_water_journey_due_at(self) -> int | None:
+        return min(self._scheduled_water_journeys.values(), default=None)
+
+    def take_due_water_journeys(self, at: int) -> tuple[int, ...]:
+        due_times = [due_at for due_at in self._due_water_journeys if due_at <= at]
+        events = tuple((journey_id, due_at) for due_at in due_times
+                       for journey_id, due_at in self._due_water_journeys.pop(due_at, ()))
+        ready = []
+        for journey_id, due_at in events:
+            if self._scheduled_water_journeys.get(journey_id) == due_at:
+                self._scheduled_water_journeys.pop(journey_id, None)
+                ready.append(journey_id)
         return tuple(ready)
 
     def replace_sleep_timers(self, timers: dict[int, int]) -> None:

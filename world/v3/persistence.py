@@ -18,6 +18,7 @@ from world.models import (
     V3HousekeepingVisit,
     V3RestaurantOrder,
     V3SleepEpisode,
+    V3WaterJourney,
 )
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.run_runtime_commands import (
@@ -55,6 +56,7 @@ class RuntimeSnapshot:
     hunger_timers: tuple[tuple[int, int], ...]
     fatigue_timers: tuple[tuple[int, int], ...]
     thirst_timers: tuple[tuple[int, int], ...]
+    water_timers: tuple[tuple[int, int], ...]
     sleep_timers: tuple[tuple[int, int], ...]
 
 
@@ -129,6 +131,15 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         if due_at is None:
             raise ValueError("active sleep episode is missing its durable deadline")
         sleep_timers.append((episode_id, due_at))
+    water_timers = []
+    for journey_id, status, arrival_due_at, drink_due_at in run.v3_water_journeys.filter(
+            status__in=(V3WaterJourney.Status.TRAVELLING,
+                        V3WaterJourney.Status.DRINKING),
+    ).values_list("pk", "status", "arrival_due_at", "drink_due_at"):
+        due_at = arrival_due_at if status == V3WaterJourney.Status.TRAVELLING else drink_due_at
+        if due_at is None:
+            raise ValueError("active water journey is missing its durable deadline")
+        water_timers.append((journey_id, due_at))
     housekeeping_timers = []
     for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at, exit_due_at in (
             run.v3_housekeeping_visits.filter(
@@ -158,6 +169,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         hunger_timers=tuple(sorted(hunger_timers)),
         fatigue_timers=tuple(sorted(fatigue_timers)),
         thirst_timers=tuple(sorted(thirst_timers)),
+        water_timers=tuple(sorted(water_timers)),
         sleep_timers=tuple(sorted(sleep_timers)),
     )
 
@@ -193,6 +205,7 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         runtime.schedule_person_fatigue(person_id, due_at)
     for person_id, due_at in snapshot.thirst_timers:
         runtime.schedule_person_thirst(person_id, due_at)
+    runtime.replace_water_journey_timers(dict(snapshot.water_timers))
     runtime.replace_sleep_timers(dict(snapshot.sleep_timers))
     if not runtime_snapshot_is_current(
             snapshot, owner_id=owner_id, fencing_generation=fencing_generation):
@@ -431,6 +444,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     due_hunger = runtime.take_due_person_hunger(at)
     due_fatigue = runtime.take_due_person_fatigue(at)
     due_thirst = runtime.take_due_person_thirst(at)
+    due_water = runtime.take_due_water_journeys(at)
     due_sleep = runtime.take_due_sleep(at)
     attended = set(attended_order_ids)
     try:
@@ -557,6 +571,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     visit = finish_housekeeper_exit(visit_id, at)
                 settled_housekeeping.append({"visit_id": visit.pk, "phase": phase,
                                              "status": visit.status})
+            from world.v3.water import settle_water_journey
+            settled_water = []
+            for journey_id in due_water:
+                journey = settle_water_journey(journey_id, at=at)
+                settled_water.append({"journey_id": journey.pk, "status": journey.status})
             # Sleep boundary helpers verify the committed time. This update is
             # still inside the command transaction and rolls back with effects.
             run.simulation_time = at
@@ -594,6 +613,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
                 "settled_housekeeping": settled_housekeeping,
+                "settled_water": settled_water,
                 "hunger_boundaries": sorted(due_hunger),
                 "fatigue_boundaries": sorted(due_fatigue),
                 "thirst_boundaries": sorted(due_thirst),
@@ -613,6 +633,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         from world.v3.restaurant_runtime import sync_restaurant_timers
         from world.v3.sleep import sync_person_fatigue_timers
         from world.v3.thirst import sync_person_thirst_timers
+        from world.v3.water import sync_water_timers
         from world.v3.sleep import sync_sleep_timers
 
         sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
@@ -620,6 +641,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_thirst_timers(runtime, Run.objects.get(pk=run_id))
+        sync_water_timers(runtime, Run.objects.get(pk=run_id))
         sync_sleep_timers(runtime, Run.objects.get(pk=run_id))
         return result
     except Exception:

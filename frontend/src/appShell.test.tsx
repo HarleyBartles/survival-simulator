@@ -82,7 +82,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
     if (url === '/api/runs/v3/setup/') return jsonResponse({
       schema_version: 2,
-      scenario: { code: 'first_hotel', label: 'First hotel', version: '1' },
+      scenario: { code: 'first_hotel', label: 'First hotel', version: '2' },
       start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2 },
       guest_count_options: [1, 4, 12],
       settings: {

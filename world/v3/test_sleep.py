@@ -23,7 +23,7 @@ from world.v3.sleep import (
     effective_fatigue, grow_fatigue, predicted_wake_at, profile_for, sleep_kind_at,
     seconds_until_tolerance,
 )
-from world.v3.choices import freeze_guest_choice, next_choice_available
+from world.v3.choices import apply_guest_choice, freeze_guest_choice, next_choice_available
 from world.v3.housekeeping import (
     arrive_at_room, claim_room_obligation, eligible_room_obligations, start_room_visit,
 )
@@ -460,11 +460,19 @@ class SleepHousekeepingInteractionTests(TestCase):
 
         choice = freeze_guest_choice(run.pk, guest.pk)
         packet = DecisionPacket.model_validate(choice.packet)
+        intentions = {option.intention_code.value: option for option in packet.options}
+        self.assertEqual(packet.decision_envelope.phase, DecisionPhaseName.INTENTION)
+        rest = intentions["rest"]
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": rest.id}}
+        choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(choice.pk)
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
         options = {option.id: option for option in packet.options}
-        self.assertEqual(packet.decision_envelope.phase, DecisionPhaseName.COMPETING)
-        self.assertIn("meal:standard", options)
+        self.assertEqual(packet.decision_envelope.phase, DecisionPhaseName.ACTION)
+        self.assertNotIn("meal:standard", options)
         self.assertIn("sleep:natural", options)
-        self.assertIn("defer:hunger", options)
         self.assertIn("defer:fatigue", options)
         self.assertGreater(options["sleep:natural"].expected_wake_at, run.simulation_time)
         self.assertEqual(options["sleep:natural"].travel_seconds, 0)

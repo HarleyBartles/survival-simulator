@@ -116,6 +116,26 @@ function PersonDetailHarness(props: typeof pageProps) {
   return <SimulationPage {...props} selectedPersonDetail={currentDetail} updatePersonDetail={setCurrentDetail} />
 }
 
+test('person panel reports the active water journey deadline and source', () => {
+  const waterPerson = {
+    ...person,
+    water_journey: {
+      id: 17, status: 'drinking', source_location_code: 'room-001',
+      started_at: 100, deadline_at: 105, remaining_seconds: 5,
+    },
+  }
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <PersonDetailHarness {...pageProps} selectedPerson={waterPerson} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText('Water journey')).toBeInTheDocument()
+  expect(screen.getByText('drinking')).toBeInTheDocument()
+  expect(screen.getByText('Water source · room-001')).toBeInTheDocument()
+  expect(screen.getByText('5s remaining')).toBeInTheDocument()
+})
+
 test('a v3 person choice is resolved before the next SimPy boundary', async () => {
   const user = userEvent.setup()
   const resolve = vi.fn(async () => {})

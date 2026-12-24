@@ -888,7 +888,38 @@ components:
         guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
         day: { type: integer }
         revision: { type: integer }
-        people: { type: array, items: { type: object, required: [id, name, role, location_id, needs], properties: { id: { type: [integer, string] }, name: { type: string }, role: { type: string }, location_id: { type: string }, needs: { type: object, additionalProperties: { type: number } } }, additionalProperties: true } }
+        people:
+          type: array
+          items:
+            type: object
+            required: [id, name, role, location_id, needs]
+            properties:
+              id: { type: [integer, string] }
+              name: { type: string }
+              role: { type: string }
+              location_id: { type: string }
+              needs: { type: object, additionalProperties: { type: number } }
+              water_journey:
+                type: object
+                required: [id, status, source_location_code, started_at, remaining_seconds]
+                properties:
+                  id: { type: integer }
+                  status: { type: string, enum: [travelling, drinking] }
+                  source_location_code: { type: string }
+                  started_at: { type: integer }
+                  deadline_at: { type: [integer, 'null'] }
+                  remaining_seconds: { type: integer, minimum: 0 }
+                additionalProperties: false
+              latest_water_outcome:
+                type: object
+                required: [journey_id, status, source_location_code, completed_at]
+                properties:
+                  journey_id: { type: integer }
+                  status: { type: string, enum: [arrived, complete, interrupted, failed] }
+                  source_location_code: { type: string }
+                  completed_at: { type: [integer, 'null'] }
+                additionalProperties: false
+            additionalProperties: true
         locations: { type: array, items: { type: object, required: [id, name, floor], properties: { id: { type: string }, name: { type: string }, floor: { type: integer } }, additionalProperties: true } }
         connections: { type: array, items: { type: object, required: [origin, destination], properties: { origin: { type: string }, destination: { type: string } }, additionalProperties: true } }
         pending_decisions: { type: array, items: { type: object, additionalProperties: true } }

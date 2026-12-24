@@ -1090,6 +1090,64 @@ class V3SleepEpisode(models.Model):
         indexes = [models.Index(fields=["run", "status", "wake_due_at"])]
 
 
+class V3WaterJourney(models.Model):
+    class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Travelling"
+        ARRIVED = "arrived", "Arrived"
+        DRINKING = "drinking", "Drinking"
+        COMPLETE = "complete", "Complete"
+        INTERRUPTED = "interrupted", "Interrupted"
+        FAILED = "failed", "Failed"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_water_journeys")
+    person = models.ForeignKey(Person, on_delete=models.PROTECT,
+                               related_name="v3_water_journeys")
+    active_person = models.ForeignKey(
+        Person, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="active_v3_water_journeys",
+    )
+    source_location = models.ForeignKey(Location, on_delete=models.PROTECT,
+                                        related_name="v3_water_journeys")
+    choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, related_name="water_journeys",
+    )
+    drink_choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="water_drinks",
+    )
+    status = models.CharField(max_length=24, choices=Status.choices)
+    route = models.JSONField(default=list)
+    started_at = models.PositiveBigIntegerField()
+    arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    arrived_at = models.PositiveBigIntegerField(null=True, blank=True)
+    drink_started_at = models.PositiveBigIntegerField(null=True, blank=True)
+    drink_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["run", "active_person"],
+                                    name="v3_one_active_water_journey_per_person"),
+            models.CheckConstraint(
+                condition=(Q(status__in=("travelling", "drinking"),
+                             active_person=F("person"))
+                           | Q(status__in=("arrived", "complete", "interrupted", "failed"),
+                              active_person__isnull=True)),
+                name="v3_water_active_person_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status="travelling", arrival_due_at__isnull=False,
+                             drink_due_at__isnull=True)
+                           | Q(status="arrived", arrival_due_at__isnull=True,
+                              drink_due_at__isnull=True, arrived_at__isnull=False)
+                           | Q(status="drinking", arrival_due_at__isnull=True,
+                              drink_started_at__isnull=False, drink_due_at__isnull=False)
+                           | Q(status__in=("complete", "interrupted", "failed"))),
+                name="v3_water_status_has_phase_deadline",
+            ),
+        ]
+
+
 class Activity(models.Model):
     class Status(models.TextChoices):
         QUEUED = ActivityStatusName.QUEUED.value, "Queued"
