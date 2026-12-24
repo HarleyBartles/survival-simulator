@@ -3,7 +3,7 @@
 from heapq import heappop, heappush
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 
 from world.models import Person, RestaurantTable, Run, V3RestaurantOrder
 from world.v3.events import append_event
@@ -52,8 +52,9 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
         raise RestaurantRuleError("restaurant travel must begin at the Run clock")
     if person.role == Person.Role.GUEST:
         assignment = person.v3_room_assignment
-        if person.location_id != assignment.room_id:
-            raise RestaurantRuleError("guest meal travel must begin from the assigned room")
+        if person.location_id not in (assignment.room_id,
+                                      run.locations.get(code="restaurant").pk):
+            raise RestaurantRuleError("guest meal travel must begin from their room or restaurant")
     elif person.role != Person.Role.STAFF:
         raise RestaurantRuleError("only hotel guests and staff may dine at the restaurant")
     if patience_seconds <= 0 or meal_choice != "standard":
@@ -144,6 +145,51 @@ def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
             payload={"order_id": order.pk, "table_code": table.code},
         )
     return order
+
+
+@transaction.atomic
+def close_unseated_orders_at_service_close(run: Run, at: int) -> tuple[int, ...]:
+    """Close unseated definition-5 meal journeys before a closing-time seat allocation."""
+    from world.v3.meal_schedule import is_meal_service_close_boundary
+
+    run = Run.objects.select_for_update().get(pk=run.pk)
+    if not is_meal_service_close_boundary(run, at):
+        return ()
+    orders = V3RestaurantOrder.objects.select_for_update().filter(
+        run=run,
+    ).filter(
+        Q(status=V3RestaurantOrder.Status.WAIT_CHOICE)
+        | Q(status=V3RestaurantOrder.Status.WAITING)
+        | Q(status=V3RestaurantOrder.Status.TRAVELLING, arrival_due_at__gte=at),
+    ).select_related("person").order_by("arrival_order", "person_id")
+    closed = []
+    for order in orders:
+        order.table = None
+        order.meal_outcome = "service_closed"
+        if order.person.location.code == "restaurant":
+            target = restaurant_return_location(order)
+            route, travel_seconds = _shortest_route(run, order.person.location_id, target.pk)
+            if route is None:
+                raise RestaurantRuleError("closed diner cannot return from the restaurant")
+            order.status = V3RestaurantOrder.Status.RETURNING
+            order.arrival_due_at = at + travel_seconds
+            order.travel_route = route
+            order.save(update_fields=(
+                "status", "arrival_due_at", "travel_route", "table", "meal_outcome",
+            ))
+        else:
+            order.status = V3RestaurantOrder.Status.LEFT
+            order.arrival_due_at = None
+            order.save(update_fields=("status", "arrival_due_at", "table", "meal_outcome"))
+        append_event(
+            run, "v3.restaurant.meal_closed_before_seating", at=at,
+            person_id=order.person_id, actors=(order.person.code,),
+            location_id=order.person.location_id,
+            payload={"order_id": order.pk, "choice_request_id": order.choice_request_id,
+                     "closed_at": at},
+        )
+        closed.append(order.pk)
+    return tuple(closed)
 
 
 @transaction.atomic

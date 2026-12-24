@@ -804,7 +804,7 @@ components:
           properties:
             code: { type: string, const: first_hotel }
             label: { type: string, const: First hotel }
-            version: { type: string, const: '4' }
+            version: { type: string, const: '5' }
           additionalProperties: false
         start:
           type: object
@@ -842,7 +842,7 @@ components:
           items: { type: integer, enum: [1, 4, 12] }
         settings:
           type: object
-          required: [meal_preparation_seconds, room_cleaning_seconds, restaurant_tables]
+          required: [meal_preparation_seconds, room_cleaning_seconds, restaurant_tables, meal_service_windows]
           properties:
             meal_preparation_seconds:
               type: object
@@ -871,6 +871,32 @@ components:
               required: [default]
               properties:
                 default: { type: integer, const: 8 }
+              additionalProperties: false
+            meal_service_windows:
+              type: object
+              required: [breakfast, lunch, dinner]
+              properties:
+                breakfast:
+                  type: object
+                  required: [start_seconds, end_seconds]
+                  properties:
+                    start_seconds: { type: integer, const: 25200 }
+                    end_seconds: { type: integer, const: 32400 }
+                  additionalProperties: false
+                lunch:
+                  type: object
+                  required: [start_seconds, end_seconds]
+                  properties:
+                    start_seconds: { type: integer, const: 43200 }
+                    end_seconds: { type: integer, const: 50400 }
+                  additionalProperties: false
+                dinner:
+                  type: object
+                  required: [start_seconds, end_seconds]
+                  properties:
+                    start_seconds: { type: integer, const: 64800 }
+                    end_seconds: { type: integer, const: 79200 }
+                  additionalProperties: false
               additionalProperties: false
           additionalProperties: false
       additionalProperties: false

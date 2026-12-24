@@ -20,12 +20,19 @@ export interface V3RunSetup {
   schema_version: 3
   scenario: { code: 'first_hotel'; label: string; version: string }
   start: { start_time: number; cook_count: number; housekeeper_count: number; receptionist_count: number }
-  arrival_policy: { seconds_after_start: number; arrivals_by_guest_count: Record<string, number> }
+  arrival_policy: {
+    seconds_after_start_by_guest_code: Record<string, number>
+    arrivals_by_guest_count: Record<string, number>
+  }
   guest_count_options: number[]
   settings: {
     meal_preparation_seconds: { default: number; options: number[] }
     room_cleaning_seconds: { default: number; options: number[] }
     restaurant_tables: { default: number }
+    meal_service_windows: Record<'breakfast' | 'lunch' | 'dinner', {
+      start_seconds: number
+      end_seconds: number
+    }>
   }
 }
 
@@ -71,6 +78,13 @@ function hasFields<T>(value: unknown, isValid: (record: Record<string, unknown>)
 
 function isRecordMatching(value: unknown, isValid: (record: Record<string, unknown>) => boolean): value is Record<string, unknown> {
   return isRecord(value) && isValid(value)
+}
+
+function isMealServiceWindows(value: unknown): value is V3RunSetup['settings']['meal_service_windows'] {
+  return hasFields(value, (windows) =>
+    (['breakfast', 'lunch', 'dinner'] as const).every((name) => hasFields(windows[name], (window) =>
+      isNumber(window.start_seconds) && isNumber(window.end_seconds)
+      && window.start_seconds < window.end_seconds)))
 }
 
 function isRunSummary(value: unknown): value is RunSummary {
@@ -135,6 +149,10 @@ function isPerson(value: unknown): value is Person {
       isNumber(record.id) && isString(record.status) && isString(record.source_location_code)
       && isNumber(record.started_at) && isNumber(record.remaining_seconds)
       && (record.deadline_at === undefined || isNullableNumber(record.deadline_at))))
+    && isOptional(item.meal_service_wait, (wait) => hasFields(wait, (record) =>
+      isNumber(record.id) && (record.status === 'travelling' || record.status === 'waiting')
+      && isNumber(record.started_at) && isNumber(record.deadline_at)
+      && isNumber(record.service_open_at) && isNumber(record.remaining_seconds)))
     && isOptional(item.latest_water_outcome, (outcome) => hasFields(outcome, (record) =>
       isNumber(record.journey_id) && isString(record.status)
       && isString(record.source_location_code)
@@ -295,6 +313,10 @@ function isPersonDetail(value: unknown): value is PersonDetail {
     && isArrayOf(item.room_visits, isRoomVisitHistory)
     && isOptional(item.guest_check_in, (state) => state === null || isGuestCheckInState(state))
     && isOptional(item.sleep, (sleep) => sleep === null || isSleepProjection(sleep))
+    && isOptional(item.meal_service_wait, (wait) => hasFields(wait, (record) =>
+      isNumber(record.id) && (record.status === 'travelling' || record.status === 'waiting')
+      && isNumber(record.started_at) && isNumber(record.deadline_at)
+      && isNumber(record.service_open_at) && isNumber(record.remaining_seconds)))
     && isOptional(item.fatigue_profile, (profile) => profile === null || isFatigueProfile(profile))
     && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
     && isOptional(item.meal_seat_wait, (wait) => hasFields(wait, (record) => isString(record.status)
@@ -348,11 +370,12 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
   return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
     hasFields(value, (item) => item.schema_version === 3
       && hasFields(item.scenario, (scenario) => scenario.code === 'first_hotel'
-        && scenario.label === 'First hotel' && scenario.version === '3')
+        && scenario.label === 'First hotel' && scenario.version === '5')
       && hasFields(item.start, (start) => isNumber(start.start_time)
         && isNumber(start.cook_count) && isNumber(start.housekeeper_count)
         && isNumber(start.receptionist_count))
-      && hasFields(item.arrival_policy, (policy) => isNumber(policy.seconds_after_start)
+      && hasFields(item.arrival_policy, (policy) => isRecord(policy.seconds_after_start_by_guest_code)
+        && Object.values(policy.seconds_after_start_by_guest_code).every(isNumber)
         && isRecord(policy.arrivals_by_guest_count)
         && Object.values(policy.arrivals_by_guest_count).every(isNumber))
       && isArrayOf(item.guest_count_options, isNumber)
@@ -361,7 +384,8 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
           isNumber(setting.default) && isArrayOf(setting.options, isNumber))
         && hasFields(settings.room_cleaning_seconds, (setting) =>
           isNumber(setting.default) && isArrayOf(setting.options, isNumber))
-        && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default)))))
+        && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default))
+        && isMealServiceWindows(settings.meal_service_windows))))
 }
 
 export function getRun(runId: number): Promise<SimulationRun> {

@@ -39,6 +39,7 @@ from world.v3.hunger import (
     effective_hunger, grow_hunger, next_guest_hunger_boundary,
     next_staff_hunger_boundary, profile_for,
 )
+from world.v3.meal_schedule import resolve_v3_meal_windows
 from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
 )
@@ -54,6 +55,7 @@ class RuntimeSnapshot:
     decision_state_version: int
     simulation_time: int
     restaurant_timers: tuple[tuple[int, int], ...]
+    meal_service_wait_timers: tuple[tuple[int, int], ...]
     housekeeping_timers: tuple[tuple[int, str, int], ...]
     hunger_timers: tuple[tuple[int, int], ...]
     fatigue_timers: tuple[tuple[int, int], ...]
@@ -93,6 +95,8 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         if due_at is None:
             raise ValueError("active restaurant work is missing its durable deadline")
         restaurant_timers.append((order_id, due_at))
+    from world.v3.meal_service_wait import meal_service_wait_timers
+    service_wait_timers = meal_service_wait_timers(run)
     active_diner_ids = set(run.v3_restaurant_orders.filter(
         status__in=(V3RestaurantOrder.Status.TRAVELLING,
                     V3RestaurantOrder.Status.RETURNING,
@@ -101,6 +105,9 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
                     V3RestaurantOrder.Status.READY),
+    ).values_list("person_id", flat=True))
+    active_diner_ids.update(run.v3_meal_service_waits.filter(
+        status__in=("travelling", "waiting"),
     ).values_list("person_id", flat=True))
     hunger_timers = []
     fatigue_timers = []
@@ -167,6 +174,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         decision_state_version=run.decision_state_version,
         simulation_time=run.simulation_time,
         restaurant_timers=tuple(sorted(restaurant_timers)),
+        meal_service_wait_timers=tuple(sorted(service_wait_timers.items())),
         housekeeping_timers=tuple(sorted(housekeeping_timers)),
         hunger_timers=tuple(sorted(hunger_timers)),
         fatigue_timers=tuple(sorted(fatigue_timers)),
@@ -199,6 +207,7 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         snapshot.simulation_time,
     )
     runtime.replace_order_timers(dict(snapshot.restaurant_timers))
+    runtime.replace_meal_service_wait_timers(dict(snapshot.meal_service_wait_timers))
     for visit_id, phase, due_at in snapshot.housekeeping_timers:
         runtime.schedule_housekeeping(visit_id, phase, due_at)
     for person_id, due_at in snapshot.hunger_timers:
@@ -221,12 +230,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4"}
+        and preset.version in {"3", "4", "5"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -266,6 +275,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "room_cleaning_seconds": settings.room_cleaning_seconds,
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
+                **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
+                    and preset.code.value == "first_hotel" and preset.version == "5" else {}),
             },
         },
         simulation_time=start.start_time,
@@ -431,6 +442,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
+    if (scenario_manifest_payload(run) or {}).get("definition_version") == "5":
+        _seed_initial_meal_schedule_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
@@ -491,6 +504,28 @@ def _seed_initial_room_knowledge(run: Run) -> None:
     ])
 
 
+def _seed_initial_meal_schedule_knowledge(run: Run) -> None:
+    """Record the definition-5 schedule as an initial fact for in-house guests and reception."""
+    windows = run.v3_configuration["effective_settings"]["meal_service_windows"]
+    owners = [assignment.person for assignment in V3GuestRoomAssignment.objects.filter(
+        run=run,
+    ).select_related("person").order_by("person__code")]
+    owners.extend(run.people.filter(
+        role=Person.Role.STAFF, job_code=StaffJobName.RECEPTIONIST.value,
+    ).order_by("code"))
+    Evidence.objects.bulk_create([
+        Evidence(
+            run=run, owner=owner, subject_kind=EvidenceSubjectKind.WORLD.value,
+            subject_code="restaurant",
+            predicate=EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+            value=windows, kind=EvidenceKind.GENERATED.value,
+            source="first_hotel_definition_v5", learned_at=run.simulation_time,
+            effective_at=run.simulation_time, event=None,
+        )
+        for owner in owners
+    ])
+
+
 def _staff_pressure_fields(seed: int, person_code: str) -> dict:
     """Return stable staff pressure profiles on a draw stream separate from guests."""
     hunger_profile = profile_for(seed, person_code, occurrence="initial-staff")
@@ -545,6 +580,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                                 attended_order_ids=()) -> dict:
     """Commit all due kitchen and housekeeping phases under the Run fence."""
     due_ids = runtime.take_due_orders(at)
+    due_meal_service_waits = runtime.take_due_meal_service_waits(at)
     due_housekeeping = runtime.take_due_housekeeping(at)
     due_hunger = runtime.take_due_person_hunger(at)
     due_fatigue = runtime.take_due_person_fatigue(at)
@@ -578,6 +614,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             _grow_person_hunger(run, at - run.simulation_time, at)
             _grow_person_fatigue(run, at - run.simulation_time, at)
             _grow_person_thirst(run, at - run.simulation_time)
+            from world.v3.restaurant import close_unseated_orders_at_service_close
+            closed_before_seating = close_unseated_orders_at_service_close(run, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -784,6 +822,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     episode = settle_sleep_boundary(episode_id, at=at)
                 settled_sleep.append({"episode_id": episode.pk, "status": episode.status,
                                       "wake_due_at": episode.wake_due_at})
+            from world.v3.meal_service_wait import settle_meal_service_wait
+            settled_meal_service_waits = []
+            for wait_id in due_meal_service_waits:
+                wait = settle_meal_service_wait(wait_id, at)
+                settled_meal_service_waits.append({"wait_id": wait.pk, "status": wait.status})
             observation_window_ended = (
                 run.observation_end_seconds is not None
                 and at == run.observation_end_seconds
@@ -803,6 +846,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "observation_window_ended": observation_window_ended,
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
+                "closed_before_seating": list(closed_before_seating),
                 "settled_housekeeping": settled_housekeeping,
                 "arrived_guests": arrived_guests,
                 "settled_checkins": settled_checkins,
@@ -811,6 +855,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "fatigue_boundaries": sorted(due_fatigue),
                 "thirst_boundaries": sorted(due_thirst),
                 "settled_sleep": settled_sleep,
+                "settled_meal_service_waits": settled_meal_service_waits,
             }
             complete_run_command_locked(
                 run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
@@ -830,6 +875,10 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         from world.v3.sleep import sync_sleep_timers
 
         sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
+        from world.v3.meal_service_wait import meal_service_wait_timers
+        runtime.replace_meal_service_wait_timers(
+            meal_service_wait_timers(Run.objects.get(pk=run_id)),
+        )
         sync_housekeeping_timers(runtime, run)
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))

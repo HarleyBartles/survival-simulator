@@ -167,6 +167,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
   const roomVisitId = roomVisit?.visit_id
   const roomVisitPersonId = roomVisit?.person_id
   const mealSeatWait = detail?.meal_seat_wait
+  const mealServiceWait = detail?.meal_service_wait
   const staffSchedule = person.staff_schedule
   const waitLabel = {
     seating: 'Waiting for a meal seat',
@@ -228,6 +229,16 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
       <span>Water source · {person.water_journey.source_location_code}</span>
       {person.water_journey.deadline_at !== null && person.water_journey.deadline_at !== undefined
         && <span>{person.water_journey.remaining_seconds}s remaining</span>}
+    </div>}
+    {mealServiceWait && <div className="work-task-card">
+      <div className="eyebrow">Meal service journey</div>
+      <strong>{mealServiceWait.status === 'travelling'
+        ? 'Travelling to the restaurant' : 'Waiting for meal service to open'}</strong>
+      <span>{mealServiceWait.status === 'travelling'
+        ? `At ${person.location_name} · planned for the restaurant`
+        : 'At the restaurant · no meal has been ordered'}</span>
+      <span>{mealServiceWait.status === 'travelling' ? 'Arrival' : 'Service opens'} ·
+        {' '}{formatClock(mealServiceWait.deadline_at)}</span>
     </div>}
     {!person.water_journey && person.latest_water_outcome && <div className="work-task-card">
       <div className="eyebrow">Last water journey</div>

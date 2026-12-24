@@ -20,7 +20,7 @@ from world.models import (
     WorldEvent,
 )
 from world.knowledge import EvidenceKind, EvidenceSubjectKind
-from world.codex import ChoiceAnswer, DecisionPacket
+from world.codex import ChoiceAnswer, DecisionPacket, StaffJobName
 from world.decision import DecisionError, build_decision_body
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError, acquire_run_lease, claim_next_run_command,
@@ -98,10 +98,30 @@ class V3ThirstArithmeticTests(TestCase):
 
 
 class V3RunCreationTests(TestCase):
+    def test_default_definition_five_persists_versioned_daily_meal_windows(self):
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
+        self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
+            "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+            "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+            "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
+        })
+        self.assertEqual(run.schedule["meal_windows"]["breakfast"], {
+            "start_seconds": 25_200, "end_seconds": 36_000,
+        })
+        self.assertEqual(run.schedule["meal_windows"]["dinner"], {
+            "start_seconds": 64_800, "end_seconds": 72_000,
+        })
+
     def test_definition_three_persists_frozen_arrivals_after_the_run_start(self):
         start = HotelStart("first_hotel", 70_000, 4, 4, 1)
         run = create_run(start, HotelSettings(seed=809), scenario_definition_version="3")
 
+        self.assertEqual(run.scenario_manifest["definition_version"], "3")
+        self.assertNotIn("meal_service_windows", run.v3_configuration["effective_settings"])
         self.assertEqual(set(run.people.filter(role=Person.Role.GUEST).values_list("code", flat=True)),
                          {"guest-003", "guest-004"})
         initial_knowledge_sources = set(Evidence.objects.filter(
@@ -126,12 +146,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_four_persists_staggered_solo_arrivals(self):
+    def test_default_definition_five_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -149,21 +169,107 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v4"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v5"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_four_keeps_single_guest_in_house(self):
+    def test_default_definition_five_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
         self.assertFalse(guest.party_code)
+
+    def test_explicit_definition_four_keeps_continuous_service_contract(self):
+        from world.scenarios.manifest import run_supports_first_hotel_meal_windows
+
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8241),
+            scenario_definition_version="4",
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "4")
+        self.assertNotIn("meal_service_windows", run.v3_configuration["effective_settings"])
+        self.assertFalse(run_supports_first_hotel_meal_windows(run))
+
+    def test_definition_five_seeds_only_in_house_guests_and_receptionists_with_schedule_knowledge(self):
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8242),
+        )
+
+        facts = Evidence.objects.filter(run=run, predicate="meal_service_schedule")
+        self.assertEqual(set(facts.values_list("owner__code", flat=True)), {
+            "guest-003", "guest-004", "receptionist-001", "receptionist-002",
+            "receptionist-003",
+        })
+        for fact in facts:
+            self.assertEqual(fact.subject_kind, "world")
+            self.assertEqual(fact.subject_code, "restaurant")
+            self.assertEqual(fact.value, run.v3_configuration[
+                "effective_settings"]["meal_service_windows"])
+            self.assertEqual(fact.source, "first_hotel_definition_v5")
+            self.assertEqual(fact.kind, EvidenceKind.GENERATED.value)
+            self.assertEqual(fact.learned_at, run.simulation_time)
+            self.assertEqual(fact.effective_at, run.simulation_time)
+            self.assertIsNone(fact.event_id)
+
+        self.assertFalse(facts.filter(owner__job_code=StaffJobName.COOK.value).exists())
+        self.assertFalse(facts.filter(owner__code__in=("guest-001", "guest-002")).exists())
+        self.assertEqual(run.v3_scheduled_guest_arrivals.filter(status="pending").count(), 2)
+
+    def test_meal_schedule_reaches_only_owner_narration_when_meal_choice_is_relevant(self):
+        from world.v3.narrator_contract import narrator_input
+
+        run = _create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                          HotelSettings(seed=8243))
+        guest = run.people.get(code="guest-003")
+        guest.hunger = guest.hunger_tolerance
+        guest.fatigue = 0
+        guest.save(update_fields=["hunger", "fatigue"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
+        own_fact = next(item for item in packet.known_evidence
+                        if item.predicate == "meal_service_schedule")
+        self.assertEqual(own_fact.value, run.v3_configuration[
+            "effective_settings"]["meal_service_windows"])
+        narrated_schedule = next(item for item in narrator_input(packet).evidence
+                                 if item.predicate == "meal_service_schedule")
+        self.assertEqual(narrated_schedule.value["breakfast"], {
+            "start_seconds": 25_200, "end_seconds": 32_400,
+        })
+
+        other_guest = run.people.get(code="guest-004")
+        other_guest.hunger = other_guest.hunger_tolerance
+        other_guest.fatigue = 0
+        other_guest.save(update_fields=["hunger", "fatigue"])
+        Evidence.objects.filter(
+            owner=other_guest, predicate="meal_service_schedule",
+        ).delete()
+        unknown_packet = DecisionPacket.model_validate(
+            freeze_guest_choice(run.pk, other_guest.pk).packet,
+        )
+        self.assertNotIn("meal_service_schedule", {
+            item.predicate for item in narrator_input(unknown_packet).evidence
+        })
+
+        irrelevant_run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8244),
+        )
+        irrelevant_guest = irrelevant_run.people.get(code="guest-003")
+        irrelevant_guest.hunger = 0
+        irrelevant_guest.fatigue = irrelevant_guest.fatigue_tolerance
+        irrelevant_guest.save(update_fields=["hunger", "fatigue"])
+        irrelevant_packet = DecisionPacket.model_validate(
+            freeze_guest_choice(irrelevant_run.pk, irrelevant_guest.pk).packet,
+        )
+        self.assertNotIn("meal_service_schedule", {
+            item.predicate for item in narrator_input(irrelevant_packet).evidence
+        })
 
     def test_staggered_arrival_and_each_checkin_recover_independently(self):
         from world.v3.checkin import accept_checkin, request_checkin
@@ -488,6 +594,50 @@ class V3RunCreationTests(TestCase):
             and item.value == {"room_code": "room-001"}
             for item in narrator_input(communicated_packet).evidence
         ))
+
+    def test_checkin_communicates_schedule_only_when_known_receptionist_completes_service(self):
+        from world.v3.checkin import accept_checkin, request_checkin, settle_checkin_service
+        from world.v3.worker import advance_one
+
+        run = _create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
+                          HotelSettings(seed=8061))
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="arrival-before-schedule-checkin",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            advance_one(Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                        fencing_generation=generation, command_id=command.pk)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        run.refresh_from_db()
+        guest = run.people.get(code="guest-001")
+        receptionist = run.people.get(code="receptionist-002")
+        self.assertFalse(Evidence.objects.filter(
+            owner=guest, predicate="meal_service_schedule",
+        ).exists())
+        self.assertTrue(Evidence.objects.filter(
+            owner=receptionist, predicate="meal_service_schedule",
+        ).exists())
+        request = request_checkin(run, guest, run.simulation_time)
+        request = accept_checkin(run, receptionist, request, run.simulation_time)
+        self.assertFalse(Evidence.objects.filter(
+            owner=guest, predicate="meal_service_schedule",
+        ).exists())
+        completed_at = request.service_due_at
+        request = settle_checkin_service(run, request, completed_at)
+        fact = Evidence.objects.get(owner=guest, predicate="meal_service_schedule")
+        self.assertEqual(fact.value, run.v3_configuration[
+            "effective_settings"]["meal_service_windows"])
+        self.assertEqual(fact.kind, EvidenceKind.REPORTED.value)
+        self.assertEqual(fact.event_id, WorldEvent.objects.get(
+            run=run, kind="v3.guest.checkin_completed", person=guest,
+        ).pk)
+        self.assertEqual(fact.learned_at, completed_at)
 
     def test_arrival_request_and_receptionist_acceptance_are_separate_d1_choices(self):
         from world.v3.worker import resolve_guest_one, resolve_receptionist_one
@@ -2609,6 +2759,33 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertIn("offered option or its reason", prompt)
         self.assertIn("current option fact, not a personal belief", prompt)
 
+    def test_reported_checkin_schedule_is_presented_with_its_source_uncertainty(self):
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import request_scene
+
+        run = _create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                          HotelSettings(seed=2905))
+        guest = run.people.get(code="guest-003")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        packet = DecisionPacket.model_validate(freeze_guest_choice(run.pk, guest.pk).packet)
+        schedule_fact = next(item for item in packet.known_evidence
+                             if item.predicate == "meal_service_schedule")
+        schedule_fact = schedule_fact.model_copy(update={
+            "kind": EvidenceKind.REPORTED,
+            "source": "v3.guest.checkin_completed",
+        })
+        reported_packet = packet.model_copy(update={
+            "known_evidence": [schedule_fact],
+        })
+        facts = narrator_input(reported_packet)
+        with patch("world.v3.presentation.httpx.post") as post:
+            post.return_value.json.return_value = {"response": "{}"}
+            request_scene(facts)
+
+        prompt = post.call_args.kwargs["json"]["prompt"].casefold()
+        self.assertIn("preserve the source and uncertainty", prompt)
+
     def test_frozen_packets_select_only_recent_active_beliefs_for_the_choice_owner(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
 
@@ -3258,6 +3435,12 @@ class V3WaterJourneyTests(TransactionTestCase):
             _recent_history(next_choice)[0].outcome,
             "You left the restaurant before the meal was ready.",
         )
+        order.meal_outcome = "service_closed"
+        order.save(update_fields=["meal_outcome"])
+        self.assertEqual(
+            _recent_history(next_choice)[0].outcome,
+            "The restaurant closed before you reached a table.",
+        )
 
     def test_committed_scene_is_reused_after_owner_recovery_without_qwen_resubmission(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
@@ -3687,7 +3870,12 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "4",
+            "definition_version": "5",
+        })
+        self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
+            "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+            "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+            "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
         self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
         self.assertEqual(run.simulation_time, 70000)
@@ -4899,6 +5087,131 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(run.simulation_time, 79200)
         self.assertEqual(command.status, RunCommand.Status.FAILED)
         self.assertEqual(command.error_code, "person_choice_due")
+
+    def test_definition_five_close_wins_ties_before_travel_arrival_or_waiter_seating(self):
+        from world.v3.restaurant import (
+            begin_restaurant_journey, close_unseated_orders_at_service_close,
+        )
+        from world.v3.worker import advance_one
+
+        run = _create_run(
+            HotelStart("first_hotel", 79_100, 12, 4, 1), HotelSettings(seed=8281),
+        )
+        guests = [run.people.get(code=code) for code in ("guest-003", "guest-004")]
+        choices = [V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=run.revision, packet={},
+            status=V3ChoiceRequest.Status.APPLIED,
+        ) for guest in guests]
+        travelling = begin_restaurant_journey(
+            run.pk, guests[0].pk, run.simulation_time, 600, "standard",
+            choice_request_id=choices[0].pk,
+        )
+        travelling.arrival_due_at = 79_200
+        travelling.save(update_fields=["arrival_due_at"])
+        guests[1].location = run.locations.get(code="restaurant")
+        guests[1].save(update_fields=["location"])
+        waiting = V3RestaurantOrder.objects.create(
+            run=run, person=guests[1], choice_request=choices[1], arrival_order=2,
+            arrived_at=79_100, patience_deadline=79_200, meal_choice="standard",
+            status=V3RestaurantOrder.Status.WAITING,
+        )
+        seated_diner = run.people.get(code="guest-005")
+        seated_diner.location = run.locations.get(code="restaurant")
+        seated_diner.save(update_fields=["location"])
+        active_cook = run.people.filter(job_code=StaffJobName.COOK.value).order_by("code").first()
+        seated = V3RestaurantOrder.objects.create(
+            run=run, person=seated_diner, arrival_order=3, arrived_at=79_100,
+            patience_deadline=79_100, meal_choice="standard",
+            status=V3RestaurantOrder.Status.PREPARING,
+            table=RestaurantTable.objects.filter(run=run).order_by("code").first(),
+            cook=active_cook, ordered_at=79_100, preparation_due_at=79_500,
+        )
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-close-before-seating", kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, owner, generation)
+        try:
+            _runtime, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        travelling.refresh_from_db()
+        waiting.refresh_from_db()
+        seated.refresh_from_db()
+        self.assertEqual(result["simulation_time"], 79_200)
+        self.assertCountEqual(result["closed_before_seating"], [travelling.pk, waiting.pk])
+        self.assertEqual(travelling.status, V3RestaurantOrder.Status.LEFT)
+        self.assertEqual(waiting.status, V3RestaurantOrder.Status.RETURNING)
+        self.assertIsNone(travelling.table_id)
+        self.assertIsNone(waiting.table_id)
+        self.assertGreater(waiting.arrival_due_at, 79_200)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(seated.preparation_due_at, 79_500)
+        events = list(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.meal_closed_before_seating",
+        ).order_by("person__code"))
+        self.assertEqual(len(events), 2)
+        self.assertEqual({event.payload["choice_request_id"] for event in events},
+                         {choice.pk for choice in choices})
+        self.assertEqual(close_unseated_orders_at_service_close(run, 79_200), ())
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.meal_closed_before_seating",
+        ).count(), 2)
+        returned_at = waiting.arrival_due_at
+        replacement_owner = uuid4()
+        replacement_generation = acquire_run_lease(run.pk, replacement_owner)
+        return_command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-close-return-after-restart",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, replacement_owner, replacement_generation)
+        try:
+            from world.v3.persistence import runtime_from_sql_snapshot
+            return_runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=replacement_owner,
+                fencing_generation=replacement_generation,
+            )
+            _return_runtime, return_result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=return_runtime,
+                owner_id=replacement_owner, fencing_generation=replacement_generation,
+                command_id=return_command.pk,
+            )
+            preparation_command, _ = submit_run_command(
+                run.pk, idempotency_key="v3-seated-preparation-after-close",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, replacement_owner, replacement_generation)
+            _finished_runtime, preparation_result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=_return_runtime,
+                owner_id=replacement_owner, fencing_generation=replacement_generation,
+                command_id=preparation_command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, replacement_owner, replacement_generation)
+        waiting.refresh_from_db()
+        guests[1].refresh_from_db()
+        seated.refresh_from_db()
+        self.assertEqual(return_result["simulation_time"], returned_at)
+        self.assertEqual(preparation_result["simulation_time"], 79_500)
+        self.assertEqual(waiting.status, V3RestaurantOrder.Status.LEFT)
+        self.assertEqual(guests[1].location_id, guests[1].v3_room_assignment.room_id)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(seated.meal_outcome, "ready")
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.guest_returned_to_room", person=guests[1],
+        ).count(), 1)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.kitchen.preparation_settled",
+            payload__order_id=seated.pk,
+        ).count(), 1)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.meal_closed_before_seating",
+        ).count(), 2)
 
     def test_boundary_commit_rechecks_choice_due_after_worker_admission(self):
         run = create_run(HotelStart("commit-advance-over-choice", 79200, 2, 4, 1),

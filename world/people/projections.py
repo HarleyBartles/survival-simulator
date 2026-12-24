@@ -8,7 +8,10 @@ from world.codex import (
 )
 from world.knowledge.projections import project_understanding
 from world.history.person_history import PERSON_HISTORY_PREVIEW_LIMIT as PERSON_HISTORY_PREVIEW_LIMIT
-from world.models import Person, Run, StaffTask, V3ChoiceRequest, V3GuestRoomAssignment
+from world.models import (
+    Person, Run, StaffTask, V3ChoiceRequest, V3GuestRoomAssignment,
+    V3MealServiceWait,
+)
 from world.people.knowledge_reads import (
     _current_evidence_for_people,
     _knowledge,
@@ -96,6 +99,24 @@ def serialize_person(run, code, *, bounded_history=False):
         ],
     }
     result.update(history_projection)
+    if run.execution_version == Run.ExecutionVersion.V3:
+        wait = V3MealServiceWait.objects.filter(
+            run=run, person=person,
+            status__in=(V3MealServiceWait.Status.TRAVELLING,
+                        V3MealServiceWait.Status.WAITING),
+        ).order_by("-started_at", "-pk").first()
+        if wait is not None:
+            deadline = (wait.arrival_due_at
+                        if wait.status == V3MealServiceWait.Status.TRAVELLING
+                        else wait.service_open_due_at)
+            result["meal_service_wait"] = {
+                "id": wait.pk,
+                "status": wait.status,
+                "started_at": wait.started_at,
+                "deadline_at": deadline,
+                "service_open_at": wait.service_open_due_at,
+                "remaining_seconds": max(0, deadline - run.simulation_time),
+            }
     return result
 
 

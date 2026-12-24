@@ -418,6 +418,48 @@ class V3RestaurantOrder(models.Model):
         ]
 
 
+class V3MealServiceWait(models.Model):
+    """A person's chosen travel and wait for a known next meal opening."""
+
+    class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Travelling to meal service"
+        WAITING = "waiting", "Waiting for meal service to open"
+        COMPLETE = "complete", "Meal service opened"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_meal_service_waits")
+    person = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_meal_service_waits")
+    choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, related_name="meal_service_waits",
+    )
+    origin_location = models.ForeignKey(
+        "Location", on_delete=models.PROTECT, related_name="v3_meal_wait_origins",
+    )
+    travel_route = models.JSONField(default=list)
+    started_at = models.PositiveBigIntegerField()
+    arrival_due_at = models.PositiveBigIntegerField()
+    service_open_due_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(service_open_due_at__gt=F("started_at")),
+                name="v3_meal_wait_open_after_start",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(status="travelling", completed_at__isnull=True)
+                    | Q(status="waiting", completed_at__isnull=True)
+                    | (Q(status="complete")
+                       & Q(completed_at__gte=F("service_open_due_at"))
+                       & Q(completed_at__gte=F("arrival_due_at")))
+                ),
+                name="v3_meal_wait_completion_matches_status",
+            ),
+        ]
+
+
 class V3ChoiceRequest(models.Model):
     class Status(models.TextChoices):
         FROZEN = "frozen", "Frozen"

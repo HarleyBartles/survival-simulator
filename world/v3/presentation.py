@@ -28,7 +28,7 @@ MODEL_CODE = {
     'qwen3.5:4b': 'v3_narrator_qwen3_5_4b',
     'qwen3.5:9b': 'v3_narrator_qwen3_5_9b',
 }.get(MODEL, 'ollama_configured')
-PROMPT_VERSION = 'typed-person-scene-v11'
+PROMPT_VERSION = 'typed-person-scene-v13'
 
 
 def _advance(run):
@@ -44,7 +44,9 @@ def _packet_digest(packet):
 def request_scene(facts):
     """Use local Ollama outside any SQL transaction."""
     has_report_evidence = any(
-        "report" in item.predicate.casefold() or "briefing" in item.predicate.casefold()
+        getattr(item.kind, "value", item.kind) == "reported"
+        or "report" in item.predicate.casefold()
+        or "briefing" in item.predicate.casefold()
         for item in facts.evidence
     )
     evidence_rule = (
@@ -190,6 +192,8 @@ def _recent_history(choice):
             outcomes = list(previous.restaurant_orders.values_list('meal_outcome', flat=True))
             experienced_outcome = (
                 'You ate the standard meal you ordered.' if 'consumed' in outcomes else
+                'The restaurant closed before you reached a table.'
+                if 'service_closed' in outcomes else
                 'You left the restaurant before the meal was ready.' if 'unclaimed' in outcomes else
                 None
             )

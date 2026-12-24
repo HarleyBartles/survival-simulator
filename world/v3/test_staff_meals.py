@@ -14,6 +14,74 @@ from world.v3.choices import staff_meal_choice_due
 
 
 class StaffMealEligibilityTests(TestCase):
+    def test_staff_without_schedule_knowledge_keeps_hunger_deferral_without_schedule_leak(self):
+        from world.codex import DecisionPacket
+        from world.models import Evidence
+        from world.v3.choices import freeze_staff_personal_choice
+        from world.v3.narrator_contract import narrator_input
+
+        run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
+                         HotelSettings(seed=20261292))
+        staff = run.people.get(code="receptionist-003")
+        staff.hunger = staff.hunger_tolerance
+        staff.fatigue = 0
+        staff.thirst = 0
+        staff.save(update_fields=["hunger", "fatigue", "thirst"])
+        run.people.exclude(pk=staff.pk).update(hunger=0, fatigue=0, thirst=0)
+        run.v3_housekeeping_obligations.update(due_at=20 * 3600)
+        Evidence.objects.filter(
+            run=run, owner=staff, predicate="meal_service_schedule",
+        ).delete()
+
+        choice = freeze_staff_personal_choice(run.pk, staff.pk)
+        options = {option["id"] for option in choice.packet["options"]}
+
+        self.assertIn("defer:hunger", options)
+        self.assertNotIn("meal:standard", options)
+        self.assertNotIn("meal:wait-for-service", options)
+        self.assertNotIn("meal_service_schedule", {
+            item["predicate"] for item in choice.packet["known_evidence"]
+        })
+        self.assertNotIn("meal_service_schedule", {
+            item.predicate for item in narrator_input(
+                DecisionPacket.model_validate(choice.packet),
+            ).evidence
+        })
+
+    def test_definition_five_offers_a_durable_service_wait_at_one_hour_before_open(self):
+        from world.models import V3ChoiceRequest, V3MealServiceWait, V3RestaurantOrder
+        from world.v3.choices import apply_guest_choice, freeze_staff_personal_choice
+
+        run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
+                         HotelSettings(seed=20261281))
+        manager = run.people.get(code="receptionist-003")
+        manager.hunger = manager.hunger_tolerance
+        manager.save(update_fields=["hunger"])
+        run.people.exclude(pk=manager.pk).update(hunger=0, fatigue=0, thirst=0)
+        run.v3_housekeeping_obligations.update(due_at=20 * 3600)
+
+        choice = freeze_staff_personal_choice(run.pk, manager.pk)
+        options = {item["id"]: item for item in choice.packet["options"]}
+
+        self.assertIn("meal:wait-for-service", options)
+        self.assertNotIn("meal:standard", options)
+        self.assertIn("defer:hunger", options)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "meal:wait-for-service"}}
+        choice.save(update_fields=["status", "answer"])
+
+        apply_guest_choice(choice.pk)
+
+        wait = V3MealServiceWait.objects.get(run=run, person=manager)
+        self.assertEqual(wait.status, V3MealServiceWait.Status.TRAVELLING)
+        self.assertEqual(wait.service_open_due_at, 12 * 3600)
+        self.assertFalse(V3RestaurantOrder.objects.filter(run=run, person=manager).exists())
+        self.assertTrue(run.events.filter(
+            kind="v3.restaurant.meal_service_wait_chosen", person=manager,
+        ).exists())
+        from world.v3.choices import staff_personal_choice_due
+        self.assertFalse(staff_personal_choice_due(manager, run.simulation_time))
+
     def test_due_hunger_meal_choice_requires_break_or_off_shift(self):
         run = create_run(HotelStart("staff-meal-duty-eligibility", 18 * 3600, 1, 4, 1),
                          HotelSettings(seed=20261232))

@@ -193,6 +193,15 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
     room = checkin.reserved_room
     if room is None:
         raise CheckInRuleError("active check-in has no reserved room")
+    schedule_fact = None
+    if run.scenario_manifest.get("definition_version") == "5":
+        schedule_fact = Evidence.objects.filter(
+            run=run, owner=receptionist,
+            subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",
+            predicate=EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+        ).order_by("-learned_at", "-pk").first()
+        if schedule_fact is None:
+            raise CheckInRuleError("receptionist does not know the meal service schedule")
     assignment = V3GuestRoomAssignment.objects.create(
         run=run, person=checkin.guest, room=room, assigned_at=at,
     )
@@ -213,6 +222,15 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
         source="v3.guest.checkin_completed",
         learned_at=at, effective_at=at, event=event,
     )
+    if run.scenario_manifest.get("definition_version") == "5":
+        Evidence.objects.create(
+            run=run, owner=checkin.guest,
+            subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",
+            predicate=EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+            value=schedule_fact.value, kind=EvidenceKind.REPORTED.value,
+            source="v3.guest.checkin_completed", learned_at=at, effective_at=at,
+            event=event,
+        )
     checkin.status = V3GuestCheckIn.Status.TRAVELLING
     checkin.receptionist = None
     checkin.service_due_at = None

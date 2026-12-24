@@ -29,6 +29,8 @@ class RunRuntime:
         self.invalidated = False
         self._due_orders: dict[int, list[int]] = defaultdict(list)
         self._scheduled_orders: dict[int, int] = {}
+        self._due_meal_service_waits: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        self._scheduled_meal_service_waits: dict[int, int] = {}
         self._due_housekeeping: dict[int, list[tuple[int, str, int]]] = defaultdict(list)
         self._scheduled_housekeeping: set[tuple[int, str, int]] = set()
         self._due_person_hunger: dict[int, list[int]] = defaultdict(list)
@@ -95,6 +97,39 @@ class RunRuntime:
                 if self._scheduled_orders.get(order_id) == due_at:
                     self._scheduled_orders.pop(order_id, None)
                     ready.append(order_id)
+        return tuple(ready)
+
+    def replace_meal_service_wait_timers(self, timers: dict[int, int]) -> None:
+        timers = {int(wait_id): int(due_at) for wait_id, due_at in timers.items()}
+        old = self._scheduled_meal_service_waits.copy()
+        self._scheduled_meal_service_waits = {}
+        for wait_id, due_at in sorted(timers.items()):
+            if old.get(wait_id) == due_at:
+                self._scheduled_meal_service_waits[wait_id] = due_at
+                continue
+            if due_at < self.env.now:
+                raise ValueError("meal service wait deadline cannot precede the runtime clock")
+            self._scheduled_meal_service_waits[wait_id] = due_at
+            self.env.process(self._meal_service_wait_timer(wait_id, due_at))
+            self.env.step()
+
+    def _meal_service_wait_timer(self, wait_id: int, due_at: int):
+        yield self.env.timeout(due_at - self.env.now)
+        self._due_meal_service_waits[int(self.env.now)].append((wait_id, due_at))
+
+    @property
+    def next_meal_service_wait_due_at(self) -> int | None:
+        return min(self._scheduled_meal_service_waits.values(), default=None)
+
+    def take_due_meal_service_waits(self, at: int) -> tuple[int, ...]:
+        due_times = [due_at for due_at in self._due_meal_service_waits if due_at <= at]
+        events = tuple(event for due_at in due_times
+                       for event in self._due_meal_service_waits.pop(due_at, ()))
+        ready = []
+        for wait_id, due_at in events:
+            if self._scheduled_meal_service_waits.get(wait_id) == due_at:
+                self._scheduled_meal_service_waits.pop(wait_id, None)
+                ready.append(wait_id)
         return tuple(ready)
 
     def schedule_housekeeping(self, visit_id: int, phase: str, due_at: int) -> None:

@@ -116,7 +116,17 @@ class McpServerToolTests(SimpleTestCase):
             "id": 91, "execution_version": "v3", "scenario": "first_hotel",
             "provider": "system_one", "status": "ready", "simulation_time": 64_800,
             "revision": 0, "worker_lease": {"status": "unclaimed"},
-            "configuration": {"start": {"guest_count": 1}, "settings": {"seed": 41}},
+            "configuration": {
+                "start": {"guest_count": 1},
+                "effective_settings": {
+                    "seed": 41,
+                    "meal_service_windows": {
+                        "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+                        "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+                        "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
+                    },
+                },
+            },
         }
 
         def handler(request):

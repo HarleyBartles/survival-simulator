@@ -1,0 +1,132 @@
+"""Definition-5 v3 restaurant service-window contract."""
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from world.scenario_contract import SECONDS_PER_DAY
+
+
+class V3MealServiceWindow(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    start_seconds: StrictInt = Field(ge=0, lt=SECONDS_PER_DAY)
+    end_seconds: StrictInt = Field(gt=0, le=SECONDS_PER_DAY)
+
+    @model_validator(mode="after")
+    def validate_interval(self):
+        if self.start_seconds >= self.end_seconds:
+            raise ValueError("meal-service window must be a positive same-day interval")
+        return self
+
+
+class V3MealServiceWindows(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    breakfast: V3MealServiceWindow
+    lunch: V3MealServiceWindow
+    dinner: V3MealServiceWindow
+
+    @model_validator(mode="after")
+    def validate_order(self):
+        ordered = (self.breakfast, self.lunch, self.dinner)
+        if any(left.end_seconds > right.start_seconds
+               for left, right in zip(ordered, ordered[1:])):
+            raise ValueError("meal-service windows must be ordered and nonoverlapping")
+        return self
+
+
+DEFAULT_V3_MEAL_WINDOWS = {
+    "breakfast": {"start_seconds": 7 * 3600, "end_seconds": 9 * 3600},
+    "lunch": {"start_seconds": 12 * 3600, "end_seconds": 14 * 3600},
+    "dinner": {"start_seconds": 18 * 3600, "end_seconds": 22 * 3600},
+}
+MAX_MEAL_SERVICE_WAIT_SECONDS = 60 * 60
+
+
+def resolve_v3_meal_windows(windows=None):
+    """Return a strict JSON-ready definition-5 schedule snapshot."""
+    try:
+        return V3MealServiceWindows.model_validate(
+            DEFAULT_V3_MEAL_WINDOWS if windows is None else windows,
+        ).model_dump(mode="json")
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"invalid v3 meal-service windows: {error}") from error
+
+
+def meal_windows_for_run(run):
+    """Return persisted definition-5 windows, leaving historical Runs unchanged."""
+    if (run is None or (run.scenario_manifest or {}).get("definition_version") != "5"):
+        return None
+    settings = (run.v3_configuration or {}).get("effective_settings", {})
+    windows = settings.get("meal_service_windows")
+    if windows is None:
+        raise ValueError("definition-5 Run is missing its persisted meal-service windows")
+    return resolve_v3_meal_windows(windows)
+
+
+def is_meal_service_close_boundary(run, at: int) -> bool:
+    """Whether an absolute simulation second is one of this Run's close instants."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return False
+    second_of_day = at % SECONDS_PER_DAY
+    return any(window["end_seconds"] == second_of_day for window in windows.values())
+
+
+def is_meal_service_open_at(run, at: int) -> bool:
+    """Whether a definition-5 service window includes this local second."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return False
+    second_of_day = at % SECONDS_PER_DAY
+    return any(window["start_seconds"] <= second_of_day < window["end_seconds"]
+               for window in windows.values())
+
+
+def next_meal_service_close_after(run, after: int) -> int | None:
+    """Return the next strict close instant using this Run's saved definition."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return None
+    day = after // SECONDS_PER_DAY
+    closes = [day * SECONDS_PER_DAY + window["end_seconds"]
+              for window in windows.values()]
+    next_close = min((close for close in closes if close > after), default=None)
+    if next_close is not None:
+        return next_close
+    return (day + 1) * SECONDS_PER_DAY + min(
+        window["end_seconds"] for window in windows.values()
+    )
+
+
+def next_meal_service_open_after(run, after: int) -> int | None:
+    """Return the next strict opening instant using this Run's saved definition."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return None
+    day = after // SECONDS_PER_DAY
+    openings = [day * SECONDS_PER_DAY + window["start_seconds"]
+                for window in windows.values()]
+    next_opening = min((opening for opening in openings if opening > after), default=None)
+    if next_opening is not None:
+        return next_opening
+    return (day + 1) * SECONDS_PER_DAY + min(
+        window["start_seconds"] for window in windows.values()
+    )
+
+
+def meal_service_wait_deadline(run, at: int) -> int | None:
+    """Return the next opening when it is known and no more than one hour away."""
+    if meal_windows_for_run(run) is None or is_meal_service_open_at(run, at):
+        return None
+    opening = next_meal_service_open_after(run, at)
+    if opening is None or opening - at > MAX_MEAL_SERVICE_WAIT_SECONDS:
+        return None
+    return opening
