@@ -297,7 +297,8 @@ def _shortest_route(run: Run, origin_id: int, target_id: int):
 
 @transaction.atomic
 def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
-                      choice_request_id: int | None = None) -> V3RestaurantOrder:
+                      choice_request_id: int | None = None,
+                      commitment=None) -> V3RestaurantOrder:
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
@@ -307,8 +308,18 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
     cook = Person.objects.select_for_update().filter(
         pk=cook_id, run=order.run, role=Person.Role.STAFF, job_code="cook",
     ).first()
-    if (cook is None or cook.location.code != "kitchen"
-            or not cook_is_available(cook.staff_schedule_code, at)):
+    from world.codex import StaffDutyStateName, StaffWorkCommitmentName, staff_duty_context
+
+    voluntary = commitment == StaffWorkCommitmentName.VOLUNTARY
+    if (cook is None or cook.location.code != "kitchen"):
+        raise RestaurantRuleError("an eligible cook must be present in the kitchen")
+    _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, at)
+    if voluntary:
+        from world.scenarios.manifest import run_supports_off_duty_cook_volunteer
+        if (not run_supports_off_duty_cook_volunteer(run)
+                or duty_state != StaffDutyStateName.OFF_SHIFT):
+            raise RestaurantRuleError("voluntary preparation requires an off-duty cook in a supporting Run")
+    elif not cook_is_available(cook.staff_schedule_code, at):
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if duration <= 0 or at < order.run.simulation_time:
         raise RestaurantRuleError("preparation time and duration must be valid")
@@ -322,7 +333,9 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
             run, "v3.kitchen.work_accepted", at=at, person_id=cook.pk,
             actors=(cook.code, order.person.code), location_id=cook.location_id,
             payload={"order_id": order.pk, "choice_request_id": choice_request_id,
-                     "meal_choice": order.meal_choice},
+                     "meal_choice": order.meal_choice,
+                     "commitment": (commitment.value if commitment is not None else
+                                    StaffWorkCommitmentName.SHIFT_DUTY.value)},
         )
     append_event(
         run, "v3.kitchen.preparation_started", at=at, person_id=order.person_id,

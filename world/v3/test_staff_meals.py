@@ -194,6 +194,80 @@ class VoluntaryCookChoiceTests(TestCase):
         self.assertIn(f"accept-v3-order-{self.order.pk}", feasible_ids)
         self.assertIn(f"defer-v3-order-{self.order.pk}", feasible_ids)
 
+    def test_accepting_off_duty_work_starts_one_choice_linked_preparation(self):
+        from world.models import V3ChoiceRequest, WorldEvent
+        from world.v3.choices import apply_cook_choice, freeze_cook_choice
+
+        choice = freeze_cook_choice(self.run.pk, self.cook.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"accept-v3-order-{self.order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, order, _ = apply_cook_choice(choice.pk)
+
+        order.refresh_from_db()
+        applied.refresh_from_db()
+        self.assertEqual(order.status, "preparing")
+        self.assertEqual(order.cook_id, self.cook.pk)
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        accepted = WorldEvent.objects.get(
+            run=self.run, kind="v3.kitchen.work_accepted", person=self.cook,
+        )
+        self.assertEqual(accepted.payload["choice_request_id"], choice.pk)
+        self.assertEqual(accepted.payload["commitment"], "voluntary")
+
+    def test_declining_leaves_order_available_and_persists_person_cause(self):
+        from world.models import V3ChoiceRequest, V3CookWorkDeferral, V3RestaurantOrder, WorldEvent
+        from world.v3.choices import apply_cook_choice, eligible_cook_for_run, freeze_cook_choice
+
+        other_cook = self.run.people.filter(job_code="cook").exclude(pk=self.cook.pk).order_by("code").first()
+        other_cook.staff_schedule_code = "day_cook_early"
+        other_cook.location = self.run.locations.get(code="kitchen")
+        other_cook.save(update_fields=["staff_schedule_code", "location"])
+        choice = freeze_cook_choice(self.run.pk, self.cook.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"defer-v3-order-{self.order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+
+        applied, order, result = apply_cook_choice(choice.pk)
+
+        order.refresh_from_db()
+        applied.refresh_from_db()
+        deferred = V3CookWorkDeferral.objects.get(order=order, cook=self.cook)
+        self.assertEqual(deferred.choice_id, choice.pk)
+        self.assertEqual(deferred.deferred_at, self.run.simulation_time)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+        self.assertIsNone(order.cook_id)
+        self.assertTrue(result["deferred"])
+        event = WorldEvent.objects.get(
+            run=self.run, kind="v3.kitchen.work_deferred", person=self.cook,
+        )
+        self.assertEqual(event.payload["order_id"], order.pk)
+        self.assertEqual(event.payload["choice_request_id"], choice.pk)
+        self.assertEqual(eligible_cook_for_run(self.run).pk, other_cook.pk)
+
+    def test_voluntary_choice_goes_stale_if_run_ruleset_changes_before_application(self):
+        from world.decision import DecisionError
+        from world.models import Run, V3ChoiceRequest, V3RestaurantOrder, WorldEvent
+        from world.v3.choices import apply_cook_choice, freeze_cook_choice
+
+        choice = freeze_cook_choice(self.run.pk, self.cook.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"accept-v3-order-{self.order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+        Run.objects.filter(pk=self.run.pk).update(bootstrap_ruleset="v3.declared_hotel.v1")
+
+        with self.assertRaisesMessage(DecisionError, "Run, cook, or diner changed before application"):
+            apply_cook_choice(choice.pk)
+
+        choice.refresh_from_db()
+        self.order.refresh_from_db()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.STALE)
+        self.assertEqual(self.order.status, V3RestaurantOrder.Status.SEATED)
+        self.assertFalse(WorldEvent.objects.filter(
+            run=self.run, kind="v3.kitchen.work_accepted",
+        ).exists())
+
 
 class StaffMealEligibilityTests(TestCase):
     def test_staff_without_schedule_knowledge_keeps_hunger_deferral_without_schedule_leak(self):

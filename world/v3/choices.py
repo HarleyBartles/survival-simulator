@@ -2610,9 +2610,10 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
         run = Run.objects.select_for_update().get(pk=choice.run_id)
         if owner_id is not None:
             assert_run_lease_locked(run.pk, owner_id, fencing_generation)
-        choice = V3ChoiceRequest.objects.select_for_update().select_related(
-            "person", "person__location",
-        ).get(pk=choice_id)
+        choice = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
+        cook = Person.objects.select_for_update().select_related("location").get(
+            pk=choice.person_id, run=run,
+        )
         stale = (run.execution_version != Run.ExecutionVersion.V3
                  or run.revision != choice.source_revision
                  or choice.status != V3ChoiceRequest.Status.ANSWERED)
@@ -2624,9 +2625,15 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
             packet = DecisionPacket.model_validate(choice.packet)
             selected_id = choice.answer["answer"]["option_id"]
             selected = next((option for option in packet.options if option.id == selected_id), None)
-            if selected is None or getattr(selected, "task_code", None) != StaffWorkName.KITCHEN_PREPARATION:
+            if (not isinstance(selected, StaffWorkOption)
+                    or selected.task_code != StaffWorkName.KITCHEN_PREPARATION
+                    or selected.action not in (StaffWorkActionName.ACCEPT, StaffWorkActionName.DEFER)
+                    or selected.commitment not in (StaffWorkCommitmentName.SHIFT_DUTY,
+                                                   StaffWorkCommitmentName.VOLUNTARY)):
                 raise DecisionError("invalid_cook_choice", "Cook answer does not name a frozen kitchen task")
             try:
+                if not selected.task_id.startswith("v3-order:"):
+                    raise ValueError("invalid order prefix")
                 order_id = int(selected.task_id.removeprefix("v3-order:"))
             except (TypeError, ValueError) as error:
                 raise DecisionError("invalid_cook_choice", "Cook answer has an invalid order identity") from error
@@ -2641,17 +2648,40 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)
                 stale = True
-            elif (choice.person.location.code != "kitchen"
-                  or not cook_is_available(choice.person.staff_schedule_code, run.simulation_time)):
+            elif (cook_work_commitment(run, cook) != selected.commitment
+                  or order.pk not in {
+                      eligible_order.pk for eligible_order in cook_work_orders(
+                          run, cook, selected.commitment,
+                      )
+                  }):
                 choice.status = V3ChoiceRequest.Status.STALE
                 choice.save(update_fields=["status"])
                 _advance_decision_state(run)
                 stale = True
+            elif (selected.action == StaffWorkActionName.DEFER
+                  and selected.commitment != StaffWorkCommitmentName.VOLUNTARY):
+                raise DecisionError("invalid_cook_choice", "Scheduled kitchen work cannot be declined as volunteer work")
             else:
-                order = start_preparation(
-                    order.pk, choice.person_id, run.simulation_time,
-                    run.meal_preparation_seconds, choice_request_id=choice.pk,
-                )
+                deferred = selected.action == StaffWorkActionName.DEFER
+                if deferred:
+                    V3CookWorkDeferral.objects.create(
+                        order=order, cook=cook, choice=choice,
+                        deferred_at=run.simulation_time,
+                    )
+                    from world.v3.events import append_event
+                    append_event(
+                        run, "v3.kitchen.work_deferred", at=run.simulation_time,
+                        person_id=cook.pk, actors=(cook.code, order.person.code),
+                        location_id=cook.location_id,
+                        payload={"order_id": order.pk, "choice_request_id": choice.pk,
+                                 "commitment": selected.commitment.value},
+                    )
+                else:
+                    order = start_preparation(
+                        order.pk, cook.pk, run.simulation_time,
+                        run.meal_preparation_seconds, choice_request_id=choice.pk,
+                        commitment=selected.commitment,
+                    )
                 from world.v3.beliefs import persist_applied_scene_beliefs
                 persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED
@@ -2664,8 +2694,10 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                     "decision_state_version": run.decision_state_version,
                     "simulation_time": run.simulation_time,
                     "applied_choice_id": choice.pk,
-                    "prepared_order_id": order.pk,
-                    "preparation_due_at": order.preparation_due_at,
+                    "prepared_order_id": None if deferred else order.pk,
+                    "preparation_due_at": None if deferred else order.preparation_due_at,
+                    "deferred": deferred,
+                    "order_status": order.status,
                 }
                 if command_id is not None:
                     complete_run_command_locked(
