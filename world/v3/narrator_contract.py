@@ -421,6 +421,7 @@ _EVIDENCE_FIELDS = {
 }
 _PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'provider'}
 _OPTION_FIELDS = {
+    'intention': {'intention_code', 'feasible_action_ids'},
     'restaurant_meal_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'restaurant_consume_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'pressure_deferral': {'pressure', 'review_interval_seconds'},
@@ -461,6 +462,7 @@ def narrator_input(
         if option.kind == 'pressure_deferral':
             details.pop('review_interval_seconds', None)
         reason = {
+            'intention': option.reason,
             'restaurant_meal_choice': 'Food is available as a response to hunger.',
             'restaurant_consume_choice': 'The prepared meal is available to eat.',
             'pressure_deferral': 'You can wait and reconsider later.',

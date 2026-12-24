@@ -87,7 +87,7 @@ class StaffMealEligibilityTests(TestCase):
         self.assertIn("defer:hunger", option_ids)
         self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
 
-    def test_simultaneous_staff_hunger_and_fatigue_use_intention_phase_in_version_two(self):
+    def test_simultaneous_staff_hunger_and_fatigue_use_first_hotel_intention_phase(self):
         from world.v3.choices import freeze_staff_personal_choice
 
         run = create_run(HotelStart("first_hotel", 18 * 3600, 1, 4, 1),
@@ -238,7 +238,7 @@ class StaffMealEligibilityTests(TestCase):
         self.assertIsNone(result)
         self.assertFalse(run.v3_restaurant_orders.filter(person=manager).exists())
 
-    def test_worker_reuses_an_answered_staff_intention_after_restart(self):
+    def test_worker_reuses_an_answered_first_hotel_staff_intention_after_restart(self):
         from unittest.mock import patch
         from world.models import Run, V3ChoiceRequest
         from world.run_runtime_worker import RunRuntimeWorker

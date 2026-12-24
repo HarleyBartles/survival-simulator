@@ -307,13 +307,13 @@ def _phase_options(run: Run, person: Person, options: list, candidate_intentions
     if not grouped:
         raise DecisionError("no_intention_candidates", "Cannot freeze an empty personal phase")
 
-    manifest = run.scenario_manifest or {}
-    definition_version = manifest.get("definition_version") if isinstance(manifest, dict) else None
-    if definition_version != "2" and not person.intention:
-        # Keep the existing flat choice contract for version-1 and unversioned
-        # Runs. The phase lifecycle is part of the v2 hydration activation; a
-        # persisted intention from an already-running worker still needs its
-        # action phase after process recovery.
+    from world.scenarios.manifest import run_supports_first_hotel_hydration
+
+    if not run_supports_first_hotel_hydration(run) and not person.intention:
+        # Keep the existing flat choice contract for pre-hydration and
+        # unversioned Runs. The phase lifecycle is pinned by the persisted
+        # first-hotel hydration definition, and a saved intention still needs
+        # its action phase after process recovery.
         active = next(iter(grouped)) if len(grouped) == 1 else None
         phase = (DecisionPhaseName.COMPETING if len(grouped) > 1
                  else DecisionPhaseName.ACTION)
@@ -1400,7 +1400,15 @@ def _known_personal_room_code(run: Run, guest: Person) -> str | None:
 
 
 def _relevant_room_evidence(run: Run, guest: Person, options: list) -> list:
-    if not any(option.kind in {"sleep_choice", "restaurant_meal_choice"} for option in options):
+    room_relevant = any(
+        option.kind in {"sleep_choice", "restaurant_meal_choice"}
+        or (option.kind == "intention" and any(
+            action_id.startswith("sleep:")
+            for action_id in option.feasible_action_ids
+        ))
+        for option in options
+    )
+    if not room_relevant:
         return []
     fact = _personal_room_fact(run, guest)
     if fact is None:
