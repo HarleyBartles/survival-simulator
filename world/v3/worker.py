@@ -554,7 +554,7 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 
 def _guest_choice_due(person: Person, run: Run) -> bool:
-    from world.v3.choices import _meal_schedule_context_available, _water_options
+    from world.v3.choices import _guest_meal_choice_location_available, _water_options
     if run.v3_meal_service_waits.filter(
             person=person,
             status__in=(V3MealServiceWait.Status.TRAVELLING,
@@ -565,9 +565,7 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
             active_person=person, status__in=("travelling", "drinking"),
     ).exists():
         return False
-    if ((person.location_id == person.v3_room_assignment.room_id
-         or person.location.code == "restaurant")
-            and _meal_schedule_context_available(run, person, run.simulation_time)
+    if (_guest_meal_choice_location_available(run, person)
             and guest_hunger_choice_due(person, run.simulation_time)):
         return True
     if (sleep_choice_due(person, run.simulation_time)

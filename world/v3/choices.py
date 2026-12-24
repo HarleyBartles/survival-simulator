@@ -94,12 +94,12 @@ def _knows_meal_service_schedule(run: Run, person: Person, at: int) -> bool:
     ).exists()
 
 
-def _meal_schedule_context_available(run: Run, person: Person, at: int) -> bool:
-    if (run.scenario_manifest or {}).get("definition_version") != "5":
+def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
+    assignment = getattr(guest, "v3_room_assignment", None)
+    if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    from world.v3.meal_schedule import is_meal_service_open_at
-    return (is_meal_service_open_at(run, at)
-            or _knows_meal_service_schedule(run, person, at))
+    return ((run.scenario_manifest or {}).get("definition_version") == "5"
+            and guest.location.code == "restaurant")
 
 
 def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOption | None:
@@ -650,9 +650,7 @@ def next_choice_available(run: Run) -> bool:
         if (guest.pk not in active_sleepers and guest.pk not in active_water_people
                 and guest.pk not in active_checkin_guests
                 and guest.pk not in active_service_waiters
-                and (((guest.location_id == guest.v3_room_assignment.room_id
-                       or guest.location.code == "restaurant")
-                      and _meal_schedule_context_available(run, guest, run.simulation_time)
+                and ((_guest_meal_choice_location_available(run, guest)
                       and guest_hunger_choice_due(guest, run.simulation_time))
                      or (sleep_choice_due(guest, run.simulation_time)
                          and sleep_route_available(guest))
@@ -796,8 +794,7 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
             status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
     ).exists():
         return False
-    meal_due = (staff_meal_choice_due(staff, at)
-                and _meal_schedule_context_available(staff.run, staff, at))
+    meal_due = staff_meal_choice_due(staff, at)
     sleep_due = sleep_choice_due(staff, at) and sleep_route_available(staff)
     water_due = bool(_water_options(staff.run, staff)[0])
     if not (meal_due or sleep_due or water_due):
@@ -1030,8 +1027,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
     ).first()
     if staff is None or not staff_personal_choice_due(staff, run.simulation_time):
         raise DecisionError("staff_choice_unavailable", "Staff member has no current personal choice")
-    meal_due = (staff_meal_choice_due(staff, run.simulation_time)
-                and _meal_schedule_context_available(run, staff, run.simulation_time))
+    meal_due = staff_meal_choice_due(staff, run.simulation_time)
     fatigue_due = (sleep_choice_due(staff, run.simulation_time)
                    and sleep_route_available(staff))
     water_options, water_evidence, water_source_codes = _water_options(run, staff)
@@ -1553,7 +1549,6 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                         V3MealServiceWait.Status.WAITING),
     ).exists()):
         raise DecisionError("guest_choice_unavailable", "Guest is travelling to or waiting for meal service")
-    at_home = (assignment is not None and guest.location_id == assignment.room_id)
     from world.v3.housekeeping import active_cleaning_visit_for_occupant
     stop_visit = (active_cleaning_visit_for_occupant(run, guest)
                   if guest is not None else None)
@@ -1572,10 +1567,10 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         status__in=(V3MealServiceWait.Status.TRAVELLING,
                     V3MealServiceWait.Status.WAITING),
     ).exists())
-    hunger_candidate = (guest is not None and (at_home or guest.location.code == "restaurant")
+    hunger_candidate = (guest is not None
+                        and _guest_meal_choice_location_available(run, guest)
                         and not active_meal and not active_service_wait
-                        and _meal_schedule_context_available(run, guest, run.simulation_time)
-                     and guest_hunger_choice_due(guest, run.simulation_time))
+                        and guest_hunger_choice_due(guest, run.simulation_time))
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     room_identity_available = (
         guest is not None and (

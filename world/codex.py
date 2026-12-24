@@ -2639,8 +2639,12 @@ class DecisionPacket(TypedModel):
                                     for window in schedule_fact.value.values()
                                     if isinstance(window, dict))
                     )
-                    if (option.pressure not in available_pressures
-                            and not known_closed_meal_service
+                    unknown_meal_service_schedule = (
+                        option.pressure == PressureName.HUNGER and schedule_fact is None
+                    )
+                    if (not (option.pressure in available_pressures
+                             or known_closed_meal_service
+                             or unknown_meal_service_schedule)
                             or self.person.needs.get(option.pressure.value, 0)
                             < self.person.pressure_tolerances.get(
                                 option.pressure,

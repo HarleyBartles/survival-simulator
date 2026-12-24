@@ -17,7 +17,7 @@ from world.v3.worker import advance_one
 
 
 class V3MealServiceWaitTests(TestCase):
-    def test_unknown_schedule_does_not_create_a_wait_choice_from_internal_run_state(self):
+    def test_unknown_schedule_keeps_hunger_deferral_without_leaking_run_schedule(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
                          HotelSettings(seed=20261285))
         guest = run.people.get(role=Person.Role.GUEST)
@@ -31,8 +31,21 @@ class V3MealServiceWaitTests(TestCase):
             run=run, owner=guest, predicate="meal_service_schedule",
         ).delete()
 
-        self.assertFalse(next_choice_available(run))
+        self.assertTrue(next_choice_available(run))
         self.assertFalse(V3MealServiceWait.objects.filter(run=run, person=guest).exists())
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        options = {option["id"] for option in choice.packet["options"]}
+        self.assertIn("defer:hunger", options)
+        self.assertNotIn("meal:standard", options)
+        self.assertNotIn("meal:wait-for-service", options)
+        self.assertNotIn("meal_service_schedule", {
+            item["predicate"] for item in choice.packet["known_evidence"]
+        })
+        narrated = DecisionPacket.model_validate(choice.packet)
+        from world.v3.narrator_contract import narrator_input
+        self.assertNotIn("meal_service_schedule", {
+            item.predicate for item in narrator_input(narrated).evidence
+        })
 
     def test_wait_travels_then_replacement_owner_commits_open_and_fresh_choice(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
@@ -271,3 +284,7 @@ class V3MealServiceWaitTests(TestCase):
         self.assertNotIn("meal_service_schedule", {
             item["predicate"] for item in legacy_choice.packet["known_evidence"]
         })
+
+        legacy_guest.location = legacy.locations.get(code="restaurant")
+        legacy_guest.save(update_fields=["location"])
+        self.assertFalse(next_choice_available(legacy))
