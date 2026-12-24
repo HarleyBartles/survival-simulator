@@ -3870,7 +3870,12 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "4",
+            "definition_version": "5",
+        })
+        self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
+            "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+            "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+            "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
         self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
         self.assertEqual(run.simulation_time, 70000)
@@ -5119,7 +5124,7 @@ class V3RestaurantTests(TestCase):
             patience_deadline=79_100, meal_choice="standard",
             status=V3RestaurantOrder.Status.PREPARING,
             table=RestaurantTable.objects.filter(run=run).order_by("code").first(),
-            cook=active_cook, ordered_at=79_100, preparation_due_at=79_200,
+            cook=active_cook, ordered_at=79_100, preparation_due_at=79_500,
         )
         owner = uuid4()
         generation = acquire_run_lease(run.pk, owner)
@@ -5145,8 +5150,8 @@ class V3RestaurantTests(TestCase):
         self.assertIsNone(travelling.table_id)
         self.assertIsNone(waiting.table_id)
         self.assertGreater(waiting.arrival_due_at, 79_200)
-        self.assertEqual(seated.status, V3RestaurantOrder.Status.READY)
-        self.assertEqual(seated.preparation_due_at, 79_200)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(seated.preparation_due_at, 79_500)
         events = list(WorldEvent.objects.filter(
             run=run, kind="v3.restaurant.meal_closed_before_seating",
         ).order_by("person__code"))
@@ -5160,21 +5165,34 @@ class V3RestaurantTests(TestCase):
         returned_at = waiting.arrival_due_at
         replacement_owner = uuid4()
         replacement_generation = acquire_run_lease(run.pk, replacement_owner)
+        return_command, _ = submit_run_command(
+            run.pk, idempotency_key="v3-close-return-after-restart",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        claim_next_run_command(run.pk, replacement_owner, replacement_generation)
         try:
             from world.v3.persistence import runtime_from_sql_snapshot
             return_runtime = runtime_from_sql_snapshot(
                 run.pk, owner_id=replacement_owner,
                 fencing_generation=replacement_generation,
             )
-            self.assertEqual(return_runtime._scheduled_orders[waiting.pk], returned_at)
-            return_runtime.advance_to(returned_at)
-            self.assertEqual(return_runtime.take_due_orders(returned_at), (waiting.pk,))
+            _return_runtime, return_result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=return_runtime,
+                owner_id=replacement_owner, fencing_generation=replacement_generation,
+                command_id=return_command.pk,
+            )
         finally:
             release_run_lease(run.pk, replacement_owner, replacement_generation)
         waiting.refresh_from_db()
         guests[1].refresh_from_db()
-        self.assertEqual(waiting.status, V3RestaurantOrder.Status.RETURNING)
-        self.assertEqual(guests[1].location.code, "restaurant")
+        seated.refresh_from_db()
+        self.assertEqual(return_result["simulation_time"], returned_at)
+        self.assertEqual(waiting.status, V3RestaurantOrder.Status.LEFT)
+        self.assertEqual(guests[1].location_id, guests[1].v3_room_assignment.room_id)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.restaurant.guest_returned_to_room", person=guests[1],
+        ).count(), 1)
         self.assertEqual(WorldEvent.objects.filter(
             run=run, kind="v3.restaurant.meal_closed_before_seating",
         ).count(), 2)
