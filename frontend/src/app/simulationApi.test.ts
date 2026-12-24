@@ -140,14 +140,22 @@ const djangoProviderCatalog = {
 
 const v3RunSetup = {
   schema_version: 3,
-  scenario: { code: 'first_hotel', label: 'First hotel', version: '3' },
+  scenario: { code: 'first_hotel', label: 'First hotel', version: '5' },
   start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
-  arrival_policy: { seconds_after_start: 1800, arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 } },
+  arrival_policy: {
+    seconds_after_start_by_guest_code: { 'guest-001': 1800, 'guest-002': 2700 },
+    arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 },
+  },
   guest_count_options: [1, 4, 12],
   settings: {
     meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
     room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
     restaurant_tables: { default: 8 },
+    meal_service_windows: {
+      breakfast: { start_seconds: 25_200, end_seconds: 32_400 },
+      lunch: { start_seconds: 43_200, end_seconds: 50_400 },
+      dinner: { start_seconds: 64_800, end_seconds: 79_200 },
+    },
   },
 }
 
@@ -299,6 +307,20 @@ test('v3 setup parser accepts the current Django first-hotel contract', async ()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse(v3RunSetup)))
 
   await expect(getV3RunSetup()).resolves.toEqual(v3RunSetup)
+})
+
+test('v3 setup parser rejects an incomplete meal schedule or obsolete arrival policy', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
+    settings: { ...v3RunSetup.settings, meal_service_windows: {
+      ...v3RunSetup.settings.meal_service_windows,
+      dinner: { start_seconds: 64_800, end_seconds: '79,200' },
+    } },
+  })).mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
+    arrival_policy: { seconds_after_start: 1800, arrivals_by_guest_count: { '1': 0 } },
+  })))
+
+  await expect(getV3RunSetup()).rejects.toThrow('invalid response')
+  await expect(getV3RunSetup()).rejects.toThrow('invalid response')
 })
 
 test('v3 setup parser rejects the previous unversioned scenario contract', async () => {

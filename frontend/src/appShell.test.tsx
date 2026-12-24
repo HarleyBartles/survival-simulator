@@ -82,14 +82,22 @@ test('simulation shell and its single playback loop survive dashboard navigation
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
     if (url === '/api/runs/v3/setup/') return jsonResponse({
       schema_version: 3,
-      scenario: { code: 'first_hotel', label: 'First hotel', version: '3' },
+      scenario: { code: 'first_hotel', label: 'First hotel', version: '5' },
       start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
-      arrival_policy: { seconds_after_start: 1800, arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 } },
+      arrival_policy: {
+        seconds_after_start_by_guest_code: { 'guest-001': 1800, 'guest-002': 2700 },
+        arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 },
+      },
       guest_count_options: [1, 4, 12],
       settings: {
         meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
         room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
         restaurant_tables: { default: 6 },
+          meal_service_windows: {
+            breakfast: { start_seconds: 25_200, end_seconds: 32_400 },
+            lunch: { start_seconds: 43_200, end_seconds: 50_400 },
+            dinner: { start_seconds: 64_800, end_seconds: 79_200 },
+          },
       },
     })
     if (url === '/api/decision-providers/') return jsonResponse({ default_provider: 'jev', providers: [
