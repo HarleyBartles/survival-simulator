@@ -417,8 +417,16 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     selected_option = next((option for option in resolved.packet.get("options", ())
                             if option.get("id") == selected_option_id), None)
     is_checkin_choice = selected_option is not None and selected_option.get("kind") == "guest_checkin"
+    is_cook_work_choice = (selected_option is not None
+                           and selected_option.get("kind") == "task"
+                           and selected_option.get("task_code") == "kitchen_preparation")
     if is_checkin_choice:
         applied, checkin, result = apply_guest_checkin_choice(
+            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+            command_id=command_id,
+        )
+    elif is_cook_work_choice:
+        applied, order, result = apply_cook_choice(
             resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
             command_id=command_id,
         )

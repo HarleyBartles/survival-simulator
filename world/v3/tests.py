@@ -3910,7 +3910,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v1")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v2")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 12)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)

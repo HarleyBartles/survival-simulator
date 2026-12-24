@@ -57,7 +57,7 @@ from world.codex import (
 from world.decision import DecisionError, provider_for
 from world.models import (
     Evidence, Person, Run, V3ChoiceRequest, V3GuestCheckIn, V3GuestCheckInDeferral,
-    V3MealServiceWait, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
+    V3CookWorkDeferral, V3MealServiceWait, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
     V3GuestRoomAssignment, V3HousekeepingObligation, V3HousekeepingVisit,
     V3PersonBelief, V3WaterJourney,
 )
@@ -758,8 +758,90 @@ def eligible_receptionists_for_checkin(run: Run) -> list[Person]:
                  ).exists())]
 
 
+def cook_work_orders(run: Run, cook: Person, commitment: StaffWorkCommitmentName):
+    """Return real seated demand this cook may consider under the current commitment."""
+    orders = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.SEATED,
+        person__location__code="restaurant",
+    ).select_related("person").order_by("arrival_order", "person__code")
+    if commitment == StaffWorkCommitmentName.VOLUNTARY:
+        orders = orders.exclude(cook_deferrals__cook=cook)
+    return list(orders)
+
+
+def cook_work_commitment(run: Run, cook: Person) -> StaffWorkCommitmentName | None:
+    """Resolve scheduled duty or explicit off-duty volunteer eligibility for seated demand."""
+    if (cook.run_id != run.pk or cook.role != Person.Role.STAFF
+            or cook.job_code != StaffJobName.COOK.value or cook.location.code != "kitchen"):
+        return None
+    _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, run.simulation_time)
+    if duty_state == StaffDutyStateName.ON_SHIFT:
+        return (StaffWorkCommitmentName.SHIFT_DUTY
+                if cook_work_orders(run, cook, StaffWorkCommitmentName.SHIFT_DUTY) else None)
+    if duty_state != StaffDutyStateName.OFF_SHIFT:
+        return None
+    from world.scenarios.manifest import run_supports_off_duty_cook_volunteer
+    if not run_supports_off_duty_cook_volunteer(run):
+        return None
+    if not cook_work_orders(run, cook, StaffWorkCommitmentName.VOLUNTARY):
+        return None
+    if V3WaterJourney.objects.filter(
+            run=run, active_person=cook,
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).exists():
+        return None
+    if V3MealServiceWait.objects.filter(
+            run=run, person=cook,
+            status__in=(V3MealServiceWait.Status.TRAVELLING, V3MealServiceWait.Status.WAITING),
+    ).exists():
+        return None
+    if V3SleepEpisode.objects.filter(
+            run=run, person=cook,
+            status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
+    ).exists():
+        return None
+    if V3RestaurantOrder.objects.filter(
+            run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+    ).exists():
+        return None
+    return StaffWorkCommitmentName.VOLUNTARY
+
+
+def _cook_work_options(run: Run, cook: Person,
+                       commitment: StaffWorkCommitmentName) -> list[StaffWorkOption]:
+    remaining_shift = (_shift_end(cook.staff_schedule_code, run.simulation_time)
+                       - run.simulation_time
+                       if commitment == StaffWorkCommitmentName.SHIFT_DUTY else None)
+    options = []
+    for order in cook_work_orders(run, cook, commitment):
+        order_key = f"v3-order:{order.pk}"
+        options.append(StaffWorkOption(
+            id=f"accept-v3-order-{order.pk}", kind="task",
+            action=StaffWorkActionName.ACCEPT, task_id=order_key,
+            task_code=StaffWorkName.KITCHEN_PREPARATION,
+            task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+            commitment=commitment, remaining_shift_seconds=remaining_shift,
+            reason="A diner is seated and waiting for a meal.",
+            label=f"Prepare the meal for {order.person.name}",
+            estimated_duration_seconds=run.meal_preparation_seconds,
+        ))
+        if commitment == StaffWorkCommitmentName.VOLUNTARY:
+            options.append(StaffWorkOption(
+                id=f"defer-v3-order-{order.pk}", kind="task",
+                action=StaffWorkActionName.DEFER, task_id=order_key,
+                task_code=StaffWorkName.KITCHEN_PREPARATION,
+                task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
+                commitment=commitment, remaining_shift_seconds=None,
+                reason=("You can decline this meal request; another available cook may choose it, "
+                        "and you will not be prompted again for this order."),
+                label=f"Decline this meal request for {order.person.name}",
+                estimated_duration_seconds=0,
+            ))
+    return options
+
+
 def eligible_cook_for_run(run: Run):
-    """Return the first on-duty kitchen cook not committed to a water journey."""
+    """Return an on-duty cook first, then an eligible off-duty volunteer."""
     active_water_people = set(run.v3_water_journeys.filter(
         status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
     ).values_list("active_person_id", flat=True))
@@ -767,12 +849,17 @@ def eligible_cook_for_run(run: Run):
         status__in=(V3MealServiceWait.Status.TRAVELLING,
                     V3MealServiceWait.Status.WAITING),
     ).values_list("person_id", flat=True))
-    for cook in Person.objects.filter(
+    cooks = Person.objects.filter(
             run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK,
             location__code="kitchen",
-    ).select_related("location").order_by("code"):
+    ).select_related("location").order_by("code")
+    for cook in cooks:
         if (cook.pk not in active_water_people and cook.pk not in active_meal_waiters
-                and cook_is_available(cook.staff_schedule_code, run.simulation_time)):
+                and cook_work_commitment(run, cook) == StaffWorkCommitmentName.SHIFT_DUTY):
+            return cook
+    for cook in cooks:
+        if (cook.pk not in active_water_people and cook.pk not in active_meal_waiters
+                and cook_work_commitment(run, cook) == StaffWorkCommitmentName.VOLUNTARY):
             return cook
     return None
 
@@ -840,7 +927,7 @@ def staff_meal_choice_due(staff: Person, at: int) -> bool:
 
 
 def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
-    """Freeze eligible kitchen demand for one on-duty cook's D1 decision."""
+    """Freeze scheduled or voluntary kitchen work for one cook's D1 decision."""
     run = Run.objects.get(pk=run_id)
     cook = Person.objects.select_related("location").filter(
         pk=cook_id, run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
@@ -853,25 +940,30 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
                         V3MealServiceWait.Status.WAITING),
     ).exists():
         raise DecisionError("cook_unavailable", "The cook is travelling to or waiting for meal service")
-    if not cook_is_available(cook.staff_schedule_code, run.simulation_time):
-        raise DecisionError("cook_off_shift", "The cook is outside their shift or break")
-    pending = list(V3RestaurantOrder.objects.filter(
-        run=run, status=V3RestaurantOrder.Status.SEATED,
-        person__location__code="restaurant",
-    ).order_by("arrival_order", "person__code"))
+    commitment = cook_work_commitment(run, cook)
+    pending = (cook_work_orders(run, cook, commitment) if commitment is not None else [])
     if not pending:
-        raise DecisionError("no_kitchen_demand", "There are no seated diners awaiting a cook")
+        if not V3RestaurantOrder.objects.filter(
+                run=run, status=V3RestaurantOrder.Status.SEATED,
+                person__location__code="restaurant",
+        ).exists():
+            raise DecisionError("no_kitchen_demand", "There are no seated diners awaiting a cook")
+        if not cook_is_available(cook.staff_schedule_code, run.simulation_time):
+            raise DecisionError("cook_off_shift", "The cook is outside their shift or break")
+        raise DecisionError("cook_unavailable", "The cook is not eligible for this kitchen demand")
 
-    schedule = STAFF_SCHEDULE_DEFINITIONS[StaffScheduleName(cook.staff_schedule_code)]
-    shift_end = _shift_end(cook.staff_schedule_code, run.simulation_time)
-    remaining_shift = shift_end - run.simulation_time
+    schedule, duty_state, profile_remaining_shift = staff_duty_context(
+        cook.staff_schedule_code, run.simulation_time,
+    )
+    remaining_shift = (profile_remaining_shift
+                       if commitment == StaffWorkCommitmentName.SHIFT_DUTY else None)
     job = StaffJobName(cook.job_code)
     job_definition = STAFF_JOB_DEFINITIONS[job]
     profile = StaffProfile(
         job_code=job, title=job_definition.title, department=job_definition.department,
         schedule_code=StaffScheduleName(cook.staff_schedule_code),
-        shift_code=schedule.shift, duty_state=StaffDutyStateName.ON_SHIFT,
-        remaining_shift_seconds=remaining_shift,
+        shift_code=schedule.shift, duty_state=duty_state,
+        remaining_shift_seconds=profile_remaining_shift,
         break_start_seconds=schedule.break_start_seconds,
         break_end_seconds=schedule.break_end_seconds,
     )
@@ -887,19 +979,8 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
                 for trait in TRAIT_DEFINITIONS},
         pressure_deferrals=cook.pressure_deferrals,
     )
-    options = [{
-        "id": f"accept-v3-order-{order.pk}", "kind": "task",
-        "action": StaffWorkActionName.ACCEPT.value,
-        "task_id": f"v3-order:{order.pk}",
-        "task_code": StaffWorkName.KITCHEN_PREPARATION.value,
-        "task_status": StaffWorkStatusName.AVAILABLE.value,
-        "owner_person_id": None,
-        "commitment": StaffWorkCommitmentName.SHIFT_DUTY.value,
-        "remaining_shift_seconds": remaining_shift,
-        "reason": "A diner is seated and waiting for a meal.",
-        "label": f"Prepare the meal for {order.person.name}",
-        "estimated_duration_seconds": run.meal_preparation_seconds,
-    } for order in pending]
+    options = [option.model_dump(mode="json")
+               for option in _cook_work_options(run, cook, commitment)]
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
@@ -1156,6 +1237,20 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         intentions[IntentionName.REST] = INTENTION_DEFINITIONS[IntentionName.REST]
         candidate_intentions[sleep.id] = IntentionName.REST.value
         candidate_intentions[defer_fatigue.id] = IntentionName.REST.value
+    staff_work_definitions = {}
+    if job == StaffJobName.COOK:
+        commitment = cook_work_commitment(run, staff)
+        if commitment == StaffWorkCommitmentName.VOLUNTARY:
+            work_options = _cook_work_options(run, staff, commitment)
+            options.extend(work_options)
+            intentions[IntentionName.DO_WORK] = INTENTION_DEFINITIONS[IntentionName.DO_WORK]
+            candidate_intentions.update({option.id: IntentionName.DO_WORK.value
+                                         for option in work_options})
+            staff_work_definitions[StaffWorkName.KITCHEN_PREPARATION] = (
+                STAFF_WORK_DEFINITIONS[StaffWorkName.KITCHEN_PREPARATION].model_copy(
+                    update={"duration_seconds": run.meal_preparation_seconds},
+                )
+            )
     phase, active_intention, options, candidate_intentions, predecessor = _phase_options(
         run, staff, options, candidate_intentions, owner_id=owner_id,
         fencing_generation=fencing_generation,
@@ -1181,6 +1276,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         intention_definitions=intentions,
         activity_definitions=activities,
         setting_definitions=settings,
+        staff_work_definitions=staff_work_definitions,
         known_evidence=[*water_evidence, *_relevant_meal_schedule_evidence(run, staff, options)],
         options=options,
     )

@@ -54,6 +54,7 @@
 **Files:**
 - Modify: `world/v3/choices.py`
 - Modify: `world/v3/worker.py`
+- Modify: `world/codex.py` to validate the voluntary kitchen deferral contract
 - Test: `world/v3/tests.py`
 - Test: `world/v3/test_staff_meals.py`
 

@@ -2824,6 +2824,13 @@ class DecisionPacket(TypedModel):
                         and option.owner_person_id is None
                         and option.commitment == StaffWorkCommitmentName.VOLUNTARY
                     )
+                    declines_voluntary_cook_work = (
+                        option.action == StaffWorkActionName.DEFER
+                        and option.task_code == StaffWorkName.KITCHEN_PREPARATION
+                        and option.task_status == StaffWorkStatusName.AVAILABLE
+                        and option.owner_person_id is None
+                        and option.commitment == StaffWorkCommitmentName.VOLUNTARY
+                    )
                     resumes_handed_off_reception = (
                         option.action == StaffWorkActionName.RESUME
                         and option.task_code == StaffWorkName.RECEPTION_SERVICE
@@ -2833,13 +2840,15 @@ class DecisionPacket(TypedModel):
                         and option.remaining_shift_seconds
                         == self.person.staff_profile.remaining_shift_seconds
                     )
-                    if (not declines_available_reception and not resumes_handed_off_reception
+                    if (not declines_available_reception and not declines_voluntary_cook_work
+                            and not resumes_handed_off_reception
                             and (option.task_status != StaffWorkStatusName.PAUSED
                                  or option.owner_person_id != self.person.id)):
                         raise ValueError("paused work actions are only valid for the owning person")
                     if option.interrupts_activity is not None:
                         raise ValueError("paused work responses cannot interrupt another activity")
                     if (option.commitment is not None and not declines_available_reception
+                            and not declines_voluntary_cook_work
                             and not resumes_handed_off_reception):
                         raise ValueError("paused work responses do not carry a new work commitment")
                 else:
