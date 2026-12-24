@@ -2759,6 +2759,33 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertIn("offered option or its reason", prompt)
         self.assertIn("current option fact, not a personal belief", prompt)
 
+    def test_reported_checkin_schedule_is_presented_with_its_source_uncertainty(self):
+        from world.v3.narrator_contract import narrator_input
+        from world.v3.presentation import request_scene
+
+        run = _create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
+                          HotelSettings(seed=2905))
+        guest = run.people.get(code="guest-003")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["hunger"])
+        packet = DecisionPacket.model_validate(freeze_guest_choice(run.pk, guest.pk).packet)
+        schedule_fact = next(item for item in packet.known_evidence
+                             if item.predicate == "meal_service_schedule")
+        schedule_fact = schedule_fact.model_copy(update={
+            "kind": EvidenceKind.REPORTED,
+            "source": "v3.guest.checkin_completed",
+        })
+        reported_packet = packet.model_copy(update={
+            "known_evidence": [schedule_fact],
+        })
+        facts = narrator_input(reported_packet)
+        with patch("world.v3.presentation.httpx.post") as post:
+            post.return_value.json.return_value = {"response": "{}"}
+            request_scene(facts)
+
+        prompt = post.call_args.kwargs["json"]["prompt"].casefold()
+        self.assertIn("preserve the source and uncertainty", prompt)
+
     def test_frozen_packets_select_only_recent_active_beliefs_for_the_choice_owner(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
 

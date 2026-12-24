@@ -44,7 +44,9 @@ def _packet_digest(packet):
 def request_scene(facts):
     """Use local Ollama outside any SQL transaction."""
     has_report_evidence = any(
-        "report" in item.predicate.casefold() or "briefing" in item.predicate.casefold()
+        getattr(item.kind, "value", item.kind) == "reported"
+        or "report" in item.predicate.casefold()
+        or "briefing" in item.predicate.casefold()
         for item in facts.evidence
     )
     evidence_rule = (
