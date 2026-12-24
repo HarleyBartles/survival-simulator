@@ -240,6 +240,19 @@ test('person detail parsing preserves the owner’s v3 sleep forecast and fatigu
   })
 })
 
+test('person detail parsing preserves a durable meal service wait boundary', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    id: 'guest-001', meal_history: [], reception_service_history: [], known_understanding: [],
+    known_evidence: [], pressure_deferrals: {}, decision_history: [], activities: [], events: [],
+    room_visits: [], meal_service_wait: { id: 8, status: 'waiting', started_at: 39600,
+      deadline_at: 43200, service_open_at: 43200, remaining_seconds: 120 },
+  })))
+
+  await expect(getPersonDetail(1, 'guest-001')).resolves.toMatchObject({
+    meal_service_wait: { status: 'waiting', deadline_at: 43200, remaining_seconds: 120 },
+  })
+})
+
 test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
   const run = {
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',

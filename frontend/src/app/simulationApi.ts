@@ -135,6 +135,10 @@ function isPerson(value: unknown): value is Person {
       isNumber(record.id) && isString(record.status) && isString(record.source_location_code)
       && isNumber(record.started_at) && isNumber(record.remaining_seconds)
       && (record.deadline_at === undefined || isNullableNumber(record.deadline_at))))
+    && isOptional(item.meal_service_wait, (wait) => hasFields(wait, (record) =>
+      isNumber(record.id) && (record.status === 'travelling' || record.status === 'waiting')
+      && isNumber(record.started_at) && isNumber(record.deadline_at)
+      && isNumber(record.service_open_at) && isNumber(record.remaining_seconds)))
     && isOptional(item.latest_water_outcome, (outcome) => hasFields(outcome, (record) =>
       isNumber(record.journey_id) && isString(record.status)
       && isString(record.source_location_code)
@@ -295,6 +299,10 @@ function isPersonDetail(value: unknown): value is PersonDetail {
     && isArrayOf(item.room_visits, isRoomVisitHistory)
     && isOptional(item.guest_check_in, (state) => state === null || isGuestCheckInState(state))
     && isOptional(item.sleep, (sleep) => sleep === null || isSleepProjection(sleep))
+    && isOptional(item.meal_service_wait, (wait) => hasFields(wait, (record) =>
+      isNumber(record.id) && (record.status === 'travelling' || record.status === 'waiting')
+      && isNumber(record.started_at) && isNumber(record.deadline_at)
+      && isNumber(record.service_open_at) && isNumber(record.remaining_seconds)))
     && isOptional(item.fatigue_profile, (profile) => profile === null || isFatigueProfile(profile))
     && isOptional(item.history_has_older, (history) => isRecord(history) && Object.values(history).every((flag) => typeof flag === 'boolean'))
     && isOptional(item.meal_seat_wait, (wait) => hasFields(wait, (record) => isString(record.status)

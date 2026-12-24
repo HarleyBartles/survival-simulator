@@ -3,7 +3,7 @@
 from world.decision import DecisionError
 from world.models import (
     Person, Run, RunCommand, V3ChoiceRequest, V3GuestCheckIn,
-    V3HousekeepingVisit, V3RestaurantOrder,
+    V3HousekeepingVisit, V3MealServiceWait, V3RestaurantOrder,
 )
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.persistence import runtime_from_sql_snapshot
@@ -122,6 +122,18 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).first()
     if wait_due is not None:
         next_due = min([due for due in (next_due, wait_due) if due is not None])
+    service_wait_due = V3MealServiceWait.objects.filter(
+        run=run, status=V3MealServiceWait.Status.TRAVELLING,
+        arrival_due_at__gte=run.simulation_time,
+    ).order_by("arrival_due_at").values_list("arrival_due_at", flat=True).first()
+    service_open_due = V3MealServiceWait.objects.filter(
+        run=run, status=V3MealServiceWait.Status.WAITING,
+        service_open_due_at__gte=run.simulation_time,
+    ).order_by("service_open_due_at").values_list("service_open_due_at", flat=True).first()
+    service_wait_due = min((due for due in (service_wait_due, service_open_due)
+                            if due is not None), default=None)
+    if service_wait_due is not None:
+        next_due = min([due for due in (next_due, service_wait_due) if due is not None])
     if V3RestaurantOrder.objects.filter(
         run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
                             V3RestaurantOrder.Status.WAIT_CHOICE,
@@ -211,6 +223,9 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         next_due = min([due for due in (next_due, *housekeeping_due) if due is not None])
     if runtime.next_person_hunger_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_person_hunger_due_at)
+                        if due is not None])
+    if runtime.next_meal_service_wait_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_meal_service_wait_due_at)
                         if due is not None])
     if runtime.next_person_fatigue_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_person_fatigue_due_at)
@@ -539,17 +554,25 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 
 def _guest_choice_due(person: Person, run: Run) -> bool:
+    from world.v3.choices import _meal_schedule_context_available, _water_options
+    if run.v3_meal_service_waits.filter(
+            person=person,
+            status__in=(V3MealServiceWait.Status.TRAVELLING,
+                        V3MealServiceWait.Status.WAITING),
+    ).exists():
+        return False
     if run.v3_water_journeys.filter(
             active_person=person, status__in=("travelling", "drinking"),
     ).exists():
         return False
-    if (person.location_id == person.v3_room_assignment.room_id
+    if ((person.location_id == person.v3_room_assignment.room_id
+         or person.location.code == "restaurant")
+            and _meal_schedule_context_available(run, person, run.simulation_time)
             and guest_hunger_choice_due(person, run.simulation_time)):
         return True
     if (sleep_choice_due(person, run.simulation_time)
             and sleep_route_available(person)):
         return True
-    from world.v3.choices import _water_options
     if _water_options(run, person)[0]:
         return True
     return _guest_can_stop_cleaning(person, run)

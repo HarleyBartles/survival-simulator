@@ -39,6 +39,7 @@ DEFAULT_V3_MEAL_WINDOWS = {
     "lunch": {"start_seconds": 12 * 3600, "end_seconds": 14 * 3600},
     "dinner": {"start_seconds": 18 * 3600, "end_seconds": 22 * 3600},
 }
+MAX_MEAL_SERVICE_WAIT_SECONDS = 60 * 60
 
 
 def resolve_v3_meal_windows(windows=None):
@@ -119,3 +120,13 @@ def next_meal_service_open_after(run, after: int) -> int | None:
     return (day + 1) * SECONDS_PER_DAY + min(
         window["start_seconds"] for window in windows.values()
     )
+
+
+def meal_service_wait_deadline(run, at: int) -> int | None:
+    """Return the next opening when it is known and no more than one hour away."""
+    if meal_windows_for_run(run) is None or is_meal_service_open_at(run, at):
+        return None
+    opening = next_meal_service_open_after(run, at)
+    if opening is None or opening - at > MAX_MEAL_SERVICE_WAIT_SECONDS:
+        return None
+    return opening

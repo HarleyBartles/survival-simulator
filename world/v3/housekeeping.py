@@ -52,6 +52,11 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
     ).first()
     if housekeeper is None or not housekeeper_is_available(housekeeper.staff_schedule_code, at):
         raise HousekeepingRuleError("an on-duty housekeeper is required")
+    if run.v3_meal_service_waits.filter(
+            person=housekeeper,
+            status__in=("travelling", "waiting"),
+    ).exists():
+        return []
     due_candidates = list(V3HousekeepingObligation.objects.filter(
         run=run, status=V3HousekeepingObligation.Status.AVAILABLE,
         due_at__lte=at,

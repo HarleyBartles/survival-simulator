@@ -55,6 +55,7 @@ class RuntimeSnapshot:
     decision_state_version: int
     simulation_time: int
     restaurant_timers: tuple[tuple[int, int], ...]
+    meal_service_wait_timers: tuple[tuple[int, int], ...]
     housekeeping_timers: tuple[tuple[int, str, int], ...]
     hunger_timers: tuple[tuple[int, int], ...]
     fatigue_timers: tuple[tuple[int, int], ...]
@@ -94,6 +95,8 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         if due_at is None:
             raise ValueError("active restaurant work is missing its durable deadline")
         restaurant_timers.append((order_id, due_at))
+    from world.v3.meal_service_wait import meal_service_wait_timers
+    service_wait_timers = meal_service_wait_timers(run)
     active_diner_ids = set(run.v3_restaurant_orders.filter(
         status__in=(V3RestaurantOrder.Status.TRAVELLING,
                     V3RestaurantOrder.Status.RETURNING,
@@ -102,6 +105,9 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
                     V3RestaurantOrder.Status.READY),
+    ).values_list("person_id", flat=True))
+    active_diner_ids.update(run.v3_meal_service_waits.filter(
+        status__in=("travelling", "waiting"),
     ).values_list("person_id", flat=True))
     hunger_timers = []
     fatigue_timers = []
@@ -168,6 +174,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         decision_state_version=run.decision_state_version,
         simulation_time=run.simulation_time,
         restaurant_timers=tuple(sorted(restaurant_timers)),
+        meal_service_wait_timers=tuple(sorted(service_wait_timers.items())),
         housekeeping_timers=tuple(sorted(housekeeping_timers)),
         hunger_timers=tuple(sorted(hunger_timers)),
         fatigue_timers=tuple(sorted(fatigue_timers)),
@@ -200,6 +207,7 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         snapshot.simulation_time,
     )
     runtime.replace_order_timers(dict(snapshot.restaurant_timers))
+    runtime.replace_meal_service_wait_timers(dict(snapshot.meal_service_wait_timers))
     for visit_id, phase, due_at in snapshot.housekeeping_timers:
         runtime.schedule_housekeeping(visit_id, phase, due_at)
     for person_id, due_at in snapshot.hunger_timers:
@@ -572,6 +580,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                                 attended_order_ids=()) -> dict:
     """Commit all due kitchen and housekeeping phases under the Run fence."""
     due_ids = runtime.take_due_orders(at)
+    due_meal_service_waits = runtime.take_due_meal_service_waits(at)
     due_housekeeping = runtime.take_due_housekeeping(at)
     due_hunger = runtime.take_due_person_hunger(at)
     due_fatigue = runtime.take_due_person_fatigue(at)
@@ -813,6 +822,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     episode = settle_sleep_boundary(episode_id, at=at)
                 settled_sleep.append({"episode_id": episode.pk, "status": episode.status,
                                       "wake_due_at": episode.wake_due_at})
+            from world.v3.meal_service_wait import settle_meal_service_wait
+            settled_meal_service_waits = []
+            for wait_id in due_meal_service_waits:
+                wait = settle_meal_service_wait(wait_id, at)
+                settled_meal_service_waits.append({"wait_id": wait.pk, "status": wait.status})
             observation_window_ended = (
                 run.observation_end_seconds is not None
                 and at == run.observation_end_seconds
@@ -841,6 +855,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "fatigue_boundaries": sorted(due_fatigue),
                 "thirst_boundaries": sorted(due_thirst),
                 "settled_sleep": settled_sleep,
+                "settled_meal_service_waits": settled_meal_service_waits,
             }
             complete_run_command_locked(
                 run, command_id, owner_id, fencing_generation, result, now=timezone.now(),
@@ -860,6 +875,10 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         from world.v3.sleep import sync_sleep_timers
 
         sync_restaurant_timers(runtime, Run.objects.get(pk=run_id))
+        from world.v3.meal_service_wait import meal_service_wait_timers
+        runtime.replace_meal_service_wait_timers(
+            meal_service_wait_timers(Run.objects.get(pk=run_id)),
+        )
         sync_housekeeping_timers(runtime, run)
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))

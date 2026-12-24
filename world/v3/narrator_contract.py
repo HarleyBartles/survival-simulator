@@ -424,6 +424,7 @@ _PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'p
 _OPTION_FIELDS = {
     'intention': {'intention_code', 'feasible_action_ids'},
     'restaurant_meal_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
+    'restaurant_meal_wait_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'restaurant_consume_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'pressure_deferral': {'pressure', 'review_interval_seconds'},
     'sleep_choice': {'activity_code', 'intention_code', 'setting',
@@ -465,6 +466,7 @@ def narrator_input(
         reason = {
             'intention': option.reason,
             'restaurant_meal_choice': 'Food is available as a response to hunger.',
+            'restaurant_meal_wait_choice': 'You know meal service will open soon and can travel there to wait.',
             'restaurant_consume_choice': 'The prepared meal is available to eat.',
             'pressure_deferral': 'You can wait and reconsider later.',
             'sleep_choice': 'Rest is available in your assigned room.',

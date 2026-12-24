@@ -28,7 +28,7 @@ MODEL_CODE = {
     'qwen3.5:4b': 'v3_narrator_qwen3_5_4b',
     'qwen3.5:9b': 'v3_narrator_qwen3_5_9b',
 }.get(MODEL, 'ollama_configured')
-PROMPT_VERSION = 'typed-person-scene-v12'
+PROMPT_VERSION = 'typed-person-scene-v13'
 
 
 def _advance(run):

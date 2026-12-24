@@ -80,3 +80,23 @@ class V3MealScheduleTests(SimpleTestCase):
         }
         with self.assertRaisesRegex(ValueError, "ordered and nonoverlapping"):
             resolve_v3_meal_windows(overlapping)
+
+    def test_closed_window_wait_is_available_only_within_one_simulated_hour(self):
+        from world.v3.meal_schedule import meal_service_wait_deadline
+
+        run = SimpleNamespace(
+            scenario_manifest={"definition_version": "5"},
+            v3_configuration={"effective_settings": {
+                "meal_service_windows": {
+                    "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
+                    "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
+                    "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
+                },
+            }},
+        )
+
+        self.assertEqual(meal_service_wait_deadline(run, 39_600), 43_200)
+        self.assertIsNone(meal_service_wait_deadline(run, 39_599))
+        self.assertIsNone(meal_service_wait_deadline(run, 50_400))
+        self.assertIsNone(meal_service_wait_deadline(run, 79_200))
+        self.assertIsNone(meal_service_wait_deadline(run, 79_200 + 1))

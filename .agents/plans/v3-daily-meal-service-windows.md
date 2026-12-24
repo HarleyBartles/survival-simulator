@@ -20,6 +20,7 @@
 - Hunger grows from each person's persisted profile and creates an optional choice at personal tolerance; no schedule forces a person to eat.
 - A closed-window wait creates no order, seat claim, preparation, portion, served event, or hunger effect; opening leads to a fresh owner choice.
 - At exact close, close precedes seat allocation. Unseated people reconsider; already seated orders and meals finish durably after close.
+- A guest or staff member may choose to travel and wait for the next opening only when that opening is no more than 60 simulated minutes away at choice time. The wait is voluntary and ends at opening with a fresh owner choice.
 - An unseated diner already at the restaurant returns durably to their saved room or work location before receiving a fresh choice; a diner whose outbound travel has not arrived remains at the origin.
 - Only a person's own relevant schedule Evidence may reach their D1/Qwen packet; hidden or other-person state remains excluded.
 - Restaurant decisions and mechanics stay engine-owned. Qwen presents only existing eligible options and supplied owner-scoped facts.
@@ -65,17 +66,18 @@
 - Modify: `world/models.py` and migrations only if a durable wait field or typed row is required by existing activity persistence
 - Test: `world/v3/tests.py`, `world/v3/test_staff_meals.py`
 
-**Interfaces:** Keep `meal:standard` and its existing order contract. Definition-5 closed-window choices reuse the typed pre-service wait concept and existing schedule helpers, with a person-owned activity and persisted absolute `due_at`; completing it freezes a fresh ordinary choice. Definitions 3 and 4 use current continuous eligibility. Staff meal eligibility uses the same windows without changing their existing hunger and duty rules.
+**Interfaces:** Keep `meal:standard` and its existing order contract. A definition-5 closed-window choice creates a distinct person-owned `V3MealServiceWait`; it persists travel route, owner-choice source, opening time and phase deadline, then reconstructs under the existing Run-locked snapshot and worker fence. Completing travel-and-wait freezes a fresh ordinary choice. Definitions 3 and 4 use current continuous eligibility. Staff meal eligibility uses the same windows without changing their existing hunger and duty rules.
 
-- [ ] Add failing tests for personal hunger choice during open service, before the first future window, between windows, and after dinner close; assert deferral/eligible alternatives remain and no person is forced to eat.
-- [ ] Add a failure-first test that closed-window travel/wait cannot create an order, table claim, preparation, served event, or hunger reduction.
+- [ ] Add tests for personal hunger choice during open service, before the first future window, between windows, and after dinner close; assert deferral/eligible alternatives remain and no person is forced to eat.
+- [ ] Add failure-first coverage that closed-window travel/wait cannot create an order, table claim, preparation, served event, or hunger reduction.
 - [x] Add a failure-first close-boundary test that closes outbound travel and table wait before seating, returns an unseated diner, lets accepted preparation complete after close, and writes one choice-linked close event per unseated diner.
 - [ ] Add exact-boundary tests: opening completes the wait then prompts the owner; closing ends travel/seat wait before seat allocation and preserves already seated order/preparation/eating. Include an open-window choice whose travel arrives at/after close and a tie between close and a table becoming free.
 - [ ] Add same-time capacity/FIFO contention tests for multiple independent people at opening and closing.
 - [ ] Add staff tests showing staff meal eligibility follows windows while work acceptance remains explicit and cooks have no forced task without valid demand.
 - [ ] Assert exactly one `v3.restaurant.meal_closed_before_seating` event links to the originating meal choice after worker replacement; assert no seated meal request, preparation, served event, or hunger relief for that owner.
-- [ ] Implement the smallest typed durable wait lifecycle using current activity/runtime patterns; do not add another simulation engine or generic scheduler.
-- [ ] Run focused restaurant, worker/runtime, and staff-meal tests.
+- [x] Implement a typed durable person-owned wait lifecycle using current runtime snapshots, SimPy timers and worker fencing; do not add another simulation engine or generic scheduler.
+- [x] Exercise two independent guests whose waits share the same opening boundary; a replacement owner restores and completes both waits once, then offers each guest a fresh choice without creating an order.
+- [x] Run focused restaurant, worker/runtime, and staff-meal tests.
 
 ### Task 3: Make schedule knowledge explicit at bootstrap and check-in
 
@@ -107,12 +109,13 @@
 **Interfaces:** Qwen receives a person's own saved schedule Evidence only when the frozen situation or already-eligible meal choice makes the hours relevant. Reuse the existing narrator Evidence filter and meal schedule typed meaning. SQL remains authoritative for schedule lookup, eligibility, activity deadline, order, resource claim, and outcome.
 
 - [x] Add falsifiable narration tests: known schedule appears for a relevant meal choice; an unknown, other-person, or internal Run schedule is not substituted into the scene; irrelevant choices receive no schedule dump; reported check-in facts retain source uncertainty.
-- [ ] Add recovery tests replacing the worker during pre-service travel/wait, at exact open/close, and during a seated order; assert one persisted deadline and no duplicate event or outcome.
+- [x] Add recovery tests replacing the worker during pre-service travel/wait and at exact opening; assert one persisted deadline and completion event.
+- [x] Verify exact-close replacement recovery and seated order completion through the close-boundary test.
 - [x] Verify a replacement owner restores and commits the exact return and seated-preparation deadlines after close, with one return event and one preparation outcome.
 - [ ] Add a legacy packet/recovery test proving definitions 3 and 4 continue without schedule terms or behavior changes.
 - [x] Implement relevance-gated owner Evidence projection.
-- [ ] Reconstruct all new deadlines from a coherent Run-locked snapshot under existing fencing.
-- [ ] Run focused narration, runtime, worker, and legacy compatibility tests.
+- [x] Reconstruct all new deadlines from a coherent Run-locked snapshot under existing fencing.
+- [x] Run focused narration, runtime, worker, and legacy compatibility tests.
 
 ### Task 5: Align durable contracts and verify the integrated capability
 
@@ -123,10 +126,10 @@
 - Modify: `.agents/roadmaps/version-two/feature-map.md`
 - Modify: this plan with completed steps and final scope notes
 
-- [ ] Update v3 invariants with definition-5 windows, knowledge, close ordering, and preservation of older definitions.
-- [ ] Update the roadmap and v2 feature-map disposition to remove the stale claim that v3 has no meal windows and state the actual version-gated behavior.
+- [x] Update v3 invariants with definition-5 windows, knowledge, close ordering, bounded waiting, and preservation of older definitions.
+- [x] Update the roadmap and v2 feature-map disposition with the actual version-gated behavior and active evidence state.
 - [ ] Run focused tests, the repository required full CI gate on exact head, and a bounded live Run covering a window opening, close, staff/guest choices, and at least one worker replacement.
 - [ ] Inspect persisted Run manifest, owner-scoped choices/Evidence/events, order/seat/preparation state, provider destination/fallback, and recovery receipts; do not equate Run status alone with acceptance.
 - [ ] Obtain fresh independent review of the complete exact-head diff and resolve findings before handoff.
 
-**Stop conditions:** Resolve the maximum lead before offering closed-window travel-and-wait before implementing that choice. Stop implementation and surface the issue if the existing activity/runtime contracts cannot persist a person-owned next-opening wait without introducing a parallel scheduler; if an invariant requires changing definition-3/4 behavior; if exact close ordering cannot be made deterministic under the Run lock; or if relevant schedule knowledge cannot be delivered without exposing hidden state. Do not expand into menus, parties, or another food service.
+**Stop conditions:** Stop implementation and surface the issue if the existing activity/runtime contracts cannot persist a person-owned next-opening wait without introducing a parallel scheduler; if an invariant requires changing definition-3/4 behavior; if exact close ordering cannot be made deterministic under the Run lock; or if relevant schedule knowledge cannot be delivered without exposing hidden state. Do not expand into menus, parties, or another food service.

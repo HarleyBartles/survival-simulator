@@ -166,6 +166,25 @@ test('person panel reports the active water journey deadline and source', () => 
   expect(screen.getByText('5s remaining')).toBeInTheDocument()
 })
 
+test('person panel shows travel and waiting status for a v3 meal service wait', () => {
+  const waitingDetail: PersonDetail = {
+    ...detail,
+    meal_service_wait: {
+      id: 9, status: 'waiting', started_at: 39600, deadline_at: 43200,
+      service_open_at: 43200, remaining_seconds: 300,
+    },
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <SimulationPage {...pageProps} selectedPersonDetail={waitingDetail}
+      updatePersonDetail={vi.fn()} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText('Meal service journey')).toBeTruthy()
+  expect(screen.getByText('Waiting for meal service to open')).toBeTruthy()
+  expect(screen.getByText('At the restaurant · no meal has been ordered')).toBeTruthy()
+})
+
 test('a v3 person choice is resolved before the next SimPy boundary', async () => {
   const user = userEvent.setup()
   const resolve = vi.fn(async () => {})

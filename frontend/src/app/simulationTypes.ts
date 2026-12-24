@@ -21,6 +21,7 @@ export interface Person {
   staff_task_offers?: Array<{ id: string; meaning: string; target?: string; candidate_count: number; offered_by_name: string; offer_expires_at?: number }>
   room_visit?: { id: string; visit_id?: number; person_id?: number; room: string; status: string; role: string; response: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
   water_journey?: { id: number; status: string; source_location_code: string; started_at: number; deadline_at?: number | null; remaining_seconds: number }
+  meal_service_wait?: { id: number; status: 'travelling' | 'waiting'; started_at: number; deadline_at: number; service_open_at: number; remaining_seconds: number }
   latest_water_outcome?: { journey_id: number; status: 'arrived' | 'complete' | 'interrupted' | 'failed'; source_location_code: string; completed_at?: number | null }
 }
 
@@ -224,6 +225,7 @@ export interface PersonDetail extends Record<string, unknown> {
   guest_check_in?: { status: 'arrived' | 'waiting' | 'servicing' | 'paused' | 'travelling' | 'checked_in' | 'expired'; wait_deadline?: number; service_deadline?: number; travel_deadline?: number } | null
   history_has_older?: Record<string, boolean>
   meal_seat_wait?: { status: string; people_ahead: number; deadline_at: number; remaining_seconds: number; service_window?: string }
+  meal_service_wait?: { id: number; status: 'travelling' | 'waiting'; started_at: number; deadline_at: number; service_open_at: number; remaining_seconds: number }
   fatigue_profile?: { growth_per_hour: number; tolerance: number; recovery_seconds: number } | null
   sleep?: { kind: string; status: string; selected_at: number; predicted_wake_at: number; wake_at: number | null; wake_reason: string; door_dnd: boolean } | null
 }

@@ -52,8 +52,9 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
         raise RestaurantRuleError("restaurant travel must begin at the Run clock")
     if person.role == Person.Role.GUEST:
         assignment = person.v3_room_assignment
-        if person.location_id != assignment.room_id:
-            raise RestaurantRuleError("guest meal travel must begin from the assigned room")
+        if person.location_id not in (assignment.room_id,
+                                      run.locations.get(code="restaurant").pk):
+            raise RestaurantRuleError("guest meal travel must begin from their room or restaurant")
     elif person.role != Person.Role.STAFF:
         raise RestaurantRuleError("only hotel guests and staff may dine at the restaurant")
     if patience_seconds <= 0 or meal_choice != "standard":

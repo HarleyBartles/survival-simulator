@@ -2627,7 +2627,20 @@ class DecisionPacket(TypedModel):
                             option.pressure, PressureDeferralState(),
                         ).repeat_count,
                     ) if option.pressure == PressureName.HUNGER else 3_600)
+                    schedule_fact = next((fact for fact in self.known_evidence
+                                          if fact.predicate == "meal_service_schedule"
+                                          and fact.subject_id == "restaurant"
+                                          and isinstance(fact.value, dict)), None)
+                    local_second = self.simulation_time % 86_400
+                    known_closed_meal_service = bool(
+                        option.pressure == PressureName.HUNGER and schedule_fact
+                        and not any(window.get("start_seconds", 0) <= local_second
+                                    < window.get("end_seconds", 0)
+                                    for window in schedule_fact.value.values()
+                                    if isinstance(window, dict))
+                    )
                     if (option.pressure not in available_pressures
+                            and not known_closed_meal_service
                             or self.person.needs.get(option.pressure.value, 0)
                             < self.person.pressure_tolerances.get(
                                 option.pressure,
