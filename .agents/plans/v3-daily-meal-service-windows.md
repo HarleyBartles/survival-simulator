@@ -69,7 +69,7 @@
 
 - [ ] Add failing tests for personal hunger choice during open service, before the first future window, between windows, and after dinner close; assert deferral/eligible alternatives remain and no person is forced to eat.
 - [ ] Add a failure-first test that closed-window travel/wait cannot create an order, table claim, preparation, served event, or hunger reduction.
-- [x] Add a failure-first close-boundary test that closes outbound travel and table wait before seating, returns an unseated diner, preserves accepted same-time preparation, and writes one choice-linked close event per unseated diner.
+- [x] Add a failure-first close-boundary test that closes outbound travel and table wait before seating, returns an unseated diner, lets accepted preparation complete after close, and writes one choice-linked close event per unseated diner.
 - [ ] Add exact-boundary tests: opening completes the wait then prompts the owner; closing ends travel/seat wait before seat allocation and preserves already seated order/preparation/eating. Include an open-window choice whose travel arrives at/after close and a tie between close and a table becoming free.
 - [ ] Add same-time capacity/FIFO contention tests for multiple independent people at opening and closing.
 - [ ] Add staff tests showing staff meal eligibility follows windows while work acceptance remains explicit and cooks have no forced task without valid demand.
@@ -108,6 +108,7 @@
 
 - [x] Add falsifiable narration tests: known schedule appears for a relevant meal choice; an unknown, other-person, or internal Run schedule is not substituted into the scene; irrelevant choices receive no schedule dump; reported check-in facts retain source uncertainty.
 - [ ] Add recovery tests replacing the worker during pre-service travel/wait, at exact open/close, and during a seated order; assert one persisted deadline and no duplicate event or outcome.
+- [x] Verify a replacement owner restores and commits the exact return and seated-preparation deadlines after close, with one return event and one preparation outcome.
 - [ ] Add a legacy packet/recovery test proving definitions 3 and 4 continue without schedule terms or behavior changes.
 - [x] Implement relevance-gated owner Evidence projection.
 - [ ] Reconstruct all new deadlines from a coherent Run-locked snapshot under existing fencing.

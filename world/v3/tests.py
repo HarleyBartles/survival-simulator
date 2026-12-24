@@ -5181,17 +5181,33 @@ class V3RestaurantTests(TestCase):
                 owner_id=replacement_owner, fencing_generation=replacement_generation,
                 command_id=return_command.pk,
             )
+            preparation_command, _ = submit_run_command(
+                run.pk, idempotency_key="v3-seated-preparation-after-close",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, replacement_owner, replacement_generation)
+            _finished_runtime, preparation_result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=_return_runtime,
+                owner_id=replacement_owner, fencing_generation=replacement_generation,
+                command_id=preparation_command.pk,
+            )
         finally:
             release_run_lease(run.pk, replacement_owner, replacement_generation)
         waiting.refresh_from_db()
         guests[1].refresh_from_db()
         seated.refresh_from_db()
         self.assertEqual(return_result["simulation_time"], returned_at)
+        self.assertEqual(preparation_result["simulation_time"], 79_500)
         self.assertEqual(waiting.status, V3RestaurantOrder.Status.LEFT)
         self.assertEqual(guests[1].location_id, guests[1].v3_room_assignment.room_id)
-        self.assertEqual(seated.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.READY)
+        self.assertEqual(seated.meal_outcome, "ready")
         self.assertEqual(WorldEvent.objects.filter(
             run=run, kind="v3.restaurant.guest_returned_to_room", person=guests[1],
+        ).count(), 1)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.kitchen.preparation_settled",
+            payload__order_id=seated.pk,
         ).count(), 1)
         self.assertEqual(WorldEvent.objects.filter(
             run=run, kind="v3.restaurant.meal_closed_before_seating",
