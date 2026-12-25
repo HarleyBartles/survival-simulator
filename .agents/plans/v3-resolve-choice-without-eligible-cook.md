@@ -36,13 +36,13 @@
 
 **Interfaces:** Consume the current `Run`, `V3ChoiceRequest` statuses, `eligible_cook_for_run(run)`, and existing `resolve_cook_one` / `resolve_housekeeper_one` functions. Preserve the existing no-payload MCP resolve contract.
 
-- [ ] Add `test_generic_resolve_skips_ineligible_cook_for_due_housekeeping_choice`: create a seated order, put all cooks outside the Kitchen, persist an answered housekeeping work choice, submit one generic Resolve command, and assert the command completes and creates the housekeeper's visit.
-- [ ] Add `test_generic_resolve_keeps_current_pending_cook_choice`: persist a current answered cook choice, then make its cook unavailable while another housekeeping choice is due; assert generic resolution reaches the cook choice and returns its existing `stale_cook_choice` failure rather than silently resolving housekeeping.
-- [ ] Run both tests and verify the housekeeping case fails with `no_eligible_cook` and the pending-cook case distinguishes rerouting from the cook's stale-eligibility result.
-- [ ] Route to `resolve_cook_one` only for a current pending cook choice or when seated demand has an eligible cook; otherwise continue to `resolve_housekeeper_one`.
-- [ ] Re-run the focused test and the relevant cook and housekeeping worker tests.
-- [ ] Update the roadmap's stage 6 note to record the dispatch correction without claiming live off-duty volunteer acceptance.
-- [ ] Review the diff against ADR-0030, ADR-0075, the v3 invariants, and the MCP specification; no ADR change is expected.
-- [ ] Commit the plan and implementation on the fix branch.
+- [x] Add `test_generic_resolve_skips_ineligible_cook_for_due_housekeeping_choice`: create a seated order, put all cooks outside the Kitchen, persist an answered housekeeping work choice, submit one generic Resolve command, and assert the command completes and creates the housekeeper's visit.
+- [x] Add `test_generic_resolve_keeps_current_pending_cook_choice`: persist a current answered cook choice, then make its cook unavailable while another housekeeping choice is due; assert generic resolution reaches the cook choice and returns its existing `stale_cook_choice` failure rather than silently resolving housekeeping.
+- [x] Run both tests and verify the housekeeping case fails with `no_eligible_cook` and the pending-cook case distinguishes rerouting from the cook's stale-eligibility result.
+- [x] Route to `resolve_cook_one` only for a current pending cook choice or when seated demand has an eligible cook; otherwise continue to `resolve_housekeeper_one`.
+- [x] Re-run the focused test and the relevant cook and housekeeping worker tests.
+- [x] Update the roadmap's stage 6 note to record the dispatch correction without claiming live off-duty volunteer acceptance.
+- [x] Review the diff against ADR-0030, ADR-0075, the v3 invariants, and the MCP specification; no ADR change is expected.
+- [x] Commit the plan and implementation on the fix branch.
 
 **Stop conditions:** Stop if the fix requires changing which person owns a choice, changing cook duty/volunteer eligibility, or resolving an option without an existing provider answer.

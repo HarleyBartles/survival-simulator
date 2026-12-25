@@ -6426,6 +6426,95 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(claimed.owner_id, housekeeper.pk)
 
 
+class V3McpResolveChoiceDispatchTests(TestCase):
+    def setUp(self):
+        self.run = create_run(
+            HotelStart("resolve-dispatch", 8 * 3600, 1, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=846),
+        )
+        self.run.provider = "scripted"
+        self.run.save(update_fields=["provider"])
+        Person.objects.filter(run=self.run).update(
+            hunger=Decimal("0"), thirst=Decimal("0"), fatigue=Decimal("0"),
+        )
+        self.guest = self.run.people.get(code="guest-001")
+        self.guest.location = self.run.locations.get(code="restaurant")
+        self.guest.save(update_fields=["location"])
+        self.order = V3RestaurantOrder.objects.create(
+            run=self.run, person=self.guest, arrival_order=1,
+            arrived_at=self.run.simulation_time,
+            patience_deadline=self.run.simulation_time + 600,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+        self.housekeeper = self.run.people.get(job_code="housekeeper")
+        self.housekeeper.location = self.run.locations.get(code="lobby")
+        self.housekeeper.save(update_fields=["location"])
+        self.obligation = self.run.v3_housekeeping_obligations.get()
+
+    def _answer_housekeeper_choice(self):
+        from world.v3.choices import freeze_housekeeper_choice
+
+        choice = freeze_housekeeper_choice(self.run.pk, self.housekeeper.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "accept-v3-room-cleaning"}}
+        choice.save(update_fields=["status", "answer"])
+        return choice
+
+    def _move_all_cooks_out_of_kitchen(self):
+        staffroom = self.run.locations.get(code="staffroom")
+        for cook in self.run.people.filter(job_code="cook"):
+            cook.location = staffroom
+            cook.save(update_fields=["location"])
+
+    def _run_generic_resolve_command(self, idempotency_key):
+        command, created = submit_run_command(
+            self.run.pk, idempotency_key=idempotency_key,
+            kind=RunCommand.Kind.RESOLVE,
+        )
+        self.assertTrue(created)
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        command.refresh_from_db()
+        return command
+
+    def test_generic_resolve_skips_ineligible_cook_for_due_housekeeping_choice(self):
+        from world.v3.choices import next_choice_available
+
+        self._move_all_cooks_out_of_kitchen()
+        self._answer_housekeeper_choice()
+        self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
+
+        command = self._run_generic_resolve_command("resolve-housekeeping-with-no-cook")
+
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        visit = V3HousekeepingVisit.objects.get(run=self.run)
+        self.assertEqual(visit.housekeeper, self.housekeeper)
+        self.assertEqual(visit.obligation, self.obligation)
+
+    def test_generic_resolve_keeps_current_pending_cook_choice(self):
+        from world.v3.choices import freeze_cook_choice, next_choice_available
+
+        cook = self.run.people.filter(job_code="cook").order_by("code").first()
+        choice = freeze_cook_choice(self.run.pk, cook.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"accept-v3-order-{self.order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+        self._answer_housekeeper_choice()
+        cook.location = self.run.locations.get(code="staffroom")
+        cook.save(update_fields=["location"])
+        self._move_all_cooks_out_of_kitchen()
+        self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
+
+        command = self._run_generic_resolve_command("resolve-stale-cook-choice")
+
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "stale_cook_choice")
+        self.assertFalse(V3HousekeepingVisit.objects.filter(run=self.run).exists())
+
+
 class V3IndependentWorkerConnectionTests(TransactionTestCase):
     def test_independent_choice_writer_invalidates_speculative_advance_before_commit(self):
         run = create_run(
