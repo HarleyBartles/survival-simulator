@@ -337,6 +337,7 @@ class ApplicationLifecycle:
         identity = processes.get(role)
         state = self._process_tree_state(role, identity)
         owned_pids: set[int] = set()
+        values = None
         if state in {"running", "partial"} and isinstance(identity, dict):
             values = self._read_environment(required=True)
             expected_command = self._expected_command(role, values)
@@ -355,6 +356,23 @@ class ApplicationLifecycle:
                         )
             except (psutil.AccessDenied, psutil.ZombieProcess):
                 continue
+        if role == "api":
+            values = values or self._read_environment(required=True)
+            try:
+                listeners = psutil.net_connections(kind="inet")
+            except (psutil.Error, OSError) as error:
+                raise LifecycleError(
+                    "api_listener_inspection_failed: cannot verify the configured Django port"
+                ) from error
+            api_port = int(values["DJANGO_PORT"])
+            for listener in listeners:
+                address = listener.laddr
+                if (address and address.port == api_port
+                        and listener.status == psutil.CONN_LISTEN
+                        and listener.pid not in owned_pids):
+                    raise LifecycleError(
+                        "unmanaged_process_conflict: configured Django port already has a listener"
+                    )
 
     def _wait_for_api(self) -> None:
         deadline = time.monotonic() + 20

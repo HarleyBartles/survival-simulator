@@ -45,6 +45,24 @@ class ApplicationLifecycleOwnershipTests(SimpleTestCase):
             with self.assertRaisesRegex(LifecycleError, "process_ownership_conflict"):
                 self.lifecycle._stop_process("api", {"pid": 1000})
 
+    def test_foreign_process_listening_on_configured_api_port_is_unmanaged(self):
+        listener = SimpleNamespace(
+            laddr=SimpleNamespace(port=50989),
+            status="LISTEN",
+            pid=4321,
+        )
+        with patch.object(self.lifecycle, "_process_tree_state", return_value="absent"), \
+             patch.object(self.lifecycle, "_read_environment", return_value={
+                 "DB_NAME": "owned_database",
+                 "DJANGO_PORT": "50989",
+             }), \
+             patch("world.mcp.lifecycle.psutil.process_iter", return_value=[]), \
+             patch("world.mcp.lifecycle.psutil.net_connections", return_value=[listener]):
+            with self.assertRaisesRegex(LifecycleError, "unmanaged_process_conflict"):
+                self.lifecycle._ensure_no_unmanaged_role("api", {
+                    "api": {"role": "api", "pid": 1000, "members": []},
+                })
+
     def test_api_status_reports_stale_schema_before_blocked_identity_route(self):
         response = SimpleNamespace(
             status_code=503,
