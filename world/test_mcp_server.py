@@ -110,6 +110,28 @@ class McpServerToolTests(SimpleTestCase):
             "capabilities": {"v3_run_creation_idempotency": 1},
         })
 
+    async def test_start_app_tool_runs_while_api_is_down(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            raise AssertionError("start_app must not contact the API")
+
+        class Lifecycle:
+            def start(self):
+                return {"worktree_root": "Z:/owned/worktree", "ready": True}
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api, Lifecycle()).call_tool("start_app", {})
+        finally:
+            await api.close()
+
+        self.assertTrue(result.structured_content["ready"])
+        self.assertEqual(result.structured_content["worktree_root"], "Z:/owned/worktree")
+        self.assertEqual(requests, [])
+
     async def test_create_run_returns_persisted_identity_and_does_not_start_execution(self):
         requests = []
         receipt = {
@@ -366,7 +388,7 @@ class McpServerToolTests(SimpleTestCase):
 
         self.assertEqual(names, {
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
-            "get_run_setup", "create_run",
+            "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
 
     async def test_inspection_tools_use_only_bounded_get_routes(self):
@@ -448,7 +470,7 @@ class McpServerToolTests(SimpleTestCase):
         self.assertEqual(result.structured_content["runs"][0]["id"], 7)
         self.assertNotIn("schedule", result.structured_content["runs"][0])
 
-    async def test_server_exposes_eight_bounded_tools_and_queued_stays_queued(self):
+    async def test_server_exposes_eleven_bounded_tools_and_queued_stays_queued(self):
         def handler(request):
             if request.method == "POST" and request.url.path.endswith("/advance/"):
                 return json_response(request, {
@@ -471,7 +493,7 @@ class McpServerToolTests(SimpleTestCase):
 
         self.assertEqual(names, {
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
-            "get_run_setup", "create_run",
+            "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
         self.assertEqual(result.structured_content["status"], "queued")
         self.assertEqual(result.structured_content["run_id"], 7)

@@ -774,6 +774,34 @@ def _worktree_python_environment(
     return child
 
 
+def verified_worktree_environment(root: Path) -> dict[str, str]:
+    """Return non-secret local identity values after verifying marker and .env."""
+    manifest = _load_verified_environment(root)
+    if manifest is None or manifest.get("setup_state") != "ready":
+        raise WorktreeEnvironmentError("The worktree environment is not ready")
+    values = _parse_env(_env_path(root))
+    return {
+        "DB_NAME": values["DB_NAME"],
+        "DB_PORT": values["DB_PORT"],
+        "DJANGO_PORT": values["DJANGO_PORT"],
+        "COMPOSE_PROJECT_NAME": values["COMPOSE_PROJECT_NAME"],
+    }
+
+
+def worktree_database_name(root: Path) -> str:
+    """Return the database identity derived from this registered Git worktree."""
+    return str(_identity(root)["database_name"])
+
+
+def worktree_python_environment(
+    root: Path, *, include_openrouter_fallback: bool = False
+) -> dict[str, str]:
+    """Build the scrubbed generated environment for a worktree child process."""
+    return _worktree_python_environment(
+        root, include_openrouter_fallback=include_openrouter_fallback
+    )
+
+
 def _require_mysql_client_tools() -> None:
     missing_mysql_clients = [
         executable for executable in ("mysql", "mysqldump")
@@ -788,7 +816,7 @@ def _require_mysql_client_tools() -> None:
         )
 
 
-def setup_worktree(root: Path) -> None:
+def setup_worktree(root: Path, *, quiet: bool = False) -> None:
     _require_mysql_client_tools()
     identity = _identity(root)
     manifest = _load_verified_environment(root)
@@ -845,9 +873,10 @@ def setup_worktree(root: Path) -> None:
     if needs_ready_mark:
         manifest = {**manifest, "setup_state": "ready"}
         _write_manifest(root, manifest)
-    print(
-        f"Prepared isolated worktree database project {manifest['compose_project_name']} on 127.0.0.1:{manifest['database_port']}"
-    )
+    if not quiet:
+        print(
+            f"Prepared isolated worktree database project {manifest['compose_project_name']} on 127.0.0.1:{manifest['database_port']}"
+        )
 
 
 def remove_worktree_resources(root: Path, target_root: Path, apply: bool) -> None:

@@ -6,6 +6,8 @@ import json
 import os
 import re
 import sys
+import asyncio
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +15,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from world.mcp.api import McpApiError, SimulationApi
+from world.mcp.lifecycle import ApplicationLifecycle, LifecycleError
 
 
 MAX_OUTPUT_BYTES = 48_000
@@ -26,13 +29,13 @@ def _checked(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
-def create_server(api: SimulationApi) -> MCPServer:
+def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = None) -> MCPServer:
     server = MCPServer(
         "survival-simulator-local",
         version="0.1.0",
-        instructions=("Inspect an explicitly configured local Survival Simulator API. "
-                      "Run creation uses the existing setup contract and does not start a worker or provider. "
-                      "Advance commands use the existing Run worker and remain pending until their receipt completes."),
+        instructions=("Control one explicitly configured local Survival Simulator worktree and its Runs. "
+                      "Use get_app_status, start_app, and stop_app for its database, API, and Run dispatcher. "
+                      "Run creation persists initial state; advance commands remain pending until their receipt completes."),
         log_level="WARNING",
     )
 
@@ -305,16 +308,52 @@ def create_server(api: SimulationApi) -> MCPServer:
             "effective_configuration": result.get("configuration"),
         })
 
+    @server.tool()
+    async def get_app_status() -> dict[str, Any]:
+        """Report the configured worktree database, API, dispatcher and schema state."""
+        if lifecycle is None:
+            raise ToolError("invalid_configuration: explicit worktree lifecycle settings are unavailable")
+        try:
+            return _checked(await asyncio.to_thread(lifecycle.status))
+        except LifecycleError as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
+    async def start_app() -> dict[str, Any]:
+        """Start the configured worktree database, API and durable Run dispatcher."""
+        if lifecycle is None:
+            raise ToolError("invalid_configuration: explicit worktree lifecycle settings are unavailable")
+        try:
+            result = await asyncio.to_thread(lifecycle.start)
+            return _checked(result)
+        except LifecycleError as error:
+            try:
+                state = await asyncio.to_thread(lifecycle.status)
+            except LifecycleError:
+                state = None
+            return _checked({"ready": False, "error": str(error), "state": state})
+
+    @server.tool()
+    async def stop_app() -> dict[str, Any]:
+        """Stop configured worktree services while preserving its database and Runs."""
+        if lifecycle is None:
+            raise ToolError("invalid_configuration: explicit worktree lifecycle settings are unavailable")
+        try:
+            return _checked(await asyncio.to_thread(lifecycle.stop))
+        except LifecycleError as error:
+            raise ToolError(str(error)) from error
+
     return server
 
 
 async def run_local_server() -> None:
     base_url = os.environ.get("SURVIVAL_MCP_API_BASE_URL", "")
     expected_database = os.environ.get("SURVIVAL_MCP_EXPECTED_DATABASE_NAME", "")
+    worktree_root = os.environ.get("SURVIVAL_MCP_WORKTREE_ROOT", "")
+    lifecycle = ApplicationLifecycle(Path(worktree_root), expected_database, base_url)
     api = SimulationApi(base_url, expected_database)
     try:
-        await api.verify()
-        await create_server(api).run_stdio_async()
+        await create_server(api, lifecycle).run_stdio_async()
     finally:
         await api.close()
 
@@ -324,7 +363,7 @@ def main() -> None:
 
     try:
         asyncio.run(run_local_server())
-    except McpApiError as error:
+    except (McpApiError, LifecycleError) as error:
         print(f"MCP startup failed: {error}", file=sys.stderr)
         raise SystemExit(2) from error
 

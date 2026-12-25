@@ -25,14 +25,29 @@ Creation requires a stable idempotency key. The API stores the key and canonical
 
 Creation acceptance is independent of inspection/advance acceptance: setup is GET-only; valid creation returns the persisted configuration; invalid setup options create nothing; matching retry survives API restart; changed-payload retry conflicts; ambiguous responses reconcile or report unknown; wrong identity/schema/capability fails before mutation; and created Runs have no command, lease, provider invocation, decision or time advancement caused by creation.
 
+## Application lifecycle control extension
+
+The MCP is the agent-facing control surface for one explicitly configured local worktree. Add these typed tools:
+
+1. `get_app_status` reports the configured worktree root, database container state, API process and readiness, dispatcher process state, API database identity, schema state, and an aggregate `ready` flag.
+2. `start_app` starts the exact worktree's isolated database, applies its pending migrations, starts Django on its configured loopback port, and starts the durable Run dispatcher. It is idempotent when the same managed services are already running. It returns component-level outcomes and reports ready only after health, expected database identity, and current schema are confirmed.
+3. `stop_app` stops only the exact worktree's managed dispatcher, API and database container. It preserves the database volume and all Run records. The stdio MCP server remains available so the agent can inspect status or start the app again.
+
+MCP startup validates only its explicit local configuration and worktree path; it does not require a running API. Each existing API-backed tool independently verifies current schema and expected database identity before use. Lifecycle tools remain usable while the API is stopped. A wrong database identity or stale schema is reported distinctly and never accepted as ready.
+
+Process ownership is durable across MCP host restarts. Before signaling a saved process, compare its PID, creation time, executable, full command line, and working directory. A PID reuse or changed identity is an ownership conflict; do not signal it. A listener on the configured port that is not recorded as a matching managed process is unmanaged and must not be stopped or adopted silently. Database lifecycle uses only the ownership-verified manifest and the exact generated Compose project. Startup failure returns component state without deleting a database volume.
+
+The MCP controls database, API, dispatcher, Run creation, advance, and inspection. It does not control the Vite browser frontend or start/call a decision provider directly. The dispatcher processes durable commands already accepted by the application.
+
 ## Safety and behavior
 
-- Bind to an explicitly configured worktree/API endpoint. On connection, verify API identity, v3 support, and current schema. Do not discover or silently choose another worktree.
-- Connecting or listing tools must not start workers, create Runs, advance time, or call a decision provider.
+- Bind to an explicitly configured registered worktree and loopback API endpoint. MCP startup validates local configuration without requiring the API; every API-backed tool verifies identity, v3 support, and current schema. Do not discover or silently choose another worktree.
+- Connecting or listing tools must not start the app, create Runs, advance time, or call a decision provider.
 - The original first slice does not expose direct decision resolution. Existing Run providers and workers continue making simulation decisions. Run creation is supplied only by the separately accepted setup and creation extension above.
 - Preserve the existing idempotency key across submission retries. If the submit outcome is unknown, report the ambiguity and reconcile by that key before any retry; do not claim completion from a queued response.
 - Return Run identity, simulation time, and revision where available. Bound summaries, page sizes, and serialized output; expose explicit continuation cursors.
 - Surface stale schema, API identity mismatch, unavailable Run, revision conflicts, worker failures, and unknown submission outcomes as distinct errors.
+- Application controls are explicitly exposed as typed MCP tools and remain callable while Django is unavailable. They target only the configured registered worktree and preserve database data on stop.
 
 ## Acceptance
 
@@ -40,5 +55,6 @@ Creation acceptance is independent of inspection/advance acceptance: setup is GE
 - Advancing one Run submits through the existing API and returns an honest queued receipt; a separate command lookup observes the eventual durable result across worker replacement.
 - Repeating an advance after an ambiguous response does not enqueue duplicate work, and no output labels queued or running work as complete.
 - Wrong API identity, stale schema, invalid Run IDs, invalid cursors, oversized requests, and revision conflicts fail clearly without mutating simulation state.
+- Status/start/stop operate on the configured worktree only; stopping preserves the database volume, and the MCP remains connected for restart.
 - Tests prove no side effects on connect/read, bounded pagination, idempotent retry, unknown-outcome reconciliation, worker-restart command lookup, and output that distinguishes queued from complete.
 
