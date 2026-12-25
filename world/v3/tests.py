@@ -6495,10 +6495,26 @@ class V3McpResolveChoiceDispatchTests(TestCase):
         self.obligation.refresh_from_db()
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
 
-        self.run.simulation_time = wake_at
-        self.run.save(update_fields=["simulation_time"])
-        from world.v3.sleep import settle_sleep_boundary
-        settle_sleep_boundary(episode.pk, at=wake_at)
+        advance = submit_run_command(
+            self.run.pk, idempotency_key="advance-housekeeping-after-staff-wake",
+            kind=RunCommand.Kind.ADVANCE,
+        )[0]
+        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        advance.refresh_from_db()
+        episode.refresh_from_db()
+        self.run.refresh_from_db()
+        self.assertEqual(advance.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(advance.result["simulation_time"], wake_at)
+        self.assertEqual(advance.result["settled_sleep"], [{
+            "episode_id": episode.pk,
+            "status": V3SleepEpisode.Status.COMPLETE,
+            "wake_due_at": wake_at,
+        }])
+        self.assertEqual(episode.status, V3SleepEpisode.Status.COMPLETE)
         self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
 
     def _run_generic_resolve_command(self, idempotency_key):
