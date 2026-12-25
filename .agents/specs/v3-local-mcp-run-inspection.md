@@ -44,7 +44,7 @@ The MCP controls database, API, dispatcher, Run creation, provider-backed choice
 - Bind to an explicitly configured registered worktree and loopback API endpoint. MCP startup validates local configuration without requiring the API; every API-backed tool verifies identity, v3 support, and current schema. Do not discover or silently choose another worktree.
 - Connecting or listing tools must not start the app, create Runs, advance time, or call a decision provider.
 - `resolve_run` submits provider-backed owner-choice resolution with a stable idempotency key. It does not select a choice or invoke a provider directly. Existing API validation, Run ownership, provider and worker contracts remain authoritative.
-- Preserve the existing idempotency key across submission retries. If the submit outcome is unknown, report the ambiguity and reconcile by that key before any retry; do not claim completion from a queued response.
+- Preserve the existing idempotency key across submission retries. If the submit outcome is unknown, reconcile by that key and verify the saved command kind before reporting a match; do not claim completion from a queued response or treat another command kind as the requested action.
 - Return Run identity, simulation time, and revision where available. Bound summaries, page sizes, and serialized output; expose explicit continuation cursors.
 - Surface stale schema, API identity mismatch, unavailable Run, revision conflicts, worker failures, and unknown submission outcomes as distinct errors.
 - Application controls are explicitly exposed as typed MCP tools and remain callable while Django is unavailable. They target only the configured registered worktree and preserve database data on stop.

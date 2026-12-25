@@ -541,6 +541,7 @@ class McpServerToolTests(SimpleTestCase):
                 self.assertEqual(request.url.params["idempotency_key"], "mcp-resolve-recover-1")
                 return json_response(request, {
                     "command_id": "00000000-0000-0000-0000-000000000003",
+                    "kind": "resolve",
                     "status": "running", "result": None, "error_code": None,
                 })
             return json_response(request, {"error": "not_found"}, status=404)
@@ -558,6 +559,26 @@ class McpServerToolTests(SimpleTestCase):
         self.assertTrue(result.structured_content["reconciled"])
         self.assertFalse(result.structured_content["complete"])
         self.assertEqual(len(seen_posts), 1)
+
+    async def test_resolve_timeout_rejects_receipt_for_an_advance_with_the_same_key(self):
+        def handler(request):
+            if request.method == "POST":
+                raise httpx.ReadTimeout("request outcome unknown", request=request)
+            if request.url.path.endswith("by-idempotency-key/"):
+                return json_response(request, {
+                    "command_id": "00000000-0000-0000-0000-000000000004",
+                    "kind": "advance", "status": "running", "result": None,
+                    "error_code": None,
+                })
+            return json_response(request, {"error": "not_found"}, status=404)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            with self.assertRaisesRegex(McpApiError, "different Run command"):
+                await api.resolve_run(7, "same-key-cross-kind")
+        finally:
+            await api.close()
 
     async def test_resolve_tool_rejects_invalid_ids_and_keys(self):
         api = SimulationApi("http://127.0.0.1:8123", "test_db",
@@ -600,6 +621,7 @@ class McpServerToolTests(SimpleTestCase):
                 self.assertEqual(request.url.params["idempotency_key"], "mcp-recover-1")
                 return json_response(request, {
                     "command_id": "00000000-0000-0000-0000-000000000002",
+                    "kind": "advance",
                     "status": "running", "result": None, "error_code": None,
                 })
             return json_response(request, {"error": "not_found"}, status=404)

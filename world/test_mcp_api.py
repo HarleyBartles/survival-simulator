@@ -214,6 +214,7 @@ class RunCommandLookupByKeyTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
             "command_id": str(command.command_id),
+            "kind": RunCommand.Kind.ADVANCE,
             "status": "queued",
             "result": None,
             "error_code": None,

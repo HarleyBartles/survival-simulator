@@ -37,7 +37,7 @@ Launch `python -m world.mcp` from the worktree root. MCP startup validates the e
 
 Lifecycle tools operate only on the configured registered worktree. They refuse to control a listener whose saved process identity does not match, and refuse to stop a process that has reused a recorded PID. Status can report an unmanaged listener but does not adopt it. If `start_app` encounters a wrong database identity or stale schema, it reports the failure and does not report the app ready. `stop_app` preserves the database volume and Run data. If `create_run` returns `unknown`, retain the same key and effective request. The adapter first reconciles by that key and only repeats the identical API POST under the database-backed idempotency contract. Never generate a new key to resolve an ambiguous response.
 
-If an advance or resolve POST times out, the adapter queries the durable receipt by the same idempotency key. If the lookup also cannot determine the result, it returns `status: unknown`; retry only with that same key. The application rejects a conflicting payload for a reused key.
+If an advance or resolve POST times out, the adapter queries the durable receipt by the same idempotency key and confirms its command kind before reporting reconciliation. If the lookup also cannot determine a matching receipt, it returns `status: unknown`; retry only with that same key. The application rejects a conflicting payload for a reused key.
 
 ## Stop and recovery
 

@@ -278,7 +278,8 @@ def run_command_status(request, run_id, command_id):
     command = RunCommand.objects.filter(run_id=run_id, command_id=command_id).first()
     if command is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    return JsonResponse({"command_id": str(command.command_id), "status": command.status,
+    return JsonResponse({"command_id": str(command.command_id), "kind": command.kind,
+                         "status": command.status,
                          "result": command.result, "error_code": command.error_code or None})
 
 
@@ -298,5 +299,6 @@ def run_command_by_key(request, run_id):
     ).first()
     if command is None:
         return JsonResponse({"error": "not_found"}, status=404)
-    return JsonResponse({"command_id": str(command.command_id), "status": command.status,
+    return JsonResponse({"command_id": str(command.command_id), "kind": command.kind,
+                         "status": command.status,
                          "result": command.result, "error_code": command.error_code or None})

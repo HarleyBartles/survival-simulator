@@ -172,6 +172,12 @@ class SimulationApi:
             except McpApiError:
                 return {"status": "unknown", "idempotency_key": idempotency_key,
                         "error": "submission_outcome_unknown"}
+            if receipt.get("kind") != action:
+                raise McpApiError(
+                    "idempotency_key_conflict",
+                    "Idempotency key is already used for a different Run command",
+                    409,
+                )
             return {**receipt, "reconciled": True}
 
     async def get_command(self, run_id, command_id):
