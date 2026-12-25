@@ -110,6 +110,28 @@ class McpServerToolTests(SimpleTestCase):
             "capabilities": {"v3_run_creation_idempotency": 1},
         })
 
+    async def test_start_app_tool_runs_while_api_is_down(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            raise AssertionError("start_app must not contact the API")
+
+        class Lifecycle:
+            def start(self):
+                return {"worktree_root": "Z:/owned/worktree", "ready": True}
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api, Lifecycle()).call_tool("start_app", {})
+        finally:
+            await api.close()
+
+        self.assertTrue(result.structured_content["ready"])
+        self.assertEqual(result.structured_content["worktree_root"], "Z:/owned/worktree")
+        self.assertEqual(requests, [])
+
     async def test_create_run_returns_persisted_identity_and_does_not_start_execution(self):
         requests = []
         receipt = {

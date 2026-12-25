@@ -379,18 +379,25 @@ class ApplicationLifecycle:
             with httpx.Client(timeout=httpx.Timeout(1.5, connect=0.4), trust_env=False,
                               follow_redirects=False) as client:
                 health = client.get(f"{base_url}/api/health/")
+                health_data = health.json()
+                if health.status_code == 503:
+                    schema = health_data.get("schema", "unavailable")
+                    error = ("schema_migrations_pending" if schema == "migrations_pending"
+                             else "schema_status_unavailable")
+                    return {"state": "running" if schema == "migrations_pending" else "unavailable",
+                            "ready": False, "schema": schema, "error": error}
+                if health.status_code != 200:
+                    return {"state": "unavailable", "ready": False,
+                            "schema": health_data.get("schema", "unavailable"),
+                            "error": f"health_http_{health.status_code}"}
                 identity = client.get(f"{base_url}/api/mcp/identity/")
-            health_data, identity_data = health.json(), identity.json()
+                identity_data = identity.json()
             if (identity.status_code != 200 or identity_data.get("service") != "survival-simulator"
                     or identity_data.get("database_name") != self.expected_database_name
                     or identity_data.get("engine") != "simpy"):
                 return {"state": "identity_mismatch", "ready": False,
                         "schema": health_data.get("schema", "unavailable"),
                         "error": "api_identity_mismatch"}
-            if health.status_code not in {200, 503}:
-                return {"state": "unavailable", "ready": False,
-                        "schema": health_data.get("schema", "unavailable"),
-                        "error": f"health_http_{health.status_code}"}
             current = health_data.get("status") == "ok" and health_data.get("schema") == "current"
             return {"state": "running", "ready": current,
                     "database_name": identity_data.get("database_name"),

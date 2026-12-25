@@ -1,6 +1,7 @@
 """Lifecycle control contracts that do not require starting local services."""
 
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -43,3 +44,104 @@ class ApplicationLifecycleOwnershipTests(SimpleTestCase):
         with patch.object(self.lifecycle, "_process_tree_state", return_value="mismatch"):
             with self.assertRaisesRegex(LifecycleError, "process_ownership_conflict"):
                 self.lifecycle._stop_process("api", {"pid": 1000})
+
+    def test_api_status_reports_stale_schema_before_blocked_identity_route(self):
+        response = SimpleNamespace(
+            status_code=503,
+            json=lambda: {
+                "status": "unavailable",
+                "schema": "migrations_pending",
+                "pending_migrations": ["world.0001_initial"],
+            },
+        )
+        client_type = patch("world.mcp.lifecycle.httpx.Client")
+        with client_type as client_class:
+            client_class.return_value.__enter__.return_value.get.return_value = response
+            with patch.object(self.lifecycle, "_read_environment", return_value={
+                "DB_NAME": "owned_database",
+                "DJANGO_PORT": "50989",
+            }):
+                status = self.lifecycle._api_status()
+
+        self.assertEqual(status["schema"], "migrations_pending")
+        self.assertEqual(status["error"], "schema_migrations_pending")
+        self.assertFalse(status["ready"])
+        self.assertEqual(status["state"], "running")
+        client_class.return_value.__enter__.return_value.get.assert_called_once_with(
+            "http://127.0.0.1:50989/api/health/"
+        )
+
+
+class ApplicationLifecycleControlTests(SimpleTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.lifecycle = ApplicationLifecycle.__new__(ApplicationLifecycle)
+        self.lifecycle.root = Path(directory.name).resolve()
+        self.lifecycle.expected_database_name = "owned_database"
+        self.lifecycle._lock_path = self.lifecycle.root / ".local" / "lifecycle.lock"
+
+    def _patch_environment(self):
+        return patch.object(self.lifecycle, "_read_environment", return_value={
+            "DB_NAME": "owned_database",
+            "DJANGO_PORT": "50989",
+            "COMPOSE_PROJECT_NAME": "owned-compose-project",
+        })
+
+    def test_start_is_idempotent_for_ready_managed_services(self):
+        expected = {"worktree_root": str(self.lifecycle.root), "ready": True}
+        processes = {
+            "api": {"role": "api", "pid": 1000, "members": [{"pid": 1000}]},
+            "dispatcher": {"role": "dispatcher", "pid": 1001, "members": [{"pid": 1001}]},
+        }
+        with self._patch_environment(), \
+             patch("world.mcp.lifecycle.worktree_database_name", return_value="owned_database"), \
+             patch.object(self.lifecycle, "_read_processes", return_value=processes), \
+             patch.object(self.lifecycle, "_ensure_no_unmanaged_role"), \
+             patch.object(self.lifecycle, "_process_tree_state", return_value="running"), \
+             patch.object(self.lifecycle, "status", return_value=expected), \
+             patch("world.mcp.lifecycle.setup_worktree") as setup:
+            result = self.lifecycle.start()
+
+        self.assertEqual(result, expected)
+        setup.assert_not_called()
+
+    def test_partial_process_tree_returns_recovery_without_restarting_services(self):
+        expected = {"worktree_root": str(self.lifecycle.root), "ready": False}
+        processes = {"api": {"role": "api", "pid": 1000, "members": []}}
+        with self._patch_environment(), \
+             patch("world.mcp.lifecycle.worktree_database_name", return_value="owned_database"), \
+             patch.object(self.lifecycle, "_read_processes", return_value=processes), \
+             patch.object(self.lifecycle, "_ensure_no_unmanaged_role"), \
+             patch.object(self.lifecycle, "_matching_process", return_value=False), \
+             patch.object(self.lifecycle, "_process_tree_state", return_value="partial"), \
+             patch.object(self.lifecycle, "status", return_value=expected), \
+             patch("world.mcp.lifecycle.setup_worktree") as setup:
+            result = self.lifecycle.start()
+
+        self.assertEqual(result["start_error"], "managed_process_tree_partial")
+        self.assertEqual(result["recovery"], "stop_app_then_start_app")
+        setup.assert_not_called()
+
+    def test_stop_uses_only_compose_stop_db_and_preserves_the_database_volume(self):
+        manifest = {
+            "DB_NAME": "owned_database",
+            "DJANGO_PORT": "50989",
+            "COMPOSE_PROJECT_NAME": "owned-compose-project",
+        }
+        expected = {"worktree_root": str(self.lifecycle.root), "ready": False}
+        with patch.object(self.lifecycle, "_read_environment", return_value=manifest), \
+             patch.object(self.lifecycle, "_read_processes", return_value={}), \
+             patch.object(self.lifecycle, "_ensure_no_unmanaged_role"), \
+             patch.object(self.lifecycle, "status", return_value=expected), \
+             patch("world.mcp.lifecycle.subprocess.run", return_value=subprocess.CompletedProcess(
+                 args=[], returncode=0, stdout="", stderr=""
+             )) as run:
+            result = self.lifecycle.stop()
+
+        command = run.call_args.args[0]
+        self.assertEqual(result, expected)
+        self.assertEqual(command[:4], ["docker", "compose", "--project-name", "owned-compose-project"])
+        self.assertEqual(command[-2:], ["stop", "db"])
+        self.assertNotIn("down", command)
+        self.assertNotIn("-v", command)
