@@ -86,4 +86,4 @@ def run_supports_off_duty_cook_volunteer(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and run.bootstrap_ruleset == "v3.declared_hotel.v2")
+            and run.bootstrap_ruleset in {"v3.declared_hotel.v2", "v3.declared_hotel.v3"})

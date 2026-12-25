@@ -108,6 +108,14 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).order_by("preparation_due_at", "arrival_order").values_list(
         "preparation_due_at", flat=True,
     ).first()
+    eating_due = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.EATING,
+        eating_due_at__gte=run.simulation_time,
+    ).order_by("eating_due_at", "arrival_order").values_list(
+        "eating_due_at", flat=True,
+    ).first()
+    if eating_due is not None:
+        next_due = min([due for due in (next_due, eating_due) if due is not None])
     arrival_due = V3RestaurantOrder.objects.filter(
         run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
                             V3RestaurantOrder.Status.RETURNING),
@@ -402,7 +410,8 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                                            V3RestaurantOrder.Status.WAITING,
                                            V3RestaurantOrder.Status.SEATED,
                                            V3RestaurantOrder.Status.PREPARING,
-                                           V3RestaurantOrder.Status.READY),
+                                           V3RestaurantOrder.Status.READY,
+                                           V3RestaurantOrder.Status.EATING),
                            ).exists())), None)
         if guest is None:
             staff = next((person for person in Person.objects.filter(

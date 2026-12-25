@@ -37,7 +37,8 @@ def begin_meal_service_wait(run: Run, person: Person, choice, at: int) -> V3Meal
                         V3RestaurantOrder.Status.WAITING,
                         V3RestaurantOrder.Status.SEATED,
                         V3RestaurantOrder.Status.PREPARING,
-                        V3RestaurantOrder.Status.READY),
+                        V3RestaurantOrder.Status.READY,
+                        V3RestaurantOrder.Status.EATING),
     ).exists():
         raise ValueError("person already has an active restaurant journey")
     restaurant = run.locations.get(code="restaurant")

@@ -1,16 +1,16 @@
-# V3 Off-Duty Cook Voluntary Help Implementation Plan
+# V3 Off-Duty Cook Help and Meal Timing Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Let a physically present off-duty cook voluntarily accept real seated meal demand in new v3 Runs while preserving personal choice, demand ownership, and historical ruleset behavior.
+**Goal:** Finish voluntary off-duty cook help for real seated orders and add run-scoped meal preparation and eating timers with defaults of 300 and 600 simulated seconds.
 
-**Architecture:** Reuse the typed kitchen work option and existing D1, Run-lock, event, order, SimPy, and fenced recovery paths. Persist per-cook, per-order declines so a person is not repeatedly prompted and another eligible cook can be considered. New Runs pin a v2 declared-hotel ruleset; Runs pinned to v1 keep their prior eligibility.
+**Architecture:** Reuse the existing typed staff-work, Run-lock, restaurant order, Run-owned SimPy, and SQL recovery paths. New Runs pin `v3.declared_hotel.v3`; the off-duty volunteer rule remains supported for v2 and v3, while v1 behavior is unchanged. Persist the selected preparation and eating durations in the Run and its effective configuration. A new order enters a durable `EATING` state when its owner chooses to eat, holds its table until the saved due time, and applies hunger relief exactly once at that boundary. Existing Runs with no eating duration retain immediate consumption.
 
-**Tech Stack:** Django, MySQL, Pydantic decision packets, existing v3 restaurant and Run worker, SimPy timers, typed staff work contracts, and scenario ruleset identity.
+**Tech Stack:** Django, MySQL, Pydantic decision packets, existing v3 restaurant and Run worker, SimPy timers, React setup UI, typed staff-work contracts, and scenario ruleset identity.
 
-**Execution Strategy:** `executing-plans` - eligibility, choice, and durable order ownership share the existing Run-first transaction and worker boundary, so one owner should implement and verify the integrated path before whole-change review.
+**Execution Strategy:** `executing-plans` - the cook choice, order lifecycle, snapshot, and worker boundary share Run-first transaction and recovery contracts, so implement and verify them as one integrated change.
 
-**Spec:** [ADR-0030](../../docs/decisions/0030-active-role-obligations-for-demand-backed-work.md), amended by [ADR-0056](../../docs/decisions/0056-meal-window-duty-and-cooking-takeover.md)
+**Spec:** [ADR-0030](../../docs/decisions/0030-active-role-obligations-for-demand-backed-work.md), [ADR-0056](../../docs/decisions/0056-meal-window-duty-and-cooking-takeover.md), [ADR-0068](../../docs/decisions/0068-v3-voluntary-staff-meals.md), [ADR-0073](../../docs/decisions/0073-v3-daily-meal-service-windows.md), and [ADR-0075](../../docs/decisions/0075-v3-run-scoped-meal-durations-and-timed-eating.md).
 
 ## Global Constraints
 
@@ -18,96 +18,92 @@
 - Work is offered only for a real seated order to a qualified cook physically present in the kitchen.
 - A cook remains free to choose existing pressure-backed personal actions; employment alone never forces work.
 - A decline is durable for that cook and that order, and does not suppress another cook or that cook's later scheduled-duty eligibility.
-- Runs pinned to the prior `v3.declared_hotel.v1` ruleset retain prior behavior; new v3 Runs use `v3.declared_hotel.v2`.
-- The engine owns eligibility, task identity, shift classification, order status, and preparation mechanics. D1 chooses only among frozen eligible actions.
-- Accepted preparation continues through existing absolute deadlines, SQL state, Run locking, and replacement-worker recovery.
+- New Run defaults are `meal_preparation_seconds=300` and `meal_eating_seconds=600`; both are positive, run-scoped sandbox inputs saved in SQL and `v3_configuration.effective_settings`.
+- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; new Runs use v3.
+- Hunger relief happens at the saved eating deadline, not when the person begins eating. A person in `EATING` retains their table and receives no new choice until eating settles.
+- Accepted preparation and eating deadlines survive worker replacement without reset or duplicate outcomes.
 
 ## Review Focus
 
-- Historical v3 Runs with the v1 ruleset must not gain off-duty volunteer choices after code deployment.
-- Off-duty choices must distinguish `VOLUNTARY` from `SHIFT_DUTY`, include a decline path, and preserve currently eligible pressure-backed personal actions.
-- A decline must not re-prompt the same cook for the same order at the same simulated time, but must leave the order available to another eligible cook.
-- A stale or raced acceptance/decline must not claim or suppress work after the order, Run, cook, or duty classification changes.
-- Worker replacement after an off-duty cook accepts must retain one choice-linked preparation and its original due time without duplicate outcomes.
+- Historical v1 and v2 Runs must not gain timed eating or silently receive new default settings.
+- A v3 Run must expose both defaults and persist the actual submitted settings at its top-level SQL fields and in its effective configuration.
+- Eating must not reduce hunger early, release a table early, or make the same diner eligible for another choice while the eating timer is active.
+- At the exact eating deadline, one completion event applies hunger relief once, releases the table, and allows any FIFO waiter to claim it.
+- The Run-locked boundary settles due eating before producing choices at the same simulation time; a newly freed table is offered only after the completed meal transition.
+- Worker replacement during eating must restore the original absolute deadline and settle the meal once.
+- EATING diners are ineligible for personal, work, and meal-service-wait choices; hunger timers stay suspended for the whole phase.
+- Off-duty cook declines and acceptances must retain their current ruleset, ownership, same-time handoff, and recovery contracts.
 
 ---
 
-### Task 1: Pin new Run ruleset and persist volunteer declines
+### Task 1: Pin cook volunteering and persist per-order declines
 
-**Files:**
-- Modify: `world/v3/persistence.py`
-- Modify: `world/scenarios/manifest.py`
-- Modify: `world/models.py`
-- Create: `world/migrations/0109_v3cookworkdeferral.py`
-- Test: `world/v3/tests.py`
-- Test: `world/scenarios/tests/test_scenario_manifest.py`
+**Files:** `world/v3/persistence.py`, `world/scenarios/manifest.py`, `world/models.py`, migration 0109, `world/v3/tests.py`, `world/scenarios/tests/test_scenario_manifest.py`.
 
-**Interfaces:** Add `run_supports_off_duty_cook_volunteer(run) -> bool`, true only for a v3 first-hotel Run pinned to `v3.declared_hotel.v2`. Add `V3CookWorkDeferral` with `order`, `cook`, one-to-one `choice`, and `deferred_at`; enforce one decline per `(order, cook)` in SQL. New `create_run` results pin the v2 ruleset. Do not reinterpret existing v1 Runs or change their manifest, meal windows, or projections.
+**Interfaces:** `run_supports_off_duty_cook_volunteer(run) -> bool` is true for v2 and v3 first-hotel Run rulesets and false for v1. `V3CookWorkDeferral` links one order, one cook, one choice, and `deferred_at`, with one SQL-enforced row per order/cook pair.
 
-- [ ] **Step 1: Write failing ruleset and storage tests.** Assert a newly created v3 Run pins v2, a v1 first-hotel Run does not support voluntary cook work, and v2 does. Assert SQL rejects duplicate `(order, cook)` declines and that a decline retains its originating choice.
-- [ ] **Step 2: Run focused tests and verify they fail** because the helper/model/ruleset are absent.
-- [ ] **Step 3: Implement the ruleset gate, Run creation identity, and durable decline model/migration.** Keep scenario definition versions and historical rows unchanged.
-- [ ] **Step 4: Run focused tests and verify they pass.**
+- [x] Add ruleset and SQL uniqueness tests.
+- [x] Pin the initial cook-volunteer Runs to v2; the timed-eating continuation advances new Runs to v3 and retains v2 cook eligibility.
+- [x] Persist a cook's per-order decline and retain the choice link.
+- [x] Run focused manifest, model, and persistence tests.
 
-### Task 2: Freeze voluntary choices with personal alternatives
+### Task 2: Freeze voluntary cook choices with personal alternatives
 
-**Files:**
-- Modify: `world/v3/choices.py`
-- Modify: `world/v3/worker.py`
-- Modify: `world/codex.py` to validate the voluntary kitchen deferral contract
-- Test: `world/v3/tests.py`
-- Test: `world/v3/test_staff_meals.py`
+**Files:** `world/v3/choices.py`, `world/v3/worker.py`, `world/codex.py`, `world/v3/tests.py`, `world/v3/test_staff_meals.py`.
 
-**Interfaces:** Add a cook commitment resolver that returns `SHIFT_DUTY`, `VOLUNTARY`, or no eligibility from the current Run ruleset, canonical schedule, location, active journeys, and live demand. On-shift cooks retain existing demand-backed choices. For off-duty cooks, freeze `StaffWorkOption` accept and per-order defer options with `commitment=VOLUNTARY`, `remaining_shift_seconds=None`, and only seated orders that cook has not declined. When an off-duty cook already has eligible personal pressure choices, include the volunteer options in that same frozen person packet and route the selected typed option to its existing personal or cooking apply path. When there is no eligible personal pressure action, a volunteer packet may contain only the real work and explicit decline alternatives.
+**Interfaces:** The cook commitment resolver returns `SHIFT_DUTY`, `VOLUNTARY`, or no eligibility based on ruleset, schedule, location, active journey, and actual seated demand. A v2 or v3 off-duty volunteer packet contains acceptance and per-order decline options; eligible personal pressure choices remain in the same frozen packet.
 
-- [ ] **Step 1: Write failing eligibility and packet tests.** Cover no demand, non-kitchen location, incompatible active journey, prior per-order decline, on-duty duty classification, off-duty voluntary classification, and an off-duty cook's due personal action coexisting in the same frozen packet. Pair a v2 positive worker case with a v1-pinned negative case using the same seated demand and off-duty cook; prove the v1 worker path cannot expose or freeze volunteer work while v2 can.
-- [ ] **Step 2: Run the focused tests and verify they fail** on current on-shift-only eligibility, task-only packet construction, and missing decline options.
-- [ ] **Step 3: Implement the engine-owned eligibility and packet composition.** Preserve stable cook/order ordering and all existing D1 candidate identity rules.
-- [ ] **Step 4: Run the focused tests and verify they pass.**
+- [x] Cover no demand, wrong location, active journey, prior decline, duty classification, volunteer classification, and a due personal choice beside volunteer work.
+- [x] Prove the v1 negative case and v2 positive case with the same demand.
+- [x] Route frozen typed options through the existing personal or cook choice application path.
+- [x] Run focused choice and worker tests.
 
-### Task 3: Apply acceptance and decline atomically
+### Task 3: Apply cook acceptance and decline atomically
 
-**Files:**
-- Modify: `world/v3/choices.py`
-- Modify: `world/v3/restaurant.py`
-- Modify: `world/codex.py` only if an existing `StaffWorkOption` validator rejects the valid typed kitchen decline
-- Test: `world/v3/tests.py`
+**Files:** `world/v3/choices.py`, `world/v3/restaurant.py`, `world/v3/tests.py`.
 
-**Interfaces:** `apply_cook_choice` revalidates source revision, ruleset, current duty commitment, physical kitchen presence, selected order status, and that the order is not already deferred by this cook. Accept starts preparation through the existing order path and persists the frozen `choice.commitment`. Defer creates the unique `V3CookWorkDeferral` and a person-scoped causal decline event in the same Run-locked transaction. A decline does not change order status or ownership. Existing callers of `start_preparation` retain scheduled-duty semantics unless they supply and pass revalidated `VOLUNTARY` eligibility.
+**Interfaces:** `apply_cook_choice` revalidates Run revision, ruleset, duty commitment, kitchen presence, order state, and the cook/order decline record under the Run lock. Acceptance starts one choice-linked preparation. Decline writes one durable row and causal event while leaving the order available.
 
-- [ ] **Step 1: Write failing accept/decline tests.** Prove the accepted option is voluntary, starts exactly one preparation linked to the choice, and records the commitment; prove decline creates one durable row/event and leaves the order available to the next cook.
-- [ ] **Step 2: Run the focused tests and verify they fail** for off-duty acceptance, typed decline, and choice-linked durable deferral.
-- [ ] **Step 3: Implement atomic revalidation and application** under the existing Run lock, preserving stale-choice behavior and event order.
-- [ ] **Step 4: Run the focused tests and verify they pass.**
+- [x] Cover stale acceptance, voluntary acceptance, duplicate decline, and next-cook availability.
+- [x] Keep decline and acceptance changes in the existing Run-locked transaction.
+- [x] Run focused atomicity and event tests.
 
-### Task 4: Reconsider work without loops and recover accepted preparation
+### Task 4: Reconsider work and recover accepted preparation
 
-**Files:**
-- Modify: `world/v3/choices.py`
-- Modify: `world/v3/worker.py`
-- Modify: `world/v3/persistence.py` only if runtime reconstruction needs an order timer adjustment
-- Test: `world/v3/tests.py`
+**Files:** `world/v3/choices.py`, `world/v3/worker.py`, `world/v3/persistence.py`, `world/v3/tests.py`.
 
-**Interfaces:** `next_choice_available` and `resolve_cook_one` consider on-shift cooks first, then eligible off-duty volunteers with at least one undeferred seated order. After a decline, the next eligible cook can be considered at the same simulated time; the declining cook is excluded for that order. A new seated order can offer that cook a new voluntary choice. If no cook is currently eligible, include the next relevant cook shift start as a durable worker boundary so scheduled duty can resume consideration. Accepted work keeps the existing persisted preparation deadline across worker replacement.
+**Interfaces:** Worker selection offers scheduled cooks first, then eligible volunteers with undeferred seated orders. New orders restore eligibility. If nobody can work now, the next relevant cook shift start remains a durable boundary. Accepted preparation retains its original `preparation_due_at`.
 
-- [ ] **Step 1: Write failing worker tests.** Cover same-time handoff after one volunteer declines, no repeat prompt for the same cook/order, a new order restoring that cook's eligibility, scheduled duty reappearing after a shift boundary, and replacement-worker completion of one accepted preparation.
-- [ ] **Step 2: Run the focused tests and verify they fail** on current `next_choice_available` and worker wake behavior.
-- [ ] **Step 3: Implement worker selection and shift-boundary reconsideration** without adding a second scheduler or mutating orders on decline.
-- [ ] **Step 4: Run focused worker/runtime tests and verify they pass.**
+- [x] Cover same-time handoff after decline, no same-order re-prompt, new-order eligibility, shift-boundary reconsideration, and worker replacement during accepted preparation.
+- [x] Preserve one preparation outcome and its original deadline after reconstruction.
+- [x] Run focused worker/runtime recovery tests.
 
-### Task 5: Promote the contract and verify the capability
+### Task 5: Add run-scoped defaults and timed eating
 
-**Files:**
-- Modify: `docs/v3/first-hotel-invariants.md`
-- Modify: `.agents/roadmaps/version-three/roadmap.md`
-- Modify: `.agents/roadmaps/version-two/feature-map.md` only if its v3 disposition needs reconciliation
-- Test: `world/v3/tests.py`, `world/v3/test_staff_meals.py`, and relevant migration checks
+**Files:** `world/v3/hotel.py`, `world/models.py`, new migration after 0109, `world/scenarios/manifest.py`, `world/v3/persistence.py`, `world/v3/restaurant.py`, `world/v3/choices.py`, `world/v3/worker.py`, `world/v3/restaurant_runtime.py`, `world/v3/projections.py`, `world/v3/hunger.py`, `world/v3/meal_service_wait.py`, `world/mcp/server.py`, `frontend/src/app/simulationApi.ts`, `frontend/src/app/simulationTypes.ts`, `frontend/src/App.tsx`, `frontend/src/pages/SimulationPage.tsx`, relevant unit tests, and `frontend/src` tests.
 
-- [ ] **Step 1: Add an invariant for voluntary off-duty cook work**, demand, person agency, ruleset pinning, per-order declines, and durable accepted work.
-- [ ] **Step 2: Update the roadmap** with stage 4 complete and this bounded stage-6 slice in progress; preserve the distinction between scripted mechanics evidence and provider-quality evidence.
-- [ ] **Step 3: Prove meaningful failures.** Temporarily mutate the ruleset guard, volunteer eligibility, decline exclusion, and worker deadline recovery in turn; confirm the corresponding behavior test fails for its intended reason, restore each mutation, and rerun the focused suite.
-- [ ] **Step 4: Run focused tests, migration checks, and the complete Django suite with four workers** using the worktree runner. Do not run the frontend suite unless the diff adds frontend changes.
-- [ ] **Step 5: Create a bounded scripted v3 Run** that reaches real seated meal demand while a qualified cook is off duty at the kitchen, observes a volunteer choice, and replaces the worker after acceptance. Inspect Run ruleset, person packet, commitment, decline/accept events, order ownership, deadline, and recovery; preserve the Run and report the provider destination and fallback accurately.
-- [ ] **Step 6: Obtain a fresh independent whole-change review of the exact final diff**, resolve findings, then publish a draft PR and require all four hosted checks green on the exact head before the ready transition.
+**Interfaces:** `HotelSettings` adds positive integer `meal_eating_seconds` and changes the new-Run preparation default to 300 seconds. Setup exposes both settings with defaults 300 and 600 seconds and the persisted integer range 1 through 32767, matching `PositiveSmallIntegerField`. `Run` stores `meal_eating_seconds` with a legacy default of zero. New Runs pin `v3.declared_hotel.v3`, persist both selected settings, and use the existing off-duty cook rule. Add `V3RestaurantOrder.Status.EATING` and nullable `eating_due_at`, constrained consistently with active and historical order states. Choosing a ready meal starts timed eating for v3 Runs with a positive saved eating duration; legacy v1 and v2 Runs retain their immediate path. At the deadline, one Run-locked settle operation records consumption, applies hunger relief, releases the table, offers the table to the FIFO waiter, and begins the existing staff return journey when needed. Due eating settles before any choice generation at that same simulated time.
 
-**Stop conditions:** Stop if voluntary choice cannot be represented by the existing typed staff-work contract without changing historical v1 Run behavior; if a cook's personal-pressure alternatives cannot remain eligible in the same frozen packet; if decline cannot be scoped durably to the actual order and person; or if worker ownership/recovery would require an unfenced simulation path.
+- [x] Write failing tests for the new setup defaults, caller-selected overrides, SQL/effective-setting persistence, v3 ruleset, v1 immediate behavior, v2 immediate behavior, migration preserving old rows at zero, and invalid or unsupported settings.
+- [x] Write failing lifecycle tests for eating start, no early hunger relief or table release, exact due-time completion before same-time choice generation, one event after retry/rebuild, staff return after completion, FIFO waiter allocation after completion, and no personal/work/meal-wait choice while eating.
+- [x] Write a failing worker-replacement test proving the saved `eating_due_at` is restored without changing the deadline.
+- [x] Add the Run field, order status/deadline, DB lifecycle constraints and a forward migration. Keep old rows at zero eating seconds and do not update Run 1.
+- [x] Add setup/API/MCP and frontend controls for the two positive per-Run settings, defaulting to 300 and 600 seconds.
+- [x] Implement timed eating as a durable restaurant-order phase; keep the table claimed through eating and apply hunger relief only at settlement.
+- [x] Audit every shared EATING consumer: snapshot timer projection, next-boundary scheduling, exact-boundary settlement order, person/run projections, table occupancy, order unresolved counts, cook/waiter allocation, meal-window closure, hunger suspension, meal-service-wait eligibility, and terminal transitions. Enforce valid `eating_due_at` nullability and keep historical zero-duration consumption immediate.
+- [x] Extend `run_supports_off_duty_cook_volunteer` to v3 while retaining the v1 negative case.
+- [x] Run the focused backend and frontend tests.
+
+### Task 6: Promote and validate the capability
+
+**Files:** `docs/decisions/0075-v3-run-scoped-meal-durations-and-timed-eating.md`, `docs/decisions/README.md`, `docs/v3/first-hotel-invariants.md`, `.agents/roadmaps/version-three/roadmap.md`, this plan, and the relevant backend/frontend test files.
+
+- [x] Record the accepted run-scoped duration and historical compatibility contract in ADR-0075; update the ADR index.
+- [x] Update first-hotel invariants and stage 6 roadmap scope without claiming calibration from the chosen defaults.
+- [x] Prove the new timing tests fail when hunger relief is moved to eating start and when the eating timer is omitted from recovery; restore and rerun them.
+- [x] Verify migrations with `python tools/run.py worktree-python -- manage.py makemigrations --check --dry-run`.
+- [x] Run focused tests, Django's complete suite with four workers, Tools pytest, frontend lint/build, and Vitest where affected.
+- [ ] Create a bounded scripted Run with the new defaults and an off-duty cook volunteer; preserve Run 1 and inspect the new Run's accepted preparation, timed eating, deadline, and worker replacement outcome.
+- [ ] Obtain a fresh independent review of the exact final diff, fix findings, publish a draft PR, and require all four hosted contexts green on the same head before ready/merge.
+
+**Stop conditions:** Stop if timed eating cannot use the existing Run-locked restaurant-order and worker boundary without an unfenced path, if existing Run behavior cannot remain unchanged, if Run 1 would need to be rewritten or deleted, or if a person's existing eligible choices cannot be preserved while eating.

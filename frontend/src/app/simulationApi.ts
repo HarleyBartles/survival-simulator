@@ -26,7 +26,8 @@ export interface V3RunSetup {
   }
   guest_count_options: number[]
   settings: {
-    meal_preparation_seconds: { default: number; options: number[] }
+    meal_preparation_seconds: { default: number; min: number; max: number }
+    meal_eating_seconds: { default: number; min: number; max: number }
     room_cleaning_seconds: { default: number; options: number[] }
     restaurant_tables: { default: number }
     meal_service_windows: Record<'breakfast' | 'lunch' | 'dinner', {
@@ -47,6 +48,7 @@ export interface V3RunCreateRequest {
   }
   settings: {
     meal_preparation_seconds: number
+    meal_eating_seconds: number
     room_cleaning_seconds: number
     restaurant_tables: number
     seed: number
@@ -186,6 +188,21 @@ function isPlaybackEvent(value: unknown): value is PlaybackEvent {
     && (item.causal_decision_id === undefined || isNullableNumber(item.causal_decision_id)))
 }
 
+function isMealService(value: unknown): boolean {
+  return hasFields(value, (record) => isNumber(record.unresolved_orders)
+    && hasFields(record.orders, (orders) => isNumber(orders.served) && isNumber(orders.cancelled))
+    && hasFields(record.preparations, (preparations) => isNumber(preparations.preparing))
+    && isArrayOf(record.seats, (seat) => isRecordMatching(seat, (item) =>
+      isString(item.location_code) && isString(item.location_name)
+      && isArrayOf(item.occupants, isString) && isNumber(item.in_use) && isNumber(item.capacity)))
+    && isArrayOf(record.active_preparations, (preparation) => isRecordMatching(preparation, (item) =>
+      isString(item.code) && isString(item.location) && isString(item.cook_name)
+      && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))
+    && isOptional(record.active_eating, (meals) => isArrayOf(meals, (meal) =>
+      isRecordMatching(meal, (item) => isString(item.code) && isString(item.person_name)
+        && isNumber(item.remaining_seconds)))))
+}
+
 function isSimulationRun(value: unknown): value is SimulationRun {
   return hasFields<SimulationRun>(value, (item) => isNumber(item.id) && isString(item.status)
     && isOptional(item.execution_version, isString)
@@ -195,6 +212,7 @@ function isSimulationRun(value: unknown): value is SimulationRun {
     && isOptional(item.available_person_choice, (choice) => typeof choice === 'boolean')
     && isString(item.scenario) && isId(item.seed) && isString(item.bootstrap_ruleset) && isString(item.provider)
     && isNumber(item.meal_slot_capacity) && isNumber(item.meal_preparation_seconds)
+    && isNumber(item.meal_eating_seconds)
     && isNumber(item.guest_room_cleaning_seconds) && isString(item.clock)
     && isNumber(item.day) && isNumber(item.simulation_time) && isNumber(item.revision)
     && hasFields(item.counts, (counts) => ['people', 'events', 'activities', 'evidence'].every((key) => isNumber(counts[key])))
@@ -215,16 +233,7 @@ function isSimulationRun(value: unknown): value is SimulationRun {
         && isStringOrUndefined(record.owner_name)
         && (record.current_decision_id === undefined || isNullableNumber(record.current_decision_id))
         && (record.previous_applied_decision_id === undefined || isNullableNumber(record.previous_applied_decision_id))))
-    && isOptional(item.meal_service, (service) => hasFields(service, (record) =>
-      isNumber(record.unresolved_orders)
-      && hasFields(record.orders, (orders) => isNumber(orders.served) && isNumber(orders.cancelled))
-      && hasFields(record.preparations, (preparations) => isNumber(preparations.preparing))
-      && isArrayOf(record.seats, (seat): seat is NonNullable<SimulationRun['meal_service']>['seats'][number] =>
-        isRecordMatching(seat, (item) => isString(item.location_code) && isString(item.location_name)
-          && isArrayOf(item.occupants, isString) && isNumber(item.in_use) && isNumber(item.capacity)))
-      && isArrayOf(record.active_preparations, (preparation): preparation is NonNullable<SimulationRun['meal_service']>['active_preparations'][number] =>
-        isRecordMatching(preparation, (item) => isString(item.code) && isString(item.location) && isString(item.cook_name)
-          && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))))
+    && isOptional(item.meal_service, isMealService)
     && isOptional(item.reception_service, (service) => hasFields(service, (record) =>
       ['queued', 'in_service', 'capacity', 'service_seconds'].every((key) => isNumber(record[key]))
       && isRecord(record.requests) && Object.values(record.requests).every(isNumber)
@@ -381,7 +390,9 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
       && isArrayOf(item.guest_count_options, isNumber)
       && hasFields(item.settings, (settings) =>
         hasFields(settings.meal_preparation_seconds, (setting) =>
-          isNumber(setting.default) && isArrayOf(setting.options, isNumber))
+          isNumber(setting.default) && isNumber(setting.min) && isNumber(setting.max))
+        && hasFields(settings.meal_eating_seconds, (setting) =>
+          isNumber(setting.default) && isNumber(setting.min) && isNumber(setting.max))
         && hasFields(settings.room_cleaning_seconds, (setting) =>
           isNumber(setting.default) && isArrayOf(setting.options, isNumber))
         && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default))

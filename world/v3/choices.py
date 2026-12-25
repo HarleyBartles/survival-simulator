@@ -663,13 +663,17 @@ def next_choice_available(run: Run) -> bool:
                                 V3RestaurantOrder.Status.WAITING,
                                 V3RestaurantOrder.Status.SEATED,
                                 V3RestaurantOrder.Status.PREPARING,
-                                V3RestaurantOrder.Status.READY),
+                                V3RestaurantOrder.Status.READY,
+                                V3RestaurantOrder.Status.EATING),
                 ).exists()):
             return True
+    eating_diners = set(run.v3_restaurant_orders.filter(
+        status=V3RestaurantOrder.Status.EATING,
+    ).values_list("person_id", flat=True))
     for staff in Person.objects.filter(
             run=run, role=Person.Role.STAFF,
     ).select_related("location").order_by("code"):
-        if staff_personal_choice_due(staff, run.simulation_time):
+        if staff.pk not in eating_diners and staff_personal_choice_due(staff, run.simulation_time):
             return True
     seated_orders = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
@@ -934,7 +938,8 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
                         V3RestaurantOrder.Status.WAITING,
                         V3RestaurantOrder.Status.SEATED,
                         V3RestaurantOrder.Status.PREPARING,
-                        V3RestaurantOrder.Status.READY),
+                        V3RestaurantOrder.Status.READY,
+                        V3RestaurantOrder.Status.EATING),
     ).exists():
         return False
     if V3RestaurantOrder.objects.filter(
@@ -1690,7 +1695,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                     V3RestaurantOrder.Status.WAITING,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
-                    V3RestaurantOrder.Status.READY),
+                    V3RestaurantOrder.Status.READY,
+                    V3RestaurantOrder.Status.EATING),
     ).exists())
     active_service_wait = (guest is not None and V3MealServiceWait.objects.filter(
         run=run, person=guest,
@@ -2363,7 +2369,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
 
 def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                             command_id=None) -> tuple[V3ChoiceRequest, V3RestaurantOrder, dict]:
-    """Commit eating a ready meal and reduce only that guest's hunger."""
+    """Commit the ready-meal choice, starting timed eating for new v3 Runs."""
     stale = False
     with transaction.atomic():
         choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
@@ -2395,42 +2401,62 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 stale = True
             else:
                 guest = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
-                effect = ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL].effect[
-                    PressureName.HUNGER
-                ]
-                guest.hunger = max(Decimal("0"), guest.hunger + Decimal(str(effect)))
-                guest.save(update_fields=["hunger"])
-                order.status = V3RestaurantOrder.Status.SERVED
-                order.meal_outcome = "consumed"
-                order.table = None
                 order.consumption_choice_request = choice
-                if guest.role == Person.Role.STAFF:
-                    from world.v3.restaurant import _shortest_route, restaurant_return_location
-                    target = restaurant_return_location(order)
-                    route, travel_seconds = _shortest_route(run, guest.location_id, target.pk)
-                    if route is None:
-                        raise DecisionError("restaurant_unreachable",
-                                            "Staff work location is not reachable from the restaurant")
-                    order.status = V3RestaurantOrder.Status.RETURNING
-                    order.arrival_due_at = run.simulation_time + travel_seconds
-                    order.travel_route = route
-                order.save(update_fields=["status", "meal_outcome", "table",
-                                          "consumption_choice_request",
-                                          "arrival_due_at", "travel_route"])
-                from world.v3.events import append_event
-
-                append_event(
-                    run, "v3.restaurant.meal_consumed", at=run.simulation_time,
-                    person_id=guest.pk, actors=(guest.code,),
-                    location_id=guest.location_id,
-                    payload={"order_id": order.pk, "hunger_after": str(guest.hunger),
-                             "choice_request_id": choice.pk},
+                timed_eating = (
+                    run.bootstrap_ruleset == "v3.declared_hotel.v3"
+                    and run.meal_eating_seconds > 0
                 )
-                clear_active_intention(run, guest, reason="food_eaten",
-                                       choice_id=choice.pk)
-                from world.v3.restaurant import allocate_waiters
+                if timed_eating:
+                    order.status = V3RestaurantOrder.Status.EATING
+                    order.eating_due_at = run.simulation_time + run.meal_eating_seconds
+                    order.save(update_fields=["status", "consumption_choice_request",
+                                              "eating_due_at"])
+                    from world.v3.events import append_event
 
-                allocate_waiters(run, run.simulation_time)
+                    append_event(
+                        run, "v3.restaurant.eating_started", at=run.simulation_time,
+                        person_id=guest.pk, actors=(guest.code,),
+                        location_id=guest.location_id,
+                        payload={"order_id": order.pk,
+                                 "choice_request_id": choice.pk,
+                                 "eating_due_at": order.eating_due_at},
+                    )
+                else:
+                    effect = ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL].effect[
+                        PressureName.HUNGER
+                    ]
+                    guest.hunger = max(Decimal("0"), guest.hunger + Decimal(str(effect)))
+                    guest.save(update_fields=["hunger"])
+                    order.status = V3RestaurantOrder.Status.SERVED
+                    order.meal_outcome = "consumed"
+                    order.table = None
+                    if guest.role == Person.Role.STAFF:
+                        from world.v3.restaurant import _shortest_route, restaurant_return_location
+                        target = restaurant_return_location(order)
+                        route, travel_seconds = _shortest_route(run, guest.location_id, target.pk)
+                        if route is None:
+                            raise DecisionError("restaurant_unreachable",
+                                                "Staff work location is not reachable from the restaurant")
+                        order.status = V3RestaurantOrder.Status.RETURNING
+                        order.arrival_due_at = run.simulation_time + travel_seconds
+                        order.travel_route = route
+                    order.save(update_fields=["status", "meal_outcome", "table",
+                                              "consumption_choice_request",
+                                              "arrival_due_at", "travel_route"])
+                    from world.v3.events import append_event
+
+                    append_event(
+                        run, "v3.restaurant.meal_consumed", at=run.simulation_time,
+                        person_id=guest.pk, actors=(guest.code,),
+                        location_id=guest.location_id,
+                        payload={"order_id": order.pk, "hunger_after": str(guest.hunger),
+                                 "choice_request_id": choice.pk},
+                    )
+                    clear_active_intention(run, guest, reason="food_eaten",
+                                           choice_id=choice.pk)
+                    from world.v3.restaurant import allocate_waiters
+
+                    allocate_waiters(run, run.simulation_time)
                 from world.v3.beliefs import persist_applied_scene_beliefs
                 persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED

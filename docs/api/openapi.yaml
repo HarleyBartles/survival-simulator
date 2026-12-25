@@ -759,6 +759,7 @@ components:
         seed: { type: [integer, string] }
         meal_slot_capacity: { type: integer }
         meal_preparation_seconds: { type: integer }
+        meal_eating_seconds: { type: integer, minimum: 0, maximum: 32767 }
         guest_room_cleaning_seconds: { type: integer, enum: [300, 600, 900] }
         schedule: { type: object, additionalProperties: true }
         observation_end_seconds: { type: [integer, 'null'] }
@@ -787,7 +788,8 @@ components:
         settings:
           type: object
           properties:
-            meal_preparation_seconds: { type: integer, minimum: 1 }
+            meal_preparation_seconds: { type: integer, minimum: 1, maximum: 32767 }
+            meal_eating_seconds: { type: integer, minimum: 1, maximum: 32767 }
             room_cleaning_seconds: { type: integer, minimum: 1 }
             restaurant_tables: { type: integer, minimum: 1 }
             seed: { type: integer, minimum: 0, maximum: 2147483647 }
@@ -842,18 +844,23 @@ components:
           items: { type: integer, enum: [1, 4, 12] }
         settings:
           type: object
-          required: [meal_preparation_seconds, room_cleaning_seconds, restaurant_tables, meal_service_windows]
+          required: [meal_preparation_seconds, meal_eating_seconds, room_cleaning_seconds, restaurant_tables, meal_service_windows]
           properties:
             meal_preparation_seconds:
               type: object
-              required: [default, options]
+              required: [default, min, max]
               properties:
-                default: { type: integer, const: 900 }
-                options:
-                  type: array
-                  minItems: 3
-                  maxItems: 3
-                  items: { type: integer, enum: [600, 900, 1200] }
+                default: { type: integer, const: 300 }
+                min: { type: integer, const: 1 }
+                max: { type: integer, const: 32767 }
+              additionalProperties: false
+            meal_eating_seconds:
+              type: object
+              required: [default, min, max]
+              properties:
+                default: { type: integer, const: 600 }
+                min: { type: integer, const: 1 }
+                max: { type: integer, const: 32767 }
               additionalProperties: false
             room_cleaning_seconds:
               type: object
@@ -912,7 +919,7 @@ components:
       type: object
       required: [id, execution_version, scenario, scenario_manifest, status, simulation_time, clock, seed,
                  bootstrap_ruleset, provider, day, revision, available_person_choice, counts, pending_decisions,
-                 people, locations, connections, events, meal_service, guest_counts,
+                 meal_preparation_seconds, meal_eating_seconds, people, locations, connections, events, meal_service, guest_counts,
                  reception_service]
       properties:
         id: { type: integer }
@@ -929,6 +936,8 @@ components:
         seed: { type: [integer, string] }
         bootstrap_ruleset: { type: string }
         provider: { type: string }
+        meal_preparation_seconds: { type: integer, minimum: 1, maximum: 32767 }
+        meal_eating_seconds: { type: integer, minimum: 0, maximum: 32767 }
         day: { type: integer, minimum: 1 }
         revision: { type: integer, minimum: 0 }
         available_person_choice: { type: boolean }
@@ -1006,7 +1015,7 @@ components:
           additionalProperties: true
     SimulationRun:
       type: object
-      required: [id, scenario, scenario_manifest, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, guest_room_cleaning_seconds, reception_service]
+      required: [id, scenario, scenario_manifest, status, simulation_time, clock, seed, bootstrap_ruleset, provider, day, revision, people, locations, connections, pending_decisions, events, meal_preparation_seconds, meal_eating_seconds, guest_room_cleaning_seconds, reception_service]
       properties:
         id: { type: integer }
         scenario: { type: string }
@@ -1036,6 +1045,8 @@ components:
         seed: { type: [integer, string] }
         bootstrap_ruleset: { type: string }
         provider: { type: string }
+        meal_preparation_seconds: { type: integer, minimum: 1, maximum: 32767 }
+        meal_eating_seconds: { type: integer, minimum: 0, maximum: 32767 }
         selected_guest_count: { type: integer, enum: [60, 80] }
         guest_count: { type: integer, minimum: 1 }
         total_count: { type: integer, minimum: 1 }

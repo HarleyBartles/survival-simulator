@@ -78,18 +78,21 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
     if run.execution_version != Run.ExecutionVersion.V3:
         raise ValueError("runtime snapshots require a v3 Run")
     restaurant_timers = []
-    for order_id, status, arrival_due_at, preparation_due_at, patience_deadline in run.v3_restaurant_orders.filter(
+    for order_id, status, arrival_due_at, preparation_due_at, eating_due_at, patience_deadline in run.v3_restaurant_orders.filter(
             status__in=(V3RestaurantOrder.Status.TRAVELLING,
                         V3RestaurantOrder.Status.RETURNING,
                         V3RestaurantOrder.Status.WAITING,
-                        V3RestaurantOrder.Status.PREPARING),
-    ).values_list("pk", "status", "arrival_due_at", "preparation_due_at",
+                        V3RestaurantOrder.Status.PREPARING,
+                        V3RestaurantOrder.Status.EATING),
+    ).values_list("pk", "status", "arrival_due_at", "preparation_due_at", "eating_due_at",
                    "patience_deadline"):
         if status in (V3RestaurantOrder.Status.TRAVELLING,
                       V3RestaurantOrder.Status.RETURNING):
             due_at = arrival_due_at
         elif status == V3RestaurantOrder.Status.WAITING:
             due_at = patience_deadline
+        elif status == V3RestaurantOrder.Status.EATING:
+            due_at = eating_due_at
         else:
             due_at = preparation_due_at
         if due_at is None:
@@ -104,7 +107,8 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
                     V3RestaurantOrder.Status.WAITING,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
-                    V3RestaurantOrder.Status.READY),
+                    V3RestaurantOrder.Status.READY,
+                    V3RestaurantOrder.Status.EATING),
     ).values_list("person_id", flat=True))
     active_diner_ids.update(run.v3_meal_service_waits.filter(
         status__in=("travelling", "waiting"),
@@ -272,6 +276,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             **({"arrival_policy": arrival_policy} if checkin_enabled else {}),
             "effective_settings": {
                 "meal_preparation_seconds": settings.meal_preparation_seconds,
+                "meal_eating_seconds": settings.meal_eating_seconds,
                 "room_cleaning_seconds": settings.room_cleaning_seconds,
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
@@ -281,7 +286,10 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         },
         simulation_time=start.start_time,
         seed=settings.seed,
-        bootstrap_ruleset="v3.declared_hotel.v2",
+        meal_preparation_seconds=settings.meal_preparation_seconds,
+        meal_eating_seconds=settings.meal_eating_seconds,
+        guest_room_cleaning_seconds=settings.room_cleaning_seconds,
+        bootstrap_ruleset="v3.declared_hotel.v3",
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
     thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
@@ -616,6 +624,16 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             _grow_person_thirst(run, at - run.simulation_time)
             from world.v3.restaurant import close_unseated_orders_at_service_close
             closed_before_seating = close_unseated_orders_at_service_close(run, at)
+            due_eating = list(V3RestaurantOrder.objects.select_for_update().filter(
+                run=run, pk__in=due_ids, status=V3RestaurantOrder.Status.EATING,
+                eating_due_at=at,
+            ).select_related("person").order_by("arrival_order", "person_id"))
+            if due_eating:
+                from world.v3.restaurant import allocate_waiters, settle_eating
+
+                for order in due_eating:
+                    settle_eating(run, order, at)
+                allocate_waiters(run, at)
             orders = list(V3RestaurantOrder.objects.select_for_update().filter(
                 run=run, pk__in=due_ids,
             ).filter(
@@ -898,7 +916,12 @@ def _grow_person_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> Non
     people = Person.objects.select_for_update().filter(
         run=run, hunger_growth_per_hour__isnull=False,
     )
+    eating_diner_ids = set(run.v3_restaurant_orders.filter(
+        status=V3RestaurantOrder.Status.EATING,
+    ).values_list("person_id", flat=True))
     for person in people.iterator():
+        if person.pk in eating_diner_ids:
+            continue
         if person.hunger_growth_per_hour is None:
             raise ValueError("v3 guest is missing its persisted hunger growth rate")
         person.hunger, person.hunger_growth_remainder = grow_hunger(

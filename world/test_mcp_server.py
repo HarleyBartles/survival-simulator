@@ -94,7 +94,8 @@ class McpServerToolTests(SimpleTestCase):
             "start": {"start_time": 64_800, "cook_count": 4, "housekeeper_count": 2},
             "guest_count_options": [1, 4],
             "settings": {
-                "meal_preparation_seconds": {"default": 900, "options": [600, 900]},
+                "meal_preparation_seconds": {"default": 300, "min": 1, "max": 32767},
+                "meal_eating_seconds": {"default": 600, "min": 1, "max": 32767},
                 "room_cleaning_seconds": {"default": 600, "options": [300, 600]},
                 "restaurant_tables": {"default": 8},
             },
@@ -170,6 +171,8 @@ class McpServerToolTests(SimpleTestCase):
                 body = __import__("json").loads(request.content)
                 self.assertEqual(body["provider"], "system_one")
                 self.assertEqual(body["start"]["guest_count"], 1)
+                self.assertEqual(body["settings"]["meal_preparation_seconds"], 300)
+                self.assertEqual(body["settings"]["meal_eating_seconds"], 600)
                 return json_response(request, receipt, status=201)
             self.fail(f"unexpected request {request.method} {request.url}")
 

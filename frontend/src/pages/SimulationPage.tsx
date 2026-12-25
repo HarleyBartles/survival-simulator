@@ -393,7 +393,7 @@ export default function SimulationPage(props: SimulationPageProps) {
       <div className="welcome-notes"><span>SIMPY EVENT LOOP</span><span>DJANGO + MYSQL STATE</span><span>LOCAL SYSTEM ONE · HOSTED JEV FALLBACK</span></div>
     </section> : <>
       <section className="run-strip">
-        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider} · {run.meal_slot_capacity} SLOTS · {run.meal_preparation_seconds / 60} MIN/ORDER</div>
+        <div className="run-title"><div className="eyebrow">{run.scenario.replaceAll('_', ' ').toUpperCase()} · RUN {run.id} · SEED {run.seed} · {run.bootstrap_ruleset} · {runProviderDefinition?.label || run.provider} · {run.meal_slot_capacity} SLOTS · {run.meal_preparation_seconds / 60} MIN/ORDER · {run.meal_eating_seconds / 60} MIN EATING</div>
           <h1>First hotel</h1></div>
         <div className="time-readout"><span>SIMULATION CLOCK</span><strong>{run.clock}</strong><small>DAY {run.day} · {run.simulation_time.toLocaleString()}s elapsed</small></div>
         <div className="run-status"><i className={`status-light ${run.status}`} />{run.status}
@@ -524,6 +524,12 @@ export default function SimulationPage(props: SimulationPageProps) {
                     <strong>{preparation.location} · {preparation.status.replaceAll('_', ' ')}</strong>
                     <span>Cook: {preparation.cook_name} · slot {preparation.slot_number}</span>
                     <span>{preparation.remaining_seconds}s remaining</span>
+                  </div>)}
+                </div>}
+                {(run.meal_service.active_eating?.length || 0) > 0 && <div className="meal-preparation-list">
+                  {run.meal_service.active_eating?.map((meal) => <div className="meal-seat-row" key={meal.code}>
+                    <strong>{meal.person_name} · eating</strong>
+                    <span>{meal.remaining_seconds}s remaining</span>
                   </div>)}
                 </div>}
               </>}

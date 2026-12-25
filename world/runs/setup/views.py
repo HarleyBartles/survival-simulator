@@ -136,7 +136,7 @@ def _validated_v3_creation(body, key):
     }:
         raise ValueError("start must declare code, start_time, guest_count, cook_count, and housekeeper_count")
     if set(settings_data) - {
-            "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
+            "meal_preparation_seconds", "meal_eating_seconds", "room_cleaning_seconds", "restaurant_tables", "seed",
     }:
         raise ValueError("settings contain unsupported v3 fields")
     preset = resolve_scenario(start_data.get("code"))

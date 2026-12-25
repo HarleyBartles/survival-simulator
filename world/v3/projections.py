@@ -199,13 +199,14 @@ def serialize_run(run):
     orders = list(run.v3_restaurant_orders.select_related("person", "table", "cook"))
     active = [order for order in orders if order.status in (
         V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY,
+        V3RestaurantOrder.Status.EATING,
     )]
     seats = []
     for table in run.restaurant_tables.order_by("code"):
         diners = [order.person.name for order in orders
                   if order.table_id == table.pk and order.status in (
                       V3RestaurantOrder.Status.SEATED, V3RestaurantOrder.Status.PREPARING,
-                      V3RestaurantOrder.Status.READY,
+                      V3RestaurantOrder.Status.READY, V3RestaurantOrder.Status.EATING,
                   )]
         seats.append({
             "location_code": "restaurant",
@@ -243,6 +244,7 @@ def serialize_run(run):
         "provider": run.provider,
         "meal_slot_capacity": run.meal_slot_capacity,
         "meal_preparation_seconds": run.meal_preparation_seconds,
+        "meal_eating_seconds": run.meal_eating_seconds,
         "guest_room_cleaning_seconds": run.guest_room_cleaning_seconds,
         "clock": clock_label(run.simulation_time),
         "day": run.simulation_time // 86_400 + 1,
@@ -273,6 +275,7 @@ def serialize_run(run):
                 V3RestaurantOrder.Status.WAIT_CHOICE,
                 V3RestaurantOrder.Status.WAITING, V3RestaurantOrder.Status.SEATED,
                 V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY,
+                V3RestaurantOrder.Status.EATING,
                 V3RestaurantOrder.Status.RETURNING,
             ) for order in orders),
             "orders": {
@@ -294,5 +297,11 @@ def serialize_run(run):
                                           - run.simulation_time),
                 "status": order.status,
             } for order in active if order.status == V3RestaurantOrder.Status.PREPARING],
+            "active_eating": [{
+                "code": f"v3-order-{order.pk}",
+                "person_name": order.person.name,
+                "remaining_seconds": max(0, (order.eating_due_at or run.simulation_time)
+                                          - run.simulation_time),
+            } for order in active if order.status == V3RestaurantOrder.Status.EATING],
         },
     }

@@ -8,7 +8,7 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Str
 
 from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
                              NoticeInterpretationProjection, NoticeObservationProjection)
-from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+from world.scenario_contract import (LIVE_START,
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
@@ -3047,9 +3047,9 @@ class DecisionPacket(TypedModel):
 
     @field_validator("meal_preparation_seconds")
     @classmethod
-    def meal_preparation_duration_is_declared(cls, value):
-        if value not in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS:
-            raise ValueError("meal preparation duration must be a declared experiment value")
+    def meal_preparation_duration_is_supported(cls, value):
+        if not 1 <= value <= 32_767:
+            raise ValueError("meal preparation duration must be between 1 and 32767 seconds")
         return value
 
     @field_validator("contract_id")

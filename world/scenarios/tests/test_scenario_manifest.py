@@ -146,7 +146,7 @@ class ScenarioManifestApiTests(TestCase):
         self.assertFalse(helper(historical_v2))
         self.assertFalse(helper(other_scenario))
 
-    def test_off_duty_cook_volunteer_requires_definition_two_ruleset(self):
+    def test_off_duty_cook_volunteer_supports_v2_and_v3_rulesets(self):
         helper = getattr(scenario_manifest, "run_supports_off_duty_cook_volunteer", None)
         self.assertTrue(callable(helper))
         old_ruleset = Run.objects.create(
@@ -163,6 +163,13 @@ class ScenarioManifestApiTests(TestCase):
                 "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "5",
             },
         )
+        current_ruleset = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v3",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "5",
+            },
+        )
         other_scenario = Run.objects.create(
             execution_version=Run.ExecutionVersion.V3, scenario="storm_hotel",
             bootstrap_ruleset="v3.declared_hotel.v2",
@@ -173,6 +180,7 @@ class ScenarioManifestApiTests(TestCase):
 
         self.assertFalse(helper(old_ruleset))
         self.assertTrue(helper(new_ruleset))
+        self.assertTrue(helper(current_ruleset))
         self.assertFalse(helper(other_scenario))
 
     def test_mismatched_manifest_fails_readback_instead_of_being_reinferred(self):

@@ -271,7 +271,7 @@ class VoluntaryCookChoiceTests(TestCase):
 
     def test_decline_hands_demand_to_another_cook_and_new_order_restores_first(self):
         from world.codex import DecisionPacket
-        from world.models import V3ChoiceRequest, V3RestaurantOrder
+        from world.models import Run, V3ChoiceRequest, V3RestaurantOrder
         from world.v3.choices import (
             apply_cook_choice, cook_work_commitment, eligible_cook_for_run,
             freeze_cook_choice, next_choice_available,
@@ -553,7 +553,7 @@ class StaffMealEligibilityTests(TestCase):
 
     def test_staff_meal_choice_starts_restaurant_travel_from_current_location(self):
         from world.v3.choices import apply_guest_choice, freeze_staff_personal_choice
-        from world.models import V3ChoiceRequest, V3RestaurantOrder
+        from world.models import Run, V3ChoiceRequest, V3RestaurantOrder
 
         run = create_run(HotelStart("staff-meal-travel", 18 * 3600, 1, 4, 1),
                          HotelSettings(seed=20261235))
@@ -733,6 +733,8 @@ class StaffMealEligibilityTests(TestCase):
 
         run = create_run(HotelStart("staff-meal-ready", 18 * 3600, 1, 4, 1),
                          HotelSettings(seed=20261238))
+        run.bootstrap_ruleset = "v3.declared_hotel.v2"
+        run.save(update_fields=["bootstrap_ruleset"])
         manager = run.people.get(code="staff-manager")
         restaurant = run.locations.get(code="restaurant")
         manager.hunger = manager.hunger_tolerance
@@ -770,6 +772,51 @@ class StaffMealEligibilityTests(TestCase):
         arrive_from_travel(order.pk, order.arrival_due_at)
         returned = run.events.get(kind="v3.restaurant.staff_returned_to_work_location", person=manager)
         self.assertEqual(returned.payload["choice_request_id"], choice.pk)
+
+    def test_v3_staff_return_begins_only_after_timed_eating_completes(self):
+        from world.v3.choices import (
+            apply_guest_choice, apply_ready_meal_choice,
+            freeze_ready_meal_choice, freeze_staff_personal_choice,
+        )
+        from world.models import Run, V3ChoiceRequest, V3RestaurantOrder
+        from world.v3.restaurant import settle_eating
+
+        run = create_run(HotelStart("staff-meal-timed", 18 * 3600, 1, 4, 1),
+                         HotelSettings(meal_eating_seconds=600, seed=20261281))
+        manager = run.people.get(code="staff-manager")
+        manager.hunger = manager.hunger_tolerance
+        manager.save(update_fields=["hunger"])
+        meal_choice = freeze_staff_personal_choice(run.pk, manager.pk)
+        meal_choice.status = V3ChoiceRequest.Status.ANSWERED
+        meal_choice.answer = {"answer": {"option_id": "meal:standard"}}
+        meal_choice.save(update_fields=["status", "answer"])
+        _, order, _ = apply_guest_choice(meal_choice.pk)
+        manager.location = run.locations.get(code="restaurant")
+        manager.save(update_fields=["location"])
+        order.status = V3RestaurantOrder.Status.READY
+        order.arrival_due_at = None
+        order.save(update_fields=["status", "arrival_due_at"])
+
+        choice = freeze_ready_meal_choice(run.pk, manager.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": f"consume:{order.pk}"}}
+        choice.save(update_fields=["status", "answer"])
+        apply_ready_meal_choice(choice.pk)
+
+        order.refresh_from_db()
+        manager.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.EATING)
+        self.assertEqual(manager.location.code, "restaurant")
+        self.assertIsNone(order.arrival_due_at)
+        self.assertFalse(run.events.filter(kind="v3.restaurant.meal_consumed", person=manager).exists())
+        eating_due_at = order.eating_due_at
+
+        settle_eating(Run.objects.get(pk=run.pk), order, eating_due_at)
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.RETURNING)
+        self.assertEqual(order.meal_outcome, "consumed")
+        self.assertEqual(order.arrival_due_at, eating_due_at + 60)
 
     def test_staff_ready_meal_packet_does_not_require_direct_supervisor(self):
         from world.codex import DecisionPacket

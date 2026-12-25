@@ -148,7 +148,8 @@ const v3RunSetup = {
   },
   guest_count_options: [1, 4, 12],
   settings: {
-    meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
+    meal_preparation_seconds: { default: 300, min: 1, max: 32767 },
+    meal_eating_seconds: { default: 600, min: 1, max: 32767 },
     room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
     restaurant_tables: { default: 8 },
     meal_service_windows: {
@@ -171,7 +172,7 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
   const run = {
     id: 73, execution_version: 'v3', status: 'ready', scenario: 'first_hotel', seed: 42,
     bootstrap_ruleset: 'v3.declared_hotel.v1', provider: 'scripted', meal_slot_capacity: 4,
-    meal_preparation_seconds: 600, guest_room_cleaning_seconds: 900, clock: '18:00', day: 1,
+    meal_preparation_seconds: 600, meal_eating_seconds: 600, guest_room_cleaning_seconds: 900, clock: '18:00', day: 1,
     simulation_time: 64_800, revision: 1,
     counts: { people: 7, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
     people: [], locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
@@ -181,7 +182,7 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
 
   await expect(createRun({ provider: 'scripted',
     start: { code: 'first_hotel', start_time: 64_800, guest_count: 4, cook_count: 4, housekeeper_count: 2 },
-    settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900, restaurant_tables: 2, seed: 42 },
+    settings: { meal_preparation_seconds: 600, meal_eating_seconds: 600, room_cleaning_seconds: 900, restaurant_tables: 2, seed: 42 },
   })).resolves.toEqual(run)
 
   expect(fetchMock).toHaveBeenCalledWith('/api/runs/v3/', expect.objectContaining({
@@ -190,7 +191,7 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
       provider: 'scripted',
       start: { code: 'first_hotel', start_time: 64_800, guest_count: 4,
         cook_count: 4, housekeeper_count: 2 },
-      settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900,
+      settings: { meal_preparation_seconds: 600, meal_eating_seconds: 600, room_cleaning_seconds: 900,
         restaurant_tables: 2, seed: 42 },
     }),
   }))
@@ -199,7 +200,7 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
 test('run parsing rejects invalid people before view code can read their needs', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600,
     clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
     people: [{ id: 4, name: 'Guest', role: 'guest', floor: 1, location_id: 'lobby', location_name: 'Lobby', needs: { hunger: 'unknown' } }],
@@ -212,7 +213,7 @@ test('run parsing rejects invalid people before view code can read their needs',
 test('run parsing rejects malformed optional service data before the page reads nested totals', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600,
     clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
     locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
@@ -264,7 +265,7 @@ test('person detail parsing preserves a durable meal service wait boundary', asy
 test('run parsing rejects malformed optional staff task and decision signal fields', async () => {
   const run = {
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600,
     clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 0, events: 0, activities: 0, evidence: 0 }, pending_decisions: [], people: [],
     locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
@@ -350,7 +351,7 @@ test('provider and v3 setup parsers keep malformed fields rejected', async () =>
 test('run parsing rejects malformed optional pending-decision fields', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
     id: 1, status: 'ready', scenario: 'test', seed: 1, bootstrap_ruleset: 'v1', provider: 'local',
-    meal_slot_capacity: 4, meal_preparation_seconds: 60, guest_room_cleaning_seconds: 600,
+    meal_slot_capacity: 4, meal_preparation_seconds: 60, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600,
     clock: '18:00', day: 1, simulation_time: 0, revision: 1,
     counts: { people: 0, events: 0, activities: 0, evidence: 0 },
     pending_decisions: [{ id: 1, status: 'pending', claim_age_seconds: 'old' }], people: [],

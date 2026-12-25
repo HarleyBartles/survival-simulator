@@ -34,6 +34,7 @@ export default function App() {
   const [providerOverride, setProviderOverride] = useState<string | null>(null)
   const [personCount, setPersonCount] = useState(12)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
+  const [mealEatingSeconds, setMealEatingSeconds] = useState<number | null>(null)
   const [guestRoomCleaningSeconds, setGuestRoomCleaningSeconds] = useState<number | null>(null)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
@@ -146,6 +147,7 @@ export default function App() {
         },
         settings: {
           meal_preparation_seconds: activeMealPreparationSeconds,
+          meal_eating_seconds: activeMealEatingSeconds,
           room_cleaning_seconds: activeGuestRoomCleaningSeconds,
           restaurant_tables: Math.min(v3RunSetup.settings.restaurant_tables.default,
             Math.max(1, Math.ceil(personCount / 2))),
@@ -349,7 +351,9 @@ export default function App() {
   const providerDefinitions = providerCatalog?.providers || []
   const selectedProviderDefinition = providerDefinitions.find((item) => item.code === provider)
   const activeMealPreparationSeconds = mealPreparationSeconds
-    ?? v3RunSetup?.settings.meal_preparation_seconds.default ?? 900
+    ?? v3RunSetup?.settings.meal_preparation_seconds.default ?? 300
+  const activeMealEatingSeconds = mealEatingSeconds
+    ?? v3RunSetup?.settings.meal_eating_seconds.default ?? 600
   const activeGuestRoomCleaningSeconds = guestRoomCleaningSeconds
     ?? v3RunSetup?.settings.room_cleaning_seconds.default ?? 600
   const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
@@ -414,13 +418,19 @@ export default function App() {
               <option value={value} key={value}>{value}</option>)}
           </select>
         </label>
-        <label className="count-wrap"><span>PREP TIME</span>
-          <select value={activeMealPreparationSeconds}
+        <label className="count-wrap"><span>PREP SECONDS</span>
+          <input type="number" min={v3RunSetup?.settings.meal_preparation_seconds.min ?? 1}
+            max={v3RunSetup?.settings.meal_preparation_seconds.max ?? 32767}
+            value={activeMealPreparationSeconds}
             onChange={(event) => setMealPreparationSeconds(Number(event.target.value))}
-            disabled={!v3RunSetup}>
-            {(v3RunSetup?.settings.meal_preparation_seconds.options || []).map((value) =>
-              <option value={value} key={value}>{value / 60} min/order</option>)}
-          </select>
+            disabled={!v3RunSetup} />
+        </label>
+        <label className="count-wrap"><span>EAT SECONDS</span>
+          <input type="number" min={v3RunSetup?.settings.meal_eating_seconds.min ?? 1}
+            max={v3RunSetup?.settings.meal_eating_seconds.max ?? 32767}
+            value={activeMealEatingSeconds}
+            onChange={(event) => setMealEatingSeconds(Number(event.target.value))}
+            disabled={!v3RunSetup} />
         </label>
         <label className="count-wrap"><span>ROOM CLEANING TIME</span>
           <select value={activeGuestRoomCleaningSeconds}
