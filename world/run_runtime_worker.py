@@ -8,7 +8,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from world.decision import DecisionError
-from world.models import Run, RunCommand, V3RestaurantOrder
+from world.models import Run, RunCommand, V3ChoiceRequest, V3RestaurantOrder
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     acquire_run_lease,
@@ -150,9 +150,19 @@ class RunRuntimeWorker:
                     if receptionist_result is not None:
                         self.runtime, result = receptionist_result
                         return result
-                    if V3RestaurantOrder.objects.filter(
-                            run=run, status=V3RestaurantOrder.Status.SEATED,
-                            person__location__code="restaurant").exists():
+                    pending_cook_choice = V3ChoiceRequest.objects.filter(
+                        run=run, person__job_code="cook",
+                        status__in=(V3ChoiceRequest.Status.FROZEN,
+                                    V3ChoiceRequest.Status.ANSWERED),
+                        source_revision=run.revision,
+                    ).exists()
+                    seated_order = V3RestaurantOrder.objects.filter(
+                        run=run, status=V3RestaurantOrder.Status.SEATED,
+                        person__location__code="restaurant",
+                    ).exists()
+                    from world.v3.choices import eligible_cook_for_run
+                    if pending_cook_choice or (
+                            seated_order and eligible_cook_for_run(run) is not None):
                         from world.v3.worker import resolve_cook_one
 
                         self.runtime, result = resolve_cook_one(

@@ -41,6 +41,7 @@ This is the current contract for the first v3 hotel slice. It replaces v2 execut
 
 - Cook coverage is continuous across 24 hours, with qualified cooks and explicit breaks.
 - A housekeeper chooses the guest-room cleaning category. The engine selects a demanded room by overdue priority, then proximity among equal-priority reachable rooms, then stable room code.
+- An active staff sleep episode is non-interruptible. Housekeeping work cannot be offered, accepted, or started until the persisted wake boundary completes; due room demand remains available and is reconsidered after wake.
 - Room access remains private and consent-controlled. Housekeeping does not bypass DND or enter without required permission. Occupants can answer visible requests from the existing person panel.
 - A sleeping guest's assigned room has DND. The housekeeper may select a due obligation once, checks the sign on arrival, does not knock, records the visit as not done, and moves on. That obligation is excluded from further eligibility while DND remains enabled and is reconsidered after DND clears.
 - A guest may ask an active cleaner to stop. The cleaner remains physically in the room until a durable exit boundary, then moves out and the unfinished obligation becomes available again. Recovery reconstructs that exit timer from SQL.
