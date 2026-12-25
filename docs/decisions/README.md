@@ -82,6 +82,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0072](0072-idempotent-local-mcp-run-creation.md) | Create local v3 Runs with durable MCP idempotency | Accepted |
 | [0073](0073-v3-daily-meal-service-windows.md) | Add versioned daily meal service windows to v3 | Accepted |
 | [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amends 0072 |
+| [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amends 0056, 0068 and 0073 |
 
 ## Writing and changing decisions
 

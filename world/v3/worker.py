@@ -16,6 +16,7 @@ from world.v3.choices import (
     freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
     next_choice_available, eligible_cook_for_run, eligible_receptionists_for_checkin,
+    next_cook_work_boundary,
 )
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
 from world.v3.sleep import sleep_choice_due, sleep_route_available
@@ -107,6 +108,14 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).order_by("preparation_due_at", "arrival_order").values_list(
         "preparation_due_at", flat=True,
     ).first()
+    eating_due = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.EATING,
+        eating_due_at__gte=run.simulation_time,
+    ).order_by("eating_due_at", "arrival_order").values_list(
+        "eating_due_at", flat=True,
+    ).first()
+    if eating_due is not None:
+        next_due = min([due for due in (next_due, eating_due) if due is not None])
     arrival_due = V3RestaurantOrder.objects.filter(
         run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
                             V3RestaurantOrder.Status.RETURNING),
@@ -156,6 +165,14 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).first()
     if checkin_prompt_due is not None:
         next_due = min([due for due in (next_due, checkin_prompt_due) if due is not None])
+    seated_kitchen_demand = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.SEATED,
+        person__location__code="restaurant",
+    ).exists()
+    if seated_kitchen_demand and eligible_cook_for_run(run) is None:
+        cook_boundary = next_cook_work_boundary(run)
+        if cook_boundary is not None:
+            next_due = min([due for due in (next_due, cook_boundary) if due is not None])
     for status, patience_deadline, service_due_at, travel_due_at, receptionist_id in (
         run.v3_guest_checkins.filter(
             status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
@@ -393,7 +410,8 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                                            V3RestaurantOrder.Status.WAITING,
                                            V3RestaurantOrder.Status.SEATED,
                                            V3RestaurantOrder.Status.PREPARING,
-                                           V3RestaurantOrder.Status.READY),
+                                           V3RestaurantOrder.Status.READY,
+                                           V3RestaurantOrder.Status.EATING),
                            ).exists())), None)
         if guest is None:
             staff = next((person for person in Person.objects.filter(
@@ -417,8 +435,16 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     selected_option = next((option for option in resolved.packet.get("options", ())
                             if option.get("id") == selected_option_id), None)
     is_checkin_choice = selected_option is not None and selected_option.get("kind") == "guest_checkin"
+    is_cook_work_choice = (selected_option is not None
+                           and selected_option.get("kind") == "task"
+                           and selected_option.get("task_code") == "kitchen_preparation")
     if is_checkin_choice:
         applied, checkin, result = apply_guest_checkin_choice(
+            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+            command_id=command_id,
+        )
+    elif is_cook_work_choice:
+        applied, order, result = apply_cook_choice(
             resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
             command_id=command_id,
         )

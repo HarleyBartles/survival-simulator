@@ -79,6 +79,70 @@ class RunConfigurationApiTests(TestCase):
         self.assertEqual(setup["scenario"], {
             "code": "first_hotel", "label": "First hotel", "version": "5",
         })
+        self.assertEqual(setup["settings"]["meal_preparation_seconds"], {
+            "default": 300, "min": 1, "max": 32767,
+        })
+        self.assertEqual(setup["settings"]["meal_eating_seconds"], {
+            "default": 600, "min": 1, "max": 32767,
+        })
+
+    def test_v3_create_persists_default_and_overridden_meal_durations(self):
+        response = self.client.post(
+            reverse("runs:create-v3"),
+            data={
+                "start": {"code": "first_hotel", "start_time": 64_800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 991},
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201, response.json())
+        run = Run.objects.get(pk=response.json()["id"])
+        self.assertEqual((run.meal_preparation_seconds, run.meal_eating_seconds), (300, 600))
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v3")
+        self.assertEqual(
+            (run.v3_configuration["effective_settings"]["meal_preparation_seconds"],
+             run.v3_configuration["effective_settings"]["meal_eating_seconds"]),
+            (300, 600),
+        )
+
+        overridden = self.client.post(
+            reverse("runs:create-v3"),
+            data={
+                "start": {"code": "first_hotel", "start_time": 64_800,
+                          "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                "settings": {"seed": 992, "meal_preparation_seconds": 121,
+                             "meal_eating_seconds": 733},
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(overridden.status_code, 201, overridden.json())
+        changed = Run.objects.get(pk=overridden.json()["id"])
+        self.assertEqual((changed.meal_preparation_seconds, changed.meal_eating_seconds), (121, 733))
+        self.assertEqual(
+            (changed.v3_configuration["effective_settings"]["meal_preparation_seconds"],
+             changed.v3_configuration["effective_settings"]["meal_eating_seconds"]),
+            (121, 733),
+        )
+
+    def test_v3_create_rejects_out_of_range_meal_durations_without_a_run(self):
+        initial_count = Run.objects.count()
+        for field, value in (("meal_preparation_seconds", 0),
+                             ("meal_preparation_seconds", 32768),
+                             ("meal_eating_seconds", 0),
+                             ("meal_eating_seconds", 32768)):
+            with self.subTest(field=field, value=value):
+                response = self.client.post(
+                    reverse("runs:create-v3"),
+                    data={
+                        "start": {"code": "first_hotel", "start_time": 64_800,
+                                  "guest_count": 1, "cook_count": 4, "housekeeper_count": 1},
+                        "settings": {"seed": 881, field: value},
+                    },
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400, response.json())
+                self.assertEqual(Run.objects.count(), initial_count)
 
     def test_v3_create_rejects_unknown_or_tooling_scenario_without_run(self):
         initial_count = Run.objects.count()
@@ -130,11 +194,14 @@ class RunConfigurationApiTests(TestCase):
         })
         self.assertEqual(setup["guest_count_options"], [1, 4, 12])
         self.assertEqual(set(setup["settings"]), {
-            "meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables",
+            "meal_preparation_seconds", "meal_eating_seconds", "room_cleaning_seconds", "restaurant_tables",
             "meal_service_windows",
         })
         self.assertEqual(setup["settings"]["meal_preparation_seconds"], {
-            "default": 900, "options": [600, 900, 1200],
+            "default": 300, "min": 1, "max": 32767,
+        })
+        self.assertEqual(setup["settings"]["meal_eating_seconds"], {
+            "default": 600, "min": 1, "max": 32767,
         })
         self.assertEqual(setup["settings"]["room_cleaning_seconds"], {
             "default": 600, "options": [300, 600, 900],
@@ -190,6 +257,7 @@ class RunConfigurationApiTests(TestCase):
             "seed": 12_345,
             "meal_slot_capacity": 4,
             "meal_preparation_seconds": 900,
+            "meal_eating_seconds": 0,
             "guest_room_cleaning_seconds": 900,
             "schedule": {"summary-test": "preserved"},
             "observation_end_seconds": 40_000,

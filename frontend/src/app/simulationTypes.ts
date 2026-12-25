@@ -58,6 +58,7 @@ export interface SimulationRun {
   provider: string
   meal_slot_capacity: number
   meal_preparation_seconds: number
+  meal_eating_seconds: number
   guest_room_cleaning_seconds: number
   clock: string
   day: number
@@ -78,6 +79,7 @@ export interface SimulationRun {
     preparations: { preparing: number }
     seats: Array<{ location_code: string; location_name: string; occupants: string[]; in_use: number; capacity: number }>
     active_preparations: Array<{ code: string; location: string; cook_name: string; slot_number: number; remaining_seconds: number; status: string }>
+    active_eating?: Array<{ code: string; person_name: string; remaining_seconds: number }>
   }
   reception_service?: {
     queued: number

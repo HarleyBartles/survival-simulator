@@ -181,7 +181,8 @@ def sync_person_hunger_timers(runtime, run) -> None:
                     V3RestaurantOrder.Status.WAITING,
                     V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
-                    V3RestaurantOrder.Status.READY),
+                    V3RestaurantOrder.Status.READY,
+                    V3RestaurantOrder.Status.EATING),
     ).values_list("person_id", flat=True))
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),

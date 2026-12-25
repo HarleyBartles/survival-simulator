@@ -50,6 +50,7 @@ const run = {
   provider: 'scripted',
   meal_slot_capacity: 1,
   meal_preparation_seconds: 600,
+  meal_eating_seconds: 600,
   guest_room_cleaning_seconds: 600,
   clock: 'Day 1 · 00:01:40',
   day: 1,

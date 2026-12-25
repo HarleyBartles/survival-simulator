@@ -13,6 +13,7 @@ const run: SimulationRun = {
   provider: 'jev',
   meal_slot_capacity: 4,
   meal_preparation_seconds: 900,
+  meal_eating_seconds: 600,
   guest_room_cleaning_seconds: 600,
   clock: '18:00:00',
   day: 1,

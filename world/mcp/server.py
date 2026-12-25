@@ -224,6 +224,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
         housekeeper_count: int | None = None,
         provider: str | None = None,
         meal_preparation_seconds: int | None = None,
+        meal_eating_seconds: int | None = None,
         room_cleaning_seconds: int | None = None,
         restaurant_tables: int | None = None,
         seed: int | None = None,
@@ -250,11 +251,21 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             meal_seconds = (meal_preparation_seconds
                             if meal_preparation_seconds is not None
                             else settings_defaults["meal_preparation_seconds"]["default"])
+            eating_seconds = (meal_eating_seconds
+                              if meal_eating_seconds is not None
+                              else settings_defaults["meal_eating_seconds"]["default"])
             cleaning_seconds = (room_cleaning_seconds
                                 if room_cleaning_seconds is not None
                                 else settings_defaults["room_cleaning_seconds"]["default"])
-            if meal_seconds not in settings_defaults["meal_preparation_seconds"]["options"]:
-                raise ToolError("invalid_request: meal_preparation_seconds is not a supported setup option")
+            for name, value in (("meal_preparation_seconds", meal_seconds),
+                                ("meal_eating_seconds", eating_seconds)):
+                setting = settings_defaults[name]
+                if (type(value) is not int or value < setting["min"]
+                        or value > setting["max"]):
+                    raise ToolError(
+                        f"invalid_request: {name} must be between "
+                        f"{setting['min']} and {setting['max']} seconds"
+                    )
             if cleaning_seconds not in settings_defaults["room_cleaning_seconds"]["options"]:
                 raise ToolError("invalid_request: room_cleaning_seconds is not a supported setup option")
 
@@ -268,6 +279,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             }
             settings = {
                 "meal_preparation_seconds": meal_seconds,
+                "meal_eating_seconds": eating_seconds,
                 "room_cleaning_seconds": cleaning_seconds,
                 "restaurant_tables": (settings_defaults["restaurant_tables"]["default"]
                                       if restaurant_tables is None else restaurant_tables),

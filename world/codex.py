@@ -8,7 +8,7 @@ from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Str
 
 from world.knowledge import (EvidencePredicate, KnownEvidence, KnownUnderstanding,
                              NoticeInterpretationProjection, NoticeObservationProjection)
-from world.scenario_contract import (LIVE_START, MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
+from world.scenario_contract import (LIVE_START,
                                      MEAL_SLOT_CAPACITY_VALUES, MEAL_WINDOWS, SECONDS_PER_DAY)
 
 
@@ -2824,6 +2824,13 @@ class DecisionPacket(TypedModel):
                         and option.owner_person_id is None
                         and option.commitment == StaffWorkCommitmentName.VOLUNTARY
                     )
+                    declines_voluntary_cook_work = (
+                        option.action == StaffWorkActionName.DEFER
+                        and option.task_code == StaffWorkName.KITCHEN_PREPARATION
+                        and option.task_status == StaffWorkStatusName.AVAILABLE
+                        and option.owner_person_id is None
+                        and option.commitment == StaffWorkCommitmentName.VOLUNTARY
+                    )
                     resumes_handed_off_reception = (
                         option.action == StaffWorkActionName.RESUME
                         and option.task_code == StaffWorkName.RECEPTION_SERVICE
@@ -2833,13 +2840,15 @@ class DecisionPacket(TypedModel):
                         and option.remaining_shift_seconds
                         == self.person.staff_profile.remaining_shift_seconds
                     )
-                    if (not declines_available_reception and not resumes_handed_off_reception
+                    if (not declines_available_reception and not declines_voluntary_cook_work
+                            and not resumes_handed_off_reception
                             and (option.task_status != StaffWorkStatusName.PAUSED
                                  or option.owner_person_id != self.person.id)):
                         raise ValueError("paused work actions are only valid for the owning person")
                     if option.interrupts_activity is not None:
                         raise ValueError("paused work responses cannot interrupt another activity")
                     if (option.commitment is not None and not declines_available_reception
+                            and not declines_voluntary_cook_work
                             and not resumes_handed_off_reception):
                         raise ValueError("paused work responses do not carry a new work commitment")
                 else:
@@ -3038,9 +3047,9 @@ class DecisionPacket(TypedModel):
 
     @field_validator("meal_preparation_seconds")
     @classmethod
-    def meal_preparation_duration_is_declared(cls, value):
-        if value not in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS:
-            raise ValueError("meal preparation duration must be a declared experiment value")
+    def meal_preparation_duration_is_supported(cls, value):
+        if not 1 <= value <= 32_767:
+            raise ValueError("meal preparation duration must be between 1 and 32767 seconds")
         return value
 
     @field_validator("contract_id")

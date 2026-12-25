@@ -11,7 +11,8 @@ FIRST_HOTEL_START_TIME = 18 * 3600
 FIRST_HOTEL_COOK_COUNT = 4
 FIRST_HOTEL_HOUSEKEEPER_COUNT = 2
 FIRST_HOTEL_GUEST_COUNT_OPTIONS = (1, 4, 12)
-MEAL_PREPARATION_SECONDS_OPTIONS = (600, 900, 1200)
+MEAL_DURATION_MIN_SECONDS = 1
+MEAL_DURATION_MAX_SECONDS = 32_767
 ROOM_CLEANING_SECONDS_OPTIONS = (300, 600, 900)
 
 
@@ -19,17 +20,21 @@ ROOM_CLEANING_SECONDS_OPTIONS = (300, 600, 900)
 class HotelSettings:
     """Persistable effective settings for the first declared hotel."""
 
-    meal_preparation_seconds: int = 900
+    meal_preparation_seconds: int = 300
+    meal_eating_seconds: int = 600
     room_cleaning_seconds: int = 600
     restaurant_tables: int = 8
     seed: int = 1
 
     def __post_init__(self) -> None:
-        for name in ("meal_preparation_seconds", "room_cleaning_seconds", "restaurant_tables", "seed"):
+        for name in ("meal_preparation_seconds", "meal_eating_seconds",
+                     "room_cleaning_seconds", "restaurant_tables", "seed"):
             if type(getattr(self, name)) is not int:
                 raise ValueError(f"{name} must be an integer")
-        if self.meal_preparation_seconds <= 0:
-            raise ValueError("meal preparation duration must be positive")
+        for name in ("meal_preparation_seconds", "meal_eating_seconds"):
+            value = getattr(self, name)
+            if not MEAL_DURATION_MIN_SECONDS <= value <= MEAL_DURATION_MAX_SECONDS:
+                raise ValueError(f"{name} must be between 1 and 32767 seconds")
         if self.room_cleaning_seconds <= 0:
             raise ValueError("room cleaning duration must be positive")
         if self.restaurant_tables <= 0:
@@ -145,7 +150,13 @@ def setup_configuration_payload() -> dict:
         "settings": {
             "meal_preparation_seconds": {
                 "default": defaults.meal_preparation_seconds,
-                "options": list(MEAL_PREPARATION_SECONDS_OPTIONS),
+                "min": MEAL_DURATION_MIN_SECONDS,
+                "max": MEAL_DURATION_MAX_SECONDS,
+            },
+            "meal_eating_seconds": {
+                "default": defaults.meal_eating_seconds,
+                "min": MEAL_DURATION_MIN_SECONDS,
+                "max": MEAL_DURATION_MAX_SECONDS,
             },
             "room_cleaning_seconds": {
                 "default": defaults.room_cleaning_seconds,

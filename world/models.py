@@ -28,7 +28,6 @@ from world.scenario_contract import (BOOTSTRAP_RULESET_ID,
                                      DEFAULT_RECEPTION_SERVICE_CAPACITY,
                                      DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
                                      GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS,
-                                     MEAL_PREPARATION_DURATION_OPTIONS_SECONDS,
                                      MEAL_SLOT_CAPACITY_VALUES)
 from world.run_schedule import default_run_schedule_data
 
@@ -88,9 +87,9 @@ class Run(models.Model):
         default=DEFAULT_MEAL_SLOT_CAPACITY,
     )
     meal_preparation_seconds = models.PositiveSmallIntegerField(
-        choices=[(value, str(value)) for value in MEAL_PREPARATION_DURATION_OPTIONS_SECONDS],
         default=DEFAULT_MEAL_PREPARATION_SECONDS,
     )
+    meal_eating_seconds = models.PositiveSmallIntegerField(default=0)
     guest_room_cleaning_seconds = models.PositiveSmallIntegerField(
         choices=[(value, str(value)) for value in GUEST_ROOM_CLEANING_DURATION_OPTIONS_SECONDS],
         default=DEFAULT_GUEST_ROOM_CLEANING_SECONDS,
@@ -361,6 +360,7 @@ class V3RestaurantOrder(models.Model):
         SEATED = "seated", "Seated"
         PREPARING = "preparing", "Preparing"
         READY = "ready", "Ready"
+        EATING = "eating", "Eating"
         SERVED = "served", "Served"
         LEFT = "left", "Left before preparation"
         BURNED = "burned", "Burned"
@@ -397,6 +397,7 @@ class V3RestaurantOrder(models.Model):
                              related_name="v3_cooking_orders")
     ordered_at = models.PositiveBigIntegerField(null=True, blank=True)
     preparation_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    eating_due_at = models.PositiveBigIntegerField(null=True, blank=True)
     meal_outcome = models.CharField(max_length=16, blank=True, default="")
 
     class Meta:
@@ -406,14 +407,20 @@ class V3RestaurantOrder(models.Model):
                                    name="v3_restaurant_patience_after_arrival"),
             models.CheckConstraint(
                 condition=(Q(status="preparing", preparation_due_at__isnull=False, ordered_at__isnull=False)
-                           | Q(status__in=["travelling", "returning", "wait_choice", "waiting", "seated", "ready", "served", "left", "burned", "discarded"])),
+                           | Q(status__in=["travelling", "returning", "wait_choice", "waiting", "seated", "ready", "eating", "served", "left", "burned", "discarded"])),
                 name="v3_restaurant_preparation_due_matches_status",
             ),
             models.CheckConstraint(
                 condition=(Q(status__in=["travelling", "returning"], arrival_due_at__isnull=False)
-                           | Q(status__in=["wait_choice", "waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
+                           | Q(status__in=["wait_choice", "waiting", "seated", "preparing", "ready", "eating", "served", "left", "burned", "discarded"],
                                arrival_due_at__isnull=True)),
                 name="v3_restaurant_arrival_due_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status="eating", eating_due_at__isnull=False)
+                           | Q(status__in=["travelling", "returning", "wait_choice", "waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
+                               eating_due_at__isnull=True)),
+                name="v3_restaurant_eating_due_matches_status",
             ),
         ]
 
@@ -458,6 +465,26 @@ class V3MealServiceWait(models.Model):
                 name="v3_meal_wait_completion_matches_status",
             ),
         ]
+
+
+class V3CookWorkDeferral(models.Model):
+    """A cook declined one seated order and is not prompted for it again."""
+
+    order = models.ForeignKey(
+        V3RestaurantOrder, on_delete=models.CASCADE, related_name="cook_deferrals",
+    )
+    cook = models.ForeignKey(
+        "Person", on_delete=models.PROTECT, related_name="v3_declined_cook_orders",
+    )
+    choice = models.OneToOneField(
+        "V3ChoiceRequest", on_delete=models.PROTECT, related_name="cook_work_deferral",
+    )
+    deferred_at = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=("order", "cook"), name="v3_cook_order_deferred_once",
+        )]
 
 
 class V3ChoiceRequest(models.Model):

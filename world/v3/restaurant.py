@@ -259,7 +259,8 @@ def _first_free_table(run):
         run=run, table__isnull=False,
         status__in=(V3RestaurantOrder.Status.SEATED,
                     V3RestaurantOrder.Status.PREPARING,
-                    V3RestaurantOrder.Status.READY),
+                    V3RestaurantOrder.Status.READY,
+                    V3RestaurantOrder.Status.EATING),
     ).values_list("table_id", flat=True)
     return RestaurantTable.objects.filter(run=run).exclude(pk__in=claimed).order_by("code").first()
 
@@ -297,7 +298,8 @@ def _shortest_route(run: Run, origin_id: int, target_id: int):
 
 @transaction.atomic
 def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
-                      choice_request_id: int | None = None) -> V3RestaurantOrder:
+                      choice_request_id: int | None = None,
+                      commitment=None) -> V3RestaurantOrder:
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
@@ -307,8 +309,18 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
     cook = Person.objects.select_for_update().filter(
         pk=cook_id, run=order.run, role=Person.Role.STAFF, job_code="cook",
     ).first()
-    if (cook is None or cook.location.code != "kitchen"
-            or not cook_is_available(cook.staff_schedule_code, at)):
+    from world.codex import StaffDutyStateName, StaffWorkCommitmentName, staff_duty_context
+
+    voluntary = commitment == StaffWorkCommitmentName.VOLUNTARY
+    if (cook is None or cook.location.code != "kitchen"):
+        raise RestaurantRuleError("an eligible cook must be present in the kitchen")
+    _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, at)
+    if voluntary:
+        from world.scenarios.manifest import run_supports_off_duty_cook_volunteer
+        if (not run_supports_off_duty_cook_volunteer(run)
+                or duty_state != StaffDutyStateName.OFF_SHIFT):
+            raise RestaurantRuleError("voluntary preparation requires an off-duty cook in a supporting Run")
+    elif not cook_is_available(cook.staff_schedule_code, at):
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if duration <= 0 or at < order.run.simulation_time:
         raise RestaurantRuleError("preparation time and duration must be valid")
@@ -322,7 +334,9 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
             run, "v3.kitchen.work_accepted", at=at, person_id=cook.pk,
             actors=(cook.code, order.person.code), location_id=cook.location_id,
             payload={"order_id": order.pk, "choice_request_id": choice_request_id,
-                     "meal_choice": order.meal_choice},
+                     "meal_choice": order.meal_choice,
+                     "commitment": (commitment.value if commitment is not None else
+                                    StaffWorkCommitmentName.SHIFT_DUTY.value)},
         )
     append_event(
         run, "v3.kitchen.preparation_started", at=at, person_id=order.person_id,
@@ -438,4 +452,49 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
                  "responsible_cook_code": order.cook.code if order.cook_id else None,
                  "diner_present": diner_present, "cook_attended": attended},
     )
+    return order
+
+
+@transaction.atomic
+def settle_eating(run: Run, order: V3RestaurantOrder, at: int) -> V3RestaurantOrder:
+    """Apply the selected meal once at its persisted Run boundary."""
+    run = Run.objects.select_for_update().get(pk=run.pk)
+    order = V3RestaurantOrder.objects.select_for_update().select_related(
+        "person", "return_location",
+    ).get(pk=order.pk, run=run)
+    _require_v3(run)
+    if (order.status != V3RestaurantOrder.Status.EATING
+            or order.eating_due_at != at or order.consumption_choice_request_id is None):
+        raise RestaurantRuleError("eating may settle only at its original due time")
+    diner = Person.objects.select_for_update().get(pk=order.person_id, run=run)
+    from world.codex import ActivityName, PressureName
+    from world.codex import ACTIVITY_DEFINITIONS
+    from decimal import Decimal
+    effect = ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL].effect[PressureName.HUNGER]
+    diner.hunger = max(Decimal("0"), diner.hunger + Decimal(str(effect)))
+    diner.save(update_fields=["hunger"])
+    order.meal_outcome = "consumed"
+    order.table = None
+    order.eating_due_at = None
+    order.status = V3RestaurantOrder.Status.SERVED
+    if diner.role == Person.Role.STAFF:
+        target = restaurant_return_location(order)
+        route, travel_seconds = _shortest_route(run, diner.location_id, target.pk)
+        if route is None:
+            raise RestaurantRuleError("staff work location is not reachable from the restaurant")
+        order.status = V3RestaurantOrder.Status.RETURNING
+        order.arrival_due_at = at + travel_seconds
+        order.travel_route = route
+    order.save(update_fields=["status", "meal_outcome", "table", "eating_due_at",
+                              "arrival_due_at", "travel_route"])
+    from world.v3.events import append_event
+    append_event(
+        run, "v3.restaurant.meal_consumed", at=at, person_id=diner.pk,
+        actors=(diner.code,), location_id=diner.location_id,
+        payload={"order_id": order.pk, "hunger_after": str(diner.hunger),
+                 "choice_request_id": order.consumption_choice_request_id},
+    )
+    from world.v3.choices import clear_active_intention
+    clear_active_intention(run, diner, reason="food_eaten",
+                           choice_id=order.consumption_choice_request_id, at=at)
     return order

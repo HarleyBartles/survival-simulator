@@ -15,7 +15,8 @@ const run: SimulationRun = {
   bootstrap_ruleset: 'v1',
   provider: 'jev',
   meal_slot_capacity: 4,
-  meal_preparation_seconds: 900,
+  meal_preparation_seconds: 300,
+  meal_eating_seconds: 600,
   guest_room_cleaning_seconds: 600,
   clock: '18:00:00',
   day: 1,
@@ -90,7 +91,8 @@ test('simulation shell and its single playback loop survive dashboard navigation
       },
       guest_count_options: [1, 4, 12],
       settings: {
-        meal_preparation_seconds: { default: 900, options: [600, 900, 1200] },
+        meal_preparation_seconds: { default: 300, min: 1, max: 32767 },
+        meal_eating_seconds: { default: 600, min: 1, max: 32767 },
         room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
           restaurant_tables: { default: 8 },
           meal_service_windows: {
@@ -135,12 +137,16 @@ test('simulation shell and its single playback loop survive dashboard navigation
       expect(within(screen.getByRole('combobox', { name: /PROVIDER FOR NEW RUNS/ })).getByRole('option', { name: /Local System One/ })).toBeInTheDocument()
       expect(screen.getByLabelText('Run start')).toHaveValue('First hotel · 18:00')
       expect(screen.getByRole('combobox', { name: /GUESTS/ })).toBeEnabled()
-      expect(within(screen.getByRole('combobox', { name: /PREP TIME/ })).getByRole('option', { name: '10 min/order' })).toHaveValue('600')
+      expect(screen.getByRole('spinbutton', { name: /PREP SECONDS/ })).toHaveValue(300)
+      expect(screen.getByRole('spinbutton', { name: /EAT SECONDS/ })).toHaveValue(600)
       expect(within(screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ })).getAllByRole('option')).toHaveLength(3)
     })
     await user.selectOptions(screen.getByRole('combobox', { name: /GUESTS/ }), '4')
     await user.type(screen.getByRole('spinbutton', { name: /SEED/ }), '7315')
-    await user.selectOptions(screen.getByRole('combobox', { name: /PREP TIME/ }), '600')
+    await user.clear(screen.getByRole('spinbutton', { name: /PREP SECONDS/ }))
+    await user.type(screen.getByRole('spinbutton', { name: /PREP SECONDS/ }), '600')
+    await user.clear(screen.getByRole('spinbutton', { name: /EAT SECONDS/ }))
+    await user.type(screen.getByRole('spinbutton', { name: /EAT SECONDS/ }), '720')
     await user.selectOptions(screen.getByLabelText('RUN'), '42')
     expect(await screen.findByRole('heading', { name: 'First hotel' })).toBeVisible()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -170,7 +176,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
       provider: 'jev',
       start: { code: 'first_hotel', start_time: 64800, guest_count: 4,
         cook_count: 4, housekeeper_count: 2 },
-      settings: { meal_preparation_seconds: 600, room_cleaning_seconds: 900,
+      settings: { meal_preparation_seconds: 600, meal_eating_seconds: 720, room_cleaning_seconds: 900,
         restaurant_tables: 2, seed: 7315 },
     })
     expect(settingBodies).toEqual([])

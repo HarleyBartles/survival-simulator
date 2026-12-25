@@ -68,6 +68,7 @@ def run_list_summaries(*, limit=50, before_id=None, status=None,
             "seed": run.seed,
             "meal_slot_capacity": run.meal_slot_capacity,
             "meal_preparation_seconds": run.meal_preparation_seconds,
+            "meal_eating_seconds": run.meal_eating_seconds,
             "guest_room_cleaning_seconds": run.guest_room_cleaning_seconds,
             "schedule": run.schedule,
             "observation_end_seconds": run.observation_end_seconds,
@@ -178,6 +179,7 @@ def serialize_run(run):
         "provider": run.provider,
         "meal_slot_capacity": run.meal_slot_capacity,
         "meal_preparation_seconds": run.meal_preparation_seconds,
+        "meal_eating_seconds": run.meal_eating_seconds,
         "guest_room_cleaning_seconds": run.guest_room_cleaning_seconds,
         "restaurant_tables": [
             {"code": table.code, "seat_capacity": table.seat_capacity}
