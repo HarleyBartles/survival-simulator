@@ -525,6 +525,33 @@ class DecisionProviderTests(SimpleTestCase):
 
         self.assertEqual(provider.name, "system_one")
 
+    def test_system_one_inference_uses_sixty_second_cold_start_timeout(self):
+        typed = packet()
+        timeouts = []
+
+        def handler(request):
+            if request.url.path != "/v1/systemone":
+                return httpx.Response(404)
+            timeouts.append(request.extensions["timeout"]["read"])
+            option_ids = [option.id for option in typed.options]
+            return httpx.Response(200, json={
+                "model": "d1:3b-v2-32768",
+                "usage": {"input_tokens": 4321, "output_tokens": 0},
+                "answers": {typed.request_id: {
+                    "type": "choice", "choice": option_ids[0],
+                    "probabilities": {option_ids[0]: 0.7, option_ids[1]: 0.3},
+                    "confidence": 0.7,
+                }},
+            })
+
+        with patch("world.systemone_context.count_prompt_tokens", return_value=4321), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()):
+            async_to_sync(SystemOneProvider(
+                base_url="http://ollama.test", transport=httpx.MockTransport(handler),
+            ).choose)(typed)
+
+        self.assertEqual(timeouts, [60.0])
+
     def test_system_one_sends_the_frozen_state_and_exact_offered_choice_ids(self):
         typed = packet()
         expected_body, _ = build_decision_body(typed, "d1:3b-v2-32768")

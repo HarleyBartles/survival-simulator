@@ -117,7 +117,7 @@ DECISION_PROVIDER_CATALOG = {
             minimum_choices=2,
             maximum_choices=26,
             verified_server_version=SYSTEM_ONE_VERIFIED_PROFILE.server_version,
-            per_attempt_timeout_seconds=10,
+            per_attempt_timeout_seconds=60,
             maximum_attempts=2,
             verification_profile=SYSTEM_ONE_VERIFIED_PROFILE,
         ),
