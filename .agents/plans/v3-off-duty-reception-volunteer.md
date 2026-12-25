@@ -41,10 +41,10 @@
 
 **Interfaces:** Add `run_supports_off_duty_reception_volunteer(run) -> bool`, enabled only for first-hotel definition 6 with ruleset `v3.declared_hotel.v4`. New first-hotel Runs pin definition 6/ruleset v4. Existing helper behavior for definitions 3-5 and rulesets v1-v3 stays stable. Definition-5 meal-window mechanics continue under definition 6.
 
-- [ ] Write tests for definition 6/ruleset v4 enablement, definition 5/ruleset v3 disablement, non-first-hotel and historical negatives, and preserved meal-window/cook-volunteer support.
-- [ ] Run the focused tests and confirm the new-version assertions fail before implementation.
-- [ ] Advance the catalog/default identity and only the relevant version gates; keep explicit definition 3/4/5 setup available for historical coverage.
-- [ ] Run scenario manifest, catalog, run-configuration, and focused v3 tests.
+- [x] Write tests for definition 6/ruleset v4 enablement, definition 5/ruleset v3 disablement, non-first-hotel and historical negatives, and preserved meal-window/cook-volunteer support.
+- [x] Run the focused tests and confirm the new-version assertions fail before implementation.
+- [x] Advance the catalog/default identity and only the relevant version gates; keep explicit definition 3/4/5 setup available for historical coverage.
+- [x] Run scenario manifest, catalog, run-configuration, and focused v3 tests.
 
 ### Task 2: Persist commitment and enforce the service lifecycle
 
@@ -54,10 +54,10 @@
 
 - [ ] Write failure-first tests for migration/backfill, scheduled shift-end pause, explicit resume, voluntary completion after shift end, voluntary pause on departure/conflict, and exact service completion at a shift boundary.
 - [ ] Verify each test fails for its intended missing behavior before implementation.
-- [ ] Add SQL field and migration with an explicit scheduled-duty default for existing rows.
+- [x] Add SQL field and migration with an explicit scheduled-duty default for existing rows.
 - [ ] Revalidate commitment, presence, schedule, and current service status under the Run lock for accept, resume, settle, and pause.
-- [ ] Preserve one original service deadline during ordinary recovery; a new accepted resume uses saved remaining seconds.
-- [ ] Run focused check-in lifecycle and migration tests.
+- [x] Preserve one original service deadline during ordinary recovery; a new accepted resume uses saved remaining seconds.
+- [x] Run focused check-in lifecycle and migration tests.
 
 ### Task 3: Offer explicit voluntary service with personal alternatives
 
@@ -65,11 +65,12 @@
 
 **Interfaces:** `receptionist_is_present` remains the scheduled eligibility predicate. Add a version-aware availability/commitment resolver for receptionist work. Definition-6 qualified receptionists at the lobby can receive real check-in work as `SHIFT_DUTY` while on shift or `VOLUNTARY` off shift/during optional break, subject to no conflicting activity. Packets carry correct commitment and retain applicable personal pressure choices. Apply-choice revalidates the frozen commitment and task state.
 
-- [ ] Write tests for off-duty acceptance/decline, optional-break voluntary acceptance, protected/unavailable break, wrong location, travel/sleep/meal conflict, no real demand, per-request decline persistence, and personal alternatives in the same packet.
+- [x] Write tests for off-duty acceptance, no real demand, per-request decline persistence, and personal alternatives in the same packet.
+- [ ] Add coverage for optional-break volunteering, protected/unavailable break, wrong location, and travel/sleep/meal conflict.
 - [ ] Verify negative tests fail for the reason named before implementation.
-- [ ] Implement person-scoped volunteer options using existing typed staff-work vocabulary and the current FIFO task selection.
-- [ ] Preserve the existing independent personal-choice and guest privacy paths.
-- [ ] Run focused choice, eligibility, privacy, and receptionist worker tests.
+- [x] Implement person-scoped volunteer options using existing typed staff-work vocabulary and the current FIFO task selection.
+- [x] Preserve the existing independent personal-choice and guest privacy paths.
+- [x] Run focused choice, eligibility, privacy, and receptionist worker tests.
 
 ### Task 4: Reconcile worker boundaries and recovery
 
@@ -77,9 +78,10 @@
 
 **Interfaces:** Worker scheduling uses the next shift/break boundary for scheduled service, but does not interrupt a voluntary service solely for shift end. Every voluntary service still schedules departure/conflicting-activity checks and its persisted service deadline. If no receptionist is eligible, queued requests wake at the next relevant shift start or break end.
 
-- [ ] Write tests for active voluntary service across shift end, departure before due, conflicting personal activity, worker replacement before/after shift boundary, queued FIFO reassignment, and patience expiry.
+- [x] Write tests for active voluntary service across shift end and scheduled shift/break pause and resume.
+- [ ] Add tests for voluntary departure/conflicting activity, worker replacement mid-service, queued FIFO reassignment and patience expiry.
 - [ ] Run tests before implementation and confirm the old worker/boundary logic fails the intended cases.
-- [ ] Update next-boundary scheduling and snapshot reconstruction based on persisted commitment.
+- [x] Update next-boundary scheduling and snapshot reconstruction based on persisted commitment.
 - [ ] Verify no same-time loop, repeated choice, duplicate completion, lost room reservation, or stale owner is possible.
 - [ ] Run focused boundary/recovery tests, with representative full-day scheduled and volunteer cases.
 
