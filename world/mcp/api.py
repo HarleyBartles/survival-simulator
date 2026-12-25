@@ -150,9 +150,17 @@ class SimulationApi:
         )
 
     async def advance_run(self, run_id, idempotency_key):
+        return await self._submit_run_command(run_id, "advance", idempotency_key)
+
+    async def resolve_run(self, run_id, idempotency_key):
+        return await self._submit_run_command(run_id, "resolve", idempotency_key)
+
+    async def _submit_run_command(self, run_id, action, idempotency_key):
         headers = {"Idempotency-Key": idempotency_key}
         try:
-            return await self._request("POST", f"/api/runs/{run_id}/advance/", headers=headers, json={})
+            return await self._request(
+                "POST", f"/api/runs/{run_id}/{action}/", headers=headers, json={},
+            )
         except McpApiError as error:
             if error.code != "api_unavailable":
                 raise
@@ -164,6 +172,12 @@ class SimulationApi:
             except McpApiError:
                 return {"status": "unknown", "idempotency_key": idempotency_key,
                         "error": "submission_outcome_unknown"}
+            if receipt.get("kind") != action:
+                raise McpApiError(
+                    "idempotency_key_conflict",
+                    "Idempotency key is already used for a different Run command",
+                    409,
+                )
             return {**receipt, "reconciled": True}
 
     async def get_command(self, run_id, command_id):

@@ -195,6 +195,20 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             raise ToolError(str(error)) from error
 
     @server.tool()
+    async def resolve_run(run_id: int, idempotency_key: str) -> dict[str, Any]:
+        """Submit one provider-backed owner-choice resolution; does not select an option."""
+        if not 1 <= run_id <= MAX_ID or not 1 <= len(idempotency_key) <= 128:
+            raise ToolError("invalid_request: run_id and idempotency_key are required")
+        if idempotency_key.strip() != idempotency_key:
+            raise ToolError("invalid_request: idempotency_key cannot have leading or trailing spaces")
+        try:
+            receipt = await api.resolve_run(run_id, idempotency_key)
+            return _checked({"run_id": run_id, "complete": receipt.get("status") == "complete",
+                             **receipt})
+        except McpApiError as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool()
     async def get_command(run_id: int, command_id: UUID) -> dict[str, Any]:
         """Read one durable command status and its result only after completion."""
         if not 1 <= run_id <= MAX_ID:

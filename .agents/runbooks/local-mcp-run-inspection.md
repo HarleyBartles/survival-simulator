@@ -27,6 +27,7 @@ Launch `python -m world.mcp` from the worktree root. MCP startup validates the e
 - `get_person`: one person's situation, pressures, recent activities, and frozen available D1 options, if one exists. `decision_options_status` distinguishes options that are frozen from none frozen. `run_choice_boundary_available` reports a Run-level boundary signal; it does not identify a person or cause a provider call.
 - `get_history`: one Run event page or one person's event, activity, or decision page, at most 25 rows per request.
 - `advance_run`: submit one existing advance command with a stable idempotency key. A queued or running result is incomplete.
+- `resolve_run`: submit one provider-backed owner-choice resolution with a stable idempotency key. The API and Run worker select from the frozen eligible choice using the Run's configured provider; the MCP accepts no option, packet, action, or provider override. A queued or running result is incomplete.
 - `get_command`: read a durable command receipt and its result after completion.
 - `get_run_setup`: read the current supported v3 scenario, setup defaults and setting choices, plus provider options.
 - `create_run`: create a persisted v3 Run with the required stable idempotency key. Supply the supported guest count and optional setup/provider overrides. The returned receipt contains the real Run ID and effective persisted configuration. Creation does not start execution or invoke a provider.
@@ -36,7 +37,7 @@ Launch `python -m world.mcp` from the worktree root. MCP startup validates the e
 
 Lifecycle tools operate only on the configured registered worktree. They refuse to control a listener whose saved process identity does not match, and refuse to stop a process that has reused a recorded PID. Status can report an unmanaged listener but does not adopt it. If `start_app` encounters a wrong database identity or stale schema, it reports the failure and does not report the app ready. `stop_app` preserves the database volume and Run data. If `create_run` returns `unknown`, retain the same key and effective request. The adapter first reconciles by that key and only repeats the identical API POST under the database-backed idempotency contract. Never generate a new key to resolve an ambiguous response.
 
-If an advance POST times out, the adapter queries the durable receipt by the same idempotency key. If the lookup also cannot determine the result, it returns `status: unknown`; retry only with that same key. The application rejects a conflicting payload for a reused key.
+If an advance or resolve POST times out, the adapter queries the durable receipt by the same idempotency key and confirms its command kind before reporting reconciliation. If the lookup also cannot determine a matching receipt, it returns `status: unknown`; retry only with that same key. The application rejects a conflicting payload for a reused key.
 
 ## Stop and recovery
 
