@@ -19,7 +19,7 @@
 - A cook remains free to choose existing pressure-backed personal actions; employment alone never forces work.
 - A decline is durable for that cook and that order, and does not suppress another cook or that cook's later scheduled-duty eligibility.
 - New Run defaults are `meal_preparation_seconds=300` and `meal_eating_seconds=600`; both are positive, run-scoped sandbox inputs saved in SQL and `v3_configuration.effective_settings`.
-- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; new Runs use v3.
+- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; current first-hotel Runs use definition 6 and `v3.declared_hotel.v4`.
 - Hunger relief happens at the saved eating deadline, not when the person begins eating. A person in `EATING` retains their table and receives no new choice until eating settles.
 - Accepted preparation and eating deadlines survive worker replacement without reset or duplicate outcomes.
 
