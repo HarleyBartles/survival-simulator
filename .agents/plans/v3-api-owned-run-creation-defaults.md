@@ -62,10 +62,10 @@
 
 **Interfaces:** `V3RunCreateRequest` accepts partial start/settings and optional provider. UI state uses setup values for display, but submits only user-selected values that differ from or override the server defaults. A pending creation stores its idempotency key and exact intent in session storage; retrying the same intent reuses both, while changing intent creates a new key. Clear the pending item only after a definitive response or successful reconciliation.
 
-- [ ] Add client tests for an omitted-default request, explicit settings/provider overrides, same-intent retry after network failure, and a changed form producing a new key.
+- [ ] Add client tests for omitted-default requests, explicit settings/provider overrides, same-intent retry after network failure, changed form producing a new key, and setup parsing after the scenario version advances to 6.
 - [ ] Update UI creation to omit default scenario/start/provider/settings, including the API-owned guest-scaled table count and random seed selection.
 - [ ] Add `Idempotency-Key` to UI creation and retain the exact pending intent across ambiguous network failure.
-- [ ] Keep setup data for presenting available options and default field values; do not make the UI resolve effective API configuration.
+- [ ] Keep setup data for presenting available options and default field values; accept a non-empty scenario version without hard-coding the current version; do not make the UI resolve effective API configuration.
 - [ ] Run Vitest, frontend lint, and frontend build checks.
 
 ### Task 4: Align durable contracts and close out the slice
@@ -74,6 +74,7 @@
 
 - [ ] Amend ADR-0072 with API-owned defaults, normalized explicit intent fingerprints, replay across default changes, and legacy-hash compatibility.
 - [ ] Update the OpenAPI schema and generated/checked client contract to match optional request objects and fields.
+- [ ] Update the Stage 6 roadmap row to record merged receptionist volunteering PR #391 and leave its bounded live validation status explicit.
 - [ ] Verify persisted and returned effective configuration for API, UI, and MCP creation, including the current 300-second preparation and 600-second eating defaults.
 - [ ] Run focused API/MCP/UI checks, the full Django suite, Tools pytest, and required hosted checks on the exact final head.
 - [ ] Obtain fresh independent exact-head review, address findings, publish a draft PR, then make ready and merge only after all four required contexts pass.
