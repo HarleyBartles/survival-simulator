@@ -10,7 +10,7 @@ Expose six bounded tools:
 
 1. `list_runs` with bounded filters and pagination.
 2. `get_run` with Run identity, status, simulation time, revision, pending decisions, and a concise summary.
-3. `get_person` with that person's situation, pressures, activities, and available decisions.
+3. `get_person` with that person's situation, pressures, activities, available decisions, and their own pending or ignored housekeeping consent request, if they are an occupant. Do not expose another occupant's request or room state.
 4. `get_history` with bounded pagination over Run events or one person's causal history.
 5. `advance_run` to submit one existing advance command and return its command ID and actual queued status.
 6. `get_command` to read queued, running, complete, or failed status and the saved result when complete.
@@ -51,7 +51,7 @@ The MCP controls database, API, dispatcher, Run creation, provider-backed choice
 
 ## Acceptance
 
-- A configured local MCP client can inspect existing Runs, one person's current situation, and bounded Run or person history without starting a worker or provider.
+- A configured local MCP client can inspect existing Runs, one person's current situation and person-scoped room visit, and bounded Run or person history without starting a worker or provider.
 - Advancing one Run submits through the existing API and returns an honest queued receipt; a separate command lookup observes the eventual durable result across worker replacement.
 - Resolving a due owner choice submits through the existing API with no caller-selected option and returns an honest queued receipt; the durable command lookup observes its result after worker processing or replacement.
 - Repeating an advance after an ambiguous response does not enqueue duplicate work, and no output labels queued or running work as complete.

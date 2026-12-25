@@ -417,6 +417,7 @@ class McpServerToolTests(SimpleTestCase):
                     "location": "Room 1", "conditions": {}, "intention": None,
                     "intention_label": None, "needs": {"hunger": 0.3}, "activities": [],
                     "available_decisions": [], "decision_options_status": "frozen",
+                    "room_visit": {"visit_id": 19, "role": "occupant", "response": "pending"},
                     "active_sleep": None,
                 })
             return json_response(request, {
@@ -446,6 +447,9 @@ class McpServerToolTests(SimpleTestCase):
         self.assertEqual(person.structured_content["revision"], 2)
         self.assertIsNone(person.structured_content["active_sleep"])
         self.assertEqual(person.structured_content["decision_options_status"], "frozen")
+        self.assertEqual(person.structured_content["room_visit"], {
+            "visit_id": 19, "role": "occupant", "response": "pending",
+        })
         self.assertEqual([request.method for request in requests], ["GET", "GET"])
         self.assertTrue(all("/mcp-summary/" in request.url.path for request in requests))
 
