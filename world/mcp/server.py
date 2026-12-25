@@ -115,7 +115,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
 
     @server.tool()
     async def get_person(run_id: int, person_code: str) -> dict[str, Any]:
-        """Read one person's situation, pressures, activities, and frozen available decisions."""
+        """Read one person's situation, pressures, activities, decisions, and scoped room visit."""
         if not 1 <= run_id <= MAX_ID or not PERSON_CODE.fullmatch(person_code):
             raise ToolError("invalid_request: run_id or person_code is invalid")
         try:
@@ -136,6 +136,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             "available_decisions": person.get("available_decisions", []),
             "decision_options_status": person.get("decision_options_status", "none_frozen"),
             "run_choice_boundary_available": person.get("run_choice_boundary_available", False),
+            "room_visit": person.get("room_visit"),
             "active_sleep": person.get("active_sleep"),
         })
 

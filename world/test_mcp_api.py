@@ -4,7 +4,10 @@ from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 
-from world.models import Run, RunCommand, V3ChoiceRequest, V3SleepEpisode
+from world.models import (
+    Run, RunCommand, V3ChoiceRequest, V3HousekeepingConsent,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3SleepEpisode,
+)
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run
 
@@ -144,6 +147,51 @@ class BoundedRunListApiTests(TestCase):
             "kind": episode.kind, "status": episode.status, "selected_at": 100,
             "wake_due_at": 20_000, "wake_at": None, "wake_reason": "",
         })
+
+    def test_person_summary_exposes_only_the_persons_pending_room_visit(self):
+        guest = self.second.people.get(code="guest-001")
+        housekeeper = self.second.people.get(role="staff", job_code="housekeeper")
+        obligation = V3HousekeepingObligation.objects.create(
+            run=self.second, room=guest.location, due_at=200,
+            status=V3HousekeepingObligation.Status.CLAIMED, owner=housekeeper,
+            claimed_at=100,
+        )
+        visit = V3HousekeepingVisit.objects.create(
+            run=self.second, obligation=obligation, housekeeper=housekeeper,
+            route=[], started_at=100, arrived_at=120, access_deadline_at=180,
+            status=V3HousekeepingVisit.Status.ACCESS_PENDING,
+        )
+        V3HousekeepingConsent.objects.create(visit=visit, occupant=guest)
+
+        response = self.client.get(reverse("people:mcp-summary", args=[self.second.pk, guest.code]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["room_visit"], {
+            "visit_id": visit.pk,
+            "person_id": guest.pk,
+            "role": "occupant",
+            "room_id": guest.location.code,
+            "room": guest.location.name,
+            "status": V3HousekeepingVisit.Status.ACCESS_PENDING,
+            "response": V3HousekeepingConsent.Status.PENDING,
+            "requested_at": 120,
+            "deadline_at": 180,
+            "requester_name": housekeeper.name,
+        })
+
+        other_person = self.second.people.exclude(pk=guest.pk).first()
+        other_summary = self.client.get(
+            reverse("people:mcp-summary", args=[self.second.pk, other_person.code]),
+        )
+        self.assertIsNone(other_summary.json().get("room_visit"))
+
+        consent = V3HousekeepingConsent.objects.get(visit=visit, occupant=guest)
+        consent.status = V3HousekeepingConsent.Status.IGNORED
+        consent.save(update_fields=["status"])
+        ignored_summary = self.client.get(
+            reverse("people:mcp-summary", args=[self.second.pk, guest.code]),
+        )
+        self.assertEqual(ignored_summary.json()["room_visit"]["response"], "ignored")
 
     def test_person_summary_is_local_only(self):
         response = self.client.get(

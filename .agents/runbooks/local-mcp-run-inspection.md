@@ -24,7 +24,7 @@ Launch `python -m world.mcp` from the worktree root. MCP startup validates the e
 
 - `list_runs`: concise newest-first bounded filters and `before_id` cursor, at most 50 rows.
 - `get_run`: concise status, simulation time, revision, pending decisions, and bounded current summary.
-- `get_person`: one person's situation, pressures, recent activities, and frozen available D1 options, if one exists. `decision_options_status` distinguishes options that are frozen from none frozen. `run_choice_boundary_available` reports a Run-level boundary signal; it does not identify a person or cause a provider call.
+- `get_person`: one person's situation, pressures, recent activities, frozen available D1 options, if one exists, and a room visit only when that person is the occupant with pending or ignored housekeeping consent. Other occupants' requests and room state are not included. `decision_options_status` distinguishes options that are frozen from none frozen. `run_choice_boundary_available` reports a Run-level boundary signal; it does not identify a person or cause a provider call.
 - `get_history`: one Run event page or one person's event, activity, or decision page, at most 25 rows per request.
 - `advance_run`: submit one existing advance command with a stable idempotency key. A queued or running result is incomplete.
 - `resolve_run`: submit one provider-backed owner-choice resolution with a stable idempotency key. The API and Run worker select from the frozen eligible choice using the Run's configured provider; the MCP accepts no option, packet, action, or provider override. A queued or running result is incomplete.
