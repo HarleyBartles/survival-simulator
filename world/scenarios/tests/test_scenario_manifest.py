@@ -141,10 +141,45 @@ class ScenarioManifestApiTests(TestCase):
 
         self.assertTrue(helper(definition_three))
         self.assertTrue(helper(definition_four))
+        self.assertTrue(helper(Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
+            },
+        )))
         self.assertFalse(helper(definition_two))
         self.assertFalse(helper(unversioned))
         self.assertFalse(helper(historical_v2))
         self.assertFalse(helper(other_scenario))
+
+    def test_off_duty_reception_volunteer_is_only_enabled_for_definition_six_ruleset_four(self):
+        helper = getattr(scenario_manifest, "run_supports_off_duty_reception_volunteer", None)
+        self.assertTrue(callable(helper))
+        definition_six = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v4",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
+            },
+        )
+        definition_five = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v3",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "5",
+            },
+        )
+        wrong_ruleset = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v3",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
+            },
+        )
+
+        self.assertTrue(helper(definition_six))
+        self.assertFalse(helper(definition_five))
+        self.assertFalse(helper(wrong_ruleset))
 
     def test_off_duty_cook_volunteer_supports_v2_and_v3_rulesets(self):
         helper = getattr(scenario_manifest, "run_supports_off_duty_cook_volunteer", None)
@@ -181,6 +216,14 @@ class ScenarioManifestApiTests(TestCase):
         self.assertFalse(helper(old_ruleset))
         self.assertTrue(helper(new_ruleset))
         self.assertTrue(helper(current_ruleset))
+        version_four = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v4",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
+            },
+        )
+        self.assertTrue(helper(version_four))
         self.assertFalse(helper(other_scenario))
 
     def test_mismatched_manifest_fails_readback_instead_of_being_reinferred(self):

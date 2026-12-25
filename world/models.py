@@ -276,6 +276,10 @@ class V3GuestCheckIn(models.Model):
         COMPLETE = "complete", "Checked in"
         EXPIRED = "expired", "Request expired"
 
+    class ServiceCommitment(models.TextChoices):
+        SHIFT_DUTY = "shift_duty", "Scheduled shift duty"
+        VOLUNTARY = "voluntary", "Voluntary help"
+
     run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_guest_checkins")
     guest = models.ForeignKey("Person", on_delete=models.PROTECT, related_name="v3_guest_checkins")
     request_order = models.PositiveBigIntegerField()
@@ -285,6 +289,10 @@ class V3GuestCheckIn(models.Model):
     receptionist = models.ForeignKey(
         "Person", on_delete=models.PROTECT, null=True, blank=True,
         related_name="v3_owned_checkins",
+    )
+    service_commitment = models.CharField(
+        max_length=16, choices=ServiceCommitment.choices,
+        default=ServiceCommitment.SHIFT_DUTY,
     )
     reserved_room = models.ForeignKey(
         "Location", on_delete=models.PROTECT, null=True, blank=True,

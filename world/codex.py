@@ -2795,11 +2795,14 @@ class DecisionPacket(TypedModel):
                         raise ValueError("only unowned available work can be accepted")
                     expected_commitment = (
                         StaffWorkCommitmentName.SHIFT_DUTY
-                        if (self.person.staff_profile.duty_state in
-                        (StaffDutyStateName.ON_SHIFT, StaffDutyStateName.BREAK_AVAILABLE)
-                             or option.rostered_meal_window_duty)
+                        if (self.person.staff_profile.duty_state == StaffDutyStateName.ON_SHIFT
+                            or (self.person.staff_profile.duty_state == StaffDutyStateName.BREAK_AVAILABLE
+                                and not definition.allow_off_shift_volunteer)
+                            or option.rostered_meal_window_duty)
                         else StaffWorkCommitmentName.VOLUNTARY
-                        if self.person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                        if (self.person.staff_profile.duty_state == StaffDutyStateName.OFF_SHIFT
+                            or (self.person.staff_profile.duty_state == StaffDutyStateName.BREAK_AVAILABLE
+                                and definition.allow_off_shift_volunteer))
                         else None
                     )
                     if expected_commitment is None or option.commitment != expected_commitment:

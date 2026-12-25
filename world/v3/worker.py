@@ -173,12 +173,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         cook_boundary = next_cook_work_boundary(run)
         if cook_boundary is not None:
             next_due = min([due for due in (next_due, cook_boundary) if due is not None])
-    for status, patience_deadline, service_due_at, travel_due_at, receptionist_id in (
+    for status, patience_deadline, service_due_at, travel_due_at, receptionist_id, commitment in (
         run.v3_guest_checkins.filter(
             status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
                         V3GuestCheckIn.Status.PAUSED, V3GuestCheckIn.Status.TRAVELLING),
         ).values_list("status", "patience_deadline", "service_due_at", "travel_due_at",
-                      "receptionist_id")
+                      "receptionist_id", "service_commitment")
     ):
         if status == V3GuestCheckIn.Status.WAITING:
             due = patience_deadline
@@ -193,7 +193,8 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
             schedule, duty, remaining = staff_duty_context(
                 receptionist.staff_schedule_code, run.simulation_time,
             )
-            if duty != StaffDutyStateName.OFF_SHIFT and remaining:
+            voluntary = commitment == V3GuestCheckIn.ServiceCommitment.VOLUNTARY
+            if not voluntary and duty != StaffDutyStateName.OFF_SHIFT and remaining:
                 shift_end = run.simulation_time + remaining
                 due = min(due, shift_end)
                 if duty == StaffDutyStateName.ON_SHIFT:
@@ -211,7 +212,10 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).exists() and not run.v3_guest_checkins.filter(
             status=V3GuestCheckIn.Status.SERVICING,
     ).exists():
-        from world.codex import StaffDutyStateName, next_staff_shift_start, staff_duty_context
+        from world.codex import (
+            StaffDutyStateName, StaffScheduleName, STAFF_SCHEDULE_DEFINITIONS,
+            next_staff_shift_start, staff_duty_context,
+        )
         for receptionist in run.people.filter(job_code="receptionist").only(
                 "staff_schedule_code"):
             _, duty, _ = staff_duty_context(receptionist.staff_schedule_code, run.simulation_time)
@@ -220,6 +224,16 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
                     receptionist.staff_schedule_code, run.simulation_time,
                 )
                 next_due = min([value for value in (next_due, shift_start)
+                                if value is not None])
+            elif duty == StaffDutyStateName.BREAK_AVAILABLE:
+                schedule = STAFF_SCHEDULE_DEFINITIONS[
+                    StaffScheduleName(receptionist.staff_schedule_code)
+                ]
+                break_end = (run.simulation_time - run.simulation_time % 86_400
+                             + schedule.break_end_seconds)
+                if break_end <= run.simulation_time:
+                    break_end += 86_400
+                next_due = min([value for value in (next_due, break_end)
                                 if value is not None])
     housekeeping_due = [
         V3HousekeepingVisit.objects.filter(
@@ -549,10 +563,29 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id,
                                       fencing_generation=fencing_generation)
                 if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
-    _, checkin, result = apply_receptionist_checkin_choice(
-        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
-        command_id=command_id,
-    )
+    selected_id = resolved.answer["answer"]["option_id"]
+    selected = next((option for option in resolved.packet.get("options", ())
+                     if option.get("id") == selected_id), None)
+    if (selected is not None and selected.get("kind") == "task"
+            and selected.get("task_code") == "reception_service"):
+        _, checkin, result = apply_receptionist_checkin_choice(
+            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+            command_id=command_id,
+        )
+    elif selected is not None and selected.get("kind") == "sleep_choice":
+        from world.v3.sleep import apply_sleep_choice
+        _, _, result = apply_sleep_choice(
+            resolved.pk, owner_id=owner_id, generation=fencing_generation,
+            command_id=command_id,
+        )
+        checkin = None
+    else:
+        from world.v3.choices import apply_guest_choice
+        _, _, result = apply_guest_choice(
+            resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+            command_id=command_id,
+        )
+        checkin = None
     if runtime is None or runtime.invalidated or runtime.env.now != run.simulation_time:
         runtime = runtime_from_sql_snapshot(
             run.pk, owner_id=owner_id, fencing_generation=fencing_generation,

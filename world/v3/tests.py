@@ -98,12 +98,170 @@ class V3ThirstArithmeticTests(TestCase):
 
 
 class V3RunCreationTests(TestCase):
-    def test_default_definition_five_persists_versioned_daily_meal_windows(self):
+    def test_optional_break_receptionist_can_only_accept_as_volunteer(self):
+        from world.codex import StaffDutyStateName, staff_duty_context
+        from world.v3.checkin import receptionist_service_commitment, request_checkin
+        from world.v3.choices import (
+            apply_receptionist_checkin_choice, freeze_receptionist_checkin_choice,
+        )
+
+        run = _create_run(
+            HotelStart("first_hotel", 50_400, 1, 4, 1), HotelSettings(seed=8244),
+        )
+        receptionist = run.people.get(code="receptionist-002")
+        self.assertEqual(staff_duty_context(
+            receptionist.staff_schedule_code, run.simulation_time,
+        )[1], StaffDutyStateName.BREAK_AVAILABLE)
+        self.assertEqual(receptionist_service_commitment(
+            run, receptionist, run.simulation_time,
+        ), V3GuestCheckIn.ServiceCommitment.VOLUNTARY)
+        guest = run.people.get(code="guest-001")
+        V3GuestRoomAssignment.objects.filter(person=guest).delete()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        V3ScheduledGuestArrival.objects.create(
+            run=run, person=guest, guest_code="guest-break-volunteer", arrival_order=1,
+            due_at=run.simulation_time, arrived_at=run.simulation_time,
+            status=V3ScheduledGuestArrival.Status.ARRIVED, profile={},
+        )
+        request_checkin(run, guest, run.simulation_time)
+        choice = freeze_receptionist_checkin_choice(run.pk, receptionist.pk)
+        accept_option = next(option for option in choice.packet["options"]
+                             if option["id"].startswith("accept-checkin:"))
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {
+            "request_id": choice.packet["request_id"],
+            "option_id": accept_option["id"], "provider": "scripted",
+        }}
+        choice.save(update_fields=["status", "answer"])
+        _, service, _ = apply_receptionist_checkin_choice(choice.pk)
+        self.assertEqual(service.service_commitment,
+                         V3GuestCheckIn.ServiceCommitment.VOLUNTARY)
+
+    def test_voluntary_reception_service_completes_after_worker_replacement(self):
+        from world.v3.checkin import request_checkin
+        from world.v3.choices import (
+            apply_receptionist_checkin_choice, freeze_receptionist_checkin_choice,
+        )
+
+        run = _create_run(
+            HotelStart("first_hotel", 64_800, 1, 4, 1), HotelSettings(seed=8246),
+        )
+        guest = run.people.get(code="guest-001")
+        V3GuestRoomAssignment.objects.filter(person=guest).delete()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        V3ScheduledGuestArrival.objects.create(
+            run=run, person=guest, guest_code="guest-worker-recovery", arrival_order=1,
+            due_at=run.simulation_time, arrived_at=run.simulation_time,
+            status=V3ScheduledGuestArrival.Status.ARRIVED, profile={},
+        )
+        request_checkin(run, guest, run.simulation_time)
+        receptionist = run.people.get(code="receptionist-001")
+        choice = freeze_receptionist_checkin_choice(run.pk, receptionist.pk)
+        accept_option = next(option for option in choice.packet["options"]
+                             if option["id"].startswith("accept-checkin:"))
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {
+            "request_id": choice.packet["request_id"],
+            "option_id": accept_option["id"], "provider": "scripted",
+        }}
+        choice.save(update_fields=["status", "answer"])
+        _, service, _ = apply_receptionist_checkin_choice(choice.pk)
+        due_at = service.service_due_at
+        commitment = service.service_commitment
+
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="voluntary-checkin-worker-recovery",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        replacement = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(replacement.run_once())
+        finally:
+            replacement.close()
+
+        service.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(service.service_commitment, commitment)
+        self.assertEqual(service.status, V3GuestCheckIn.Status.TRAVELLING)
+        self.assertEqual(service.remaining_service_seconds, 0)
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result["simulation_time"], due_at)
+        self.assertEqual(V3GuestRoomAssignment.objects.filter(person=guest).count(), 1)
+        self.assertEqual(WorldEvent.objects.filter(
+            run=run, kind="v3.guest.checkin_completed", person_id=guest.pk,
+            simulation_time=due_at,
+        ).count(), 1)
+
+    def test_voluntary_reception_service_pauses_before_departure_and_keeps_remaining_time(self):
+        from world.v3.checkin import (
+            accept_checkin, pause_reception_service_before_departure,
+            request_checkin,
+        )
+        from world.scenarios.manifest import run_supports_off_duty_reception_volunteer
+
+        run = _create_run(
+            HotelStart("first_hotel", 64_800, 1, 4, 1), HotelSettings(seed=8245),
+        )
+        guest = run.people.get(code="guest-001")
+        V3GuestRoomAssignment.objects.filter(person=guest).delete()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        V3ScheduledGuestArrival.objects.create(
+            run=run, person=guest, guest_code="guest-998", arrival_order=1,
+            due_at=run.simulation_time, arrived_at=run.simulation_time,
+            status=V3ScheduledGuestArrival.Status.ARRIVED, profile={},
+        )
+        checkin = request_checkin(run, guest, run.simulation_time)
+        receptionist = run.people.get(code="receptionist-001")
+        self.assertTrue(run_supports_off_duty_reception_volunteer(run))
+        checkin = accept_checkin(
+            run, receptionist, checkin, run.simulation_time,
+            commitment=V3GuestCheckIn.ServiceCommitment.VOLUNTARY,
+        )
+
+        pause_reception_service_before_departure(run, receptionist, 64_860)
+        checkin.refresh_from_db()
+        self.assertEqual(checkin.status, V3GuestCheckIn.Status.PAUSED)
+        self.assertEqual(checkin.remaining_service_seconds, 240)
+        self.assertEqual(checkin.service_commitment,
+                         V3GuestCheckIn.ServiceCommitment.VOLUNTARY)
+
+    def test_reception_volunteer_packet_keeps_due_personal_choice(self):
+        from world.v3.checkin import request_checkin
+        from world.v3.choices import freeze_receptionist_checkin_choice
+
+        run = _create_run(
+            HotelStart("first_hotel", 64_800, 1, 4, 1), HotelSettings(seed=8243),
+        )
+        guest = run.people.get(code="guest-001")
+        V3GuestRoomAssignment.objects.filter(person=guest).delete()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        V3ScheduledGuestArrival.objects.create(
+            run=run, person=guest, guest_code="guest-999", arrival_order=1,
+            due_at=run.simulation_time, arrived_at=run.simulation_time,
+            status=V3ScheduledGuestArrival.Status.ARRIVED, profile={},
+        )
+        request_checkin(run, guest, run.simulation_time)
+        receptionist = run.people.get(code="receptionist-001")
+        receptionist.hunger = receptionist.hunger_tolerance
+        receptionist.save(update_fields=["hunger"])
+
+        choice = freeze_receptionist_checkin_choice(run.pk, receptionist.pk)
+        kinds = {option["kind"] for option in choice.packet["options"]}
+        ids = {option["id"] for option in choice.packet["options"]}
+        self.assertIn("pressure_deferral", kinds)
+        self.assertTrue(any(option_id.startswith("accept-checkin:") for option_id in ids))
+
+    def test_default_definition_six_persists_versioned_daily_meal_windows_and_volunteer_ruleset(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "5")
+        self.assertEqual(run.scenario_manifest["definition_version"], "6")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v4")
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
@@ -115,6 +273,77 @@ class V3RunCreationTests(TestCase):
         self.assertEqual(run.schedule["meal_windows"]["dinner"], {
             "start_seconds": 64_800, "end_seconds": 72_000,
         })
+
+    def test_definition_five_keeps_saved_scheduled_only_reception_semantics(self):
+        run = _create_run(
+            HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8241),
+            scenario_definition_version="5",
+        )
+
+        self.assertEqual(run.scenario_manifest["definition_version"], "5")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v3")
+
+
+    def test_off_duty_receptionist_can_volunteer_and_finish_after_shift_end(self):
+        from world.v3.checkin import (
+            receptionist_service_commitment, request_checkin,
+        )
+        from world.v3.choices import (
+            apply_receptionist_checkin_choice, eligible_receptionists_for_checkin,
+            freeze_receptionist_checkin_choice,
+        )
+        from world.v3.worker import advance_one
+
+        run = _create_run(
+            HotelStart("first_hotel", 64_800, 1, 4, 1), HotelSettings(seed=8242),
+        )
+        guest = run.people.get(code="guest-001")
+        V3GuestRoomAssignment.objects.filter(person=guest).delete()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        V3ScheduledGuestArrival.objects.create(
+            run=run, person=guest, guest_code="guest-999", arrival_order=1,
+            due_at=run.simulation_time, arrived_at=run.simulation_time,
+            status=V3ScheduledGuestArrival.Status.ARRIVED, profile={},
+        )
+        request = request_checkin(run, guest, run.simulation_time)
+        receptionist = run.people.get(code="receptionist-001")
+        self.assertEqual(receptionist_service_commitment(
+            run, receptionist, run.simulation_time,
+        ), V3GuestCheckIn.ServiceCommitment.VOLUNTARY)
+        self.assertIn(receptionist, eligible_receptionists_for_checkin(run))
+
+        choice = freeze_receptionist_checkin_choice(run.pk, receptionist.pk)
+        accept_option = next(option for option in choice.packet["options"]
+                             if option["id"].startswith("accept-checkin:"))
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {
+            "request_id": choice.packet["request_id"],
+            "option_id": accept_option["id"], "provider": "scripted",
+        }}
+        choice.save(update_fields=["status", "answer"])
+        _, service, _ = apply_receptionist_checkin_choice(choice.pk)
+        self.assertEqual(service.service_commitment,
+                         V3GuestCheckIn.ServiceCommitment.VOLUNTARY)
+        self.assertEqual(service.service_due_at, 65_100)
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="off-duty-reception-cross-shift",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            _, result = advance_one(
+                Run.objects.get(pk=run.pk), runtime=None, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+            service.refresh_from_db()
+            self.assertEqual(result["simulation_time"], 65_100)
+            self.assertEqual(service.status, V3GuestCheckIn.Status.TRAVELLING)
+        finally:
+            release_run_lease(run.pk, owner, generation)
+        self.assertEqual(V3GuestRoomAssignment.objects.filter(person=guest).count(), 1)
 
     def test_definition_three_persists_frozen_arrivals_after_the_run_start(self):
         start = HotelStart("first_hotel", 70_000, 4, 4, 1)
@@ -146,12 +375,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_five_persists_staggered_solo_arrivals(self):
+    def test_default_definition_six_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "5")
+        self.assertEqual(run.scenario_manifest["definition_version"], "6")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -169,17 +398,17 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v5"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v6"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_five_keeps_single_guest_in_house(self):
+    def test_default_definition_six_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "5")
+        self.assertEqual(run.scenario_manifest["definition_version"], "6")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
@@ -1837,8 +2066,9 @@ class V3WaterJourneyTests(TransactionTestCase):
         run = create_run(
             HotelStart("first_hotel", 20 * 3600, 1, 4, 1),
             HotelSettings(meal_preparation_seconds=300, meal_eating_seconds=600, seed=6194),
-            scenario_definition_version="5",
+            scenario_definition_version="6",
         )
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v4")
         guest = run.people.get(role=Person.Role.GUEST)
         guest.location = run.locations.get(code="restaurant")
         guest.hunger = Decimal("0.700")
@@ -4078,14 +4308,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "5",
+            "definition_version": "6",
         })
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v3")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v4")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 12)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)

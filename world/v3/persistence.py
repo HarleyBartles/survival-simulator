@@ -234,12 +234,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5"}
+        and preset.version in {"3", "4", "5", "6"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -281,7 +281,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version == "5" else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -289,7 +289,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset="v3.declared_hotel.v3",
+        bootstrap_ruleset=("v3.declared_hotel.v4" if checkin_enabled and preset.version == "6"
+                           else "v3.declared_hotel.v3"),
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
     thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
@@ -450,7 +451,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") == "5":
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6"}:
         _seed_initial_meal_schedule_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
@@ -748,7 +749,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 arrival.save(update_fields=["next_checkin_prompt_at"])
             from world.v3.checkin import (
                 arrive_in_room, expire_checkin_wait, pause_checkin,
-                receptionist_is_present, settle_checkin_service,
+                receptionist_is_present, receptionist_is_at_lobby_and_able,
+                settle_checkin_service,
             )
             settled_checkins = []
             due_checkins = list(V3GuestCheckIn.objects.select_for_update().filter(
@@ -773,7 +775,9 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 elif checkin.service_due_at == at:
                     settle_checkin_service(run, checkin, at)
                     settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
-                elif not receptionist_is_present(checkin.receptionist, at):
+                elif (checkin.service_commitment
+                      != V3GuestCheckIn.ServiceCommitment.VOLUNTARY
+                      and not receptionist_is_present(checkin.receptionist, at)):
                     from world.codex import StaffDutyStateName, staff_duty_context
                     _, duty, _ = staff_duty_context(
                         checkin.receptionist.staff_schedule_code, at,
@@ -783,6 +787,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                         reason=("shift_ended" if duty == StaffDutyStateName.OFF_SHIFT
                                 else "break_started"),
                     )
+                    settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
+                elif (checkin.service_commitment
+                      == V3GuestCheckIn.ServiceCommitment.VOLUNTARY
+                      and not receptionist_is_at_lobby_and_able(checkin.receptionist)):
+                    pause_checkin(run, checkin, at, reason="receptionist_departed")
                     settled_checkins.append({"checkin_id": checkin.pk, "status": checkin.status})
             from world.v3.housekeeping import (
                 arrive_at_room,

@@ -1,4 +1,4 @@
-"""Definition-5 v3 restaurant service-window contract."""
+"""Definition-5/6 v3 restaurant service-window contract."""
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
@@ -43,7 +43,7 @@ MAX_MEAL_SERVICE_WAIT_SECONDS = 60 * 60
 
 
 def resolve_v3_meal_windows(windows=None):
-    """Return a strict JSON-ready definition-5 schedule snapshot."""
+    """Return a strict JSON-ready definition-5/6 schedule snapshot."""
     try:
         return V3MealServiceWindows.model_validate(
             DEFAULT_V3_MEAL_WINDOWS if windows is None else windows,
@@ -53,8 +53,8 @@ def resolve_v3_meal_windows(windows=None):
 
 
 def meal_windows_for_run(run):
-    """Return persisted definition-5 windows, leaving historical Runs unchanged."""
-    if (run is None or (run.scenario_manifest or {}).get("definition_version") != "5"):
+    """Return persisted definition-5/6 windows, leaving historical Runs unchanged."""
+    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6"}):
         return None
     settings = (run.v3_configuration or {}).get("effective_settings", {})
     windows = settings.get("meal_service_windows")

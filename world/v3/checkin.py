@@ -81,10 +81,66 @@ def receptionist_is_present(receptionist: Person, at: int) -> bool:
     ).exists()
 
 
-def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: int) -> V3GuestCheckIn:
+def receptionist_is_at_lobby_and_able(receptionist: Person) -> bool:
+    """Whether a receptionist is physically at the desk without a conflicting activity."""
+    if (receptionist.role != Person.Role.STAFF
+            or receptionist.job_code != StaffJobName.RECEPTIONIST.value
+            or receptionist.location.code != "lobby"):
+        return False
+    if V3WaterJourney.objects.filter(
+            run=receptionist.run, active_person=receptionist,
+            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).exists():
+        return False
+    if V3SleepEpisode.objects.filter(
+            run=receptionist.run, active_person=receptionist,
+            status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
+    ).exists():
+        return False
+    if V3RestaurantOrder.objects.filter(
+            run=receptionist.run, person=receptionist,
+            status__in=(V3RestaurantOrder.Status.TRAVELLING,
+                        V3RestaurantOrder.Status.WAIT_CHOICE,
+                        V3RestaurantOrder.Status.WAITING,
+                        V3RestaurantOrder.Status.SEATED,
+                        V3RestaurantOrder.Status.PREPARING,
+                        V3RestaurantOrder.Status.READY,
+                        V3RestaurantOrder.Status.EATING,
+                        V3RestaurantOrder.Status.RETURNING),
+    ).exists():
+        return False
+    from world.models import V3MealServiceWait
+    return not V3MealServiceWait.objects.filter(
+        run=receptionist.run, person=receptionist,
+        status__in=(V3MealServiceWait.Status.TRAVELLING,
+                    V3MealServiceWait.Status.WAITING),
+    ).exists()
+
+
+def receptionist_service_commitment(run: Run, receptionist: Person, at: int):
+    """Return scheduled duty or explicit-volunteer eligibility for real queued work."""
+    from world.scenarios.manifest import run_supports_off_duty_reception_volunteer
+
+    if receptionist.run_id != run.pk or not receptionist_is_at_lobby_and_able(receptionist):
+        return None
+    _, duty, _ = staff_duty_context(receptionist.staff_schedule_code, at)
+    if duty == StaffDutyStateName.ON_SHIFT:
+        return V3GuestCheckIn.ServiceCommitment.SHIFT_DUTY
+    if (duty in (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT)
+            and run_supports_off_duty_reception_volunteer(run)):
+        return V3GuestCheckIn.ServiceCommitment.VOLUNTARY
+    return None
+
+
+def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: int,
+                   *, commitment=None) -> V3GuestCheckIn:
     """Reserve a ready room and start service after a Receptionist's choice."""
-    if not receptionist_is_present(receptionist, at):
+    available_commitment = receptionist_service_commitment(run, receptionist, at)
+    commitment = commitment or available_commitment
+    if available_commitment is None:
         raise CheckInRuleError("Receptionist must be on shift and at the lobby")
+    if commitment != available_commitment:
+        raise CheckInRuleError("Receptionist commitment is unavailable")
     if V3GuestCheckIn.objects.filter(
         run=run, status=V3GuestCheckIn.Status.SERVICING,
     ).exclude(pk=checkin.pk).exists():
@@ -110,17 +166,21 @@ def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: 
         raise CheckInRuleError("no ready room is available")
     checkin.reserved_room = room
     checkin.receptionist = receptionist
+    checkin.service_commitment = commitment
     checkin.status = V3GuestCheckIn.Status.SERVICING
     checkin.service_started_at = checkin.service_started_at or at
     checkin.service_due_at = at + checkin.remaining_service_seconds
     checkin.save(update_fields=[
-        "reserved_room", "receptionist", "status", "service_started_at", "service_due_at",
+        "reserved_room", "receptionist", "service_commitment", "status",
+        "service_started_at", "service_due_at",
     ])
     append_event(
         run, "v3.guest.checkin_service_started", at=at,
         person_id=checkin.guest_id,
         actors=(receptionist.code, checkin.guest.code), location_id=receptionist.location_id,
-        payload={"checkin_id": checkin.pk, "remaining_service_seconds": checkin.remaining_service_seconds},
+        payload={"checkin_id": checkin.pk,
+                 "remaining_service_seconds": checkin.remaining_service_seconds,
+                 "commitment": commitment},
     )
     return checkin
 
@@ -175,7 +235,11 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
             or checkin.service_due_at != at or checkin.receptionist_id is None):
         raise CheckInRuleError("check-in service is not due")
     receptionist = checkin.receptionist
-    attended_at_completion = receptionist_is_present(receptionist, at)
+    attended_at_completion = (
+        receptionist_is_at_lobby_and_able(receptionist)
+        if checkin.service_commitment == V3GuestCheckIn.ServiceCommitment.VOLUNTARY
+        else receptionist_is_present(receptionist, at)
+    )
     if not attended_at_completion and receptionist.location.code == "lobby" and at > 0:
         schedule, current_duty, _ = staff_duty_context(receptionist.staff_schedule_code, at)
         _, previous_duty, previous_remaining = staff_duty_context(
@@ -194,7 +258,7 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
     if room is None:
         raise CheckInRuleError("active check-in has no reserved room")
     schedule_fact = None
-    if run.scenario_manifest.get("definition_version") == "5":
+    if run.scenario_manifest.get("definition_version") in {"5", "6"}:
         schedule_fact = Evidence.objects.filter(
             run=run, owner=receptionist,
             subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",
@@ -222,7 +286,7 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
         source="v3.guest.checkin_completed",
         learned_at=at, effective_at=at, event=event,
     )
-    if run.scenario_manifest.get("definition_version") == "5":
+    if run.scenario_manifest.get("definition_version") in {"5", "6"}:
         Evidence.objects.create(
             run=run, owner=checkin.guest,
             subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",

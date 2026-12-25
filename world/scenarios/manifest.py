@@ -59,25 +59,25 @@ def run_supports_first_hotel_hydration(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"2", "3", "4", "5"})
+            and manifest["definition_version"] in {"2", "3", "4", "5", "6"})
 
 
 def run_supports_first_hotel_checkin(run) -> bool:
-    """Enable scheduled arrivals for first-hotel definitions 3, 4, and 5."""
+    """Enable scheduled arrivals for first-hotel definitions 3 through 6."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"3", "4", "5"})
+            and manifest["definition_version"] in {"3", "4", "5", "6"})
 
 
 def run_supports_first_hotel_meal_windows(run) -> bool:
-    """Enable daily standard-meal service only for first-hotel definition 5."""
+    """Enable daily standard-meal service for first-hotel definitions 5 and 6."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] == "5")
+            and manifest["definition_version"] in {"5", "6"})
 
 
 def run_supports_off_duty_cook_volunteer(run) -> bool:
@@ -86,4 +86,15 @@ def run_supports_off_duty_cook_volunteer(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and run.bootstrap_ruleset in {"v3.declared_hotel.v2", "v3.declared_hotel.v3"})
+            and run.bootstrap_ruleset in {"v3.declared_hotel.v2", "v3.declared_hotel.v3",
+                                          "v3.declared_hotel.v4"})
+
+
+def run_supports_off_duty_reception_volunteer(run) -> bool:
+    manifest = scenario_manifest_payload(run)
+    return bool(
+        manifest is not None and run.execution_version == "v3"
+        and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
+        and manifest["definition_version"] == "6"
+        and run.bootstrap_ruleset == "v3.declared_hotel.v4"
+    )

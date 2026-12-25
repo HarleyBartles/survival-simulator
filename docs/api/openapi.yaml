@@ -806,7 +806,7 @@ components:
           properties:
             code: { type: string, const: first_hotel }
             label: { type: string, const: First hotel }
-            version: { type: string, const: '5' }
+            version: { type: string, const: '6' }
           additionalProperties: false
         start:
           type: object
