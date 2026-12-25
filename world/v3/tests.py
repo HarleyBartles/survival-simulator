@@ -2151,10 +2151,12 @@ class V3WaterJourneyTests(TransactionTestCase):
         choice.answer = {"answer": {"option_id": f"consume:{order.pk}"}}
         choice.save(update_fields=["status", "answer"])
 
-        apply_ready_meal_choice(choice.pk)
+        _, _, receipt = apply_ready_meal_choice(choice.pk)
 
         order.refresh_from_db()
         guest.refresh_from_db()
+        self.assertEqual(receipt["consumed_order_id"], order.pk)
+        self.assertNotIn("eating_order_id", receipt)
         self.assertEqual(order.status, V3RestaurantOrder.Status.SERVED)
         self.assertIsNone(order.eating_due_at)
         self.assertEqual(order.meal_outcome, "consumed")
@@ -5233,10 +5235,12 @@ class V3RestaurantTests(TestCase):
         choice.answer = {"answer": {"option_id": f"consume:{self.first.pk}"}}
         choice.save(update_fields=["status", "answer"])
 
-        apply_ready_meal_choice(choice.pk)
+        _, _, receipt = apply_ready_meal_choice(choice.pk)
 
         self.first.refresh_from_db()
         guest.refresh_from_db()
+        self.assertEqual(receipt["eating_order_id"], self.first.pk)
+        self.assertNotIn("consumed_order_id", receipt)
         self.assertEqual(self.first.status, V3RestaurantOrder.Status.EATING)
         self.assertEqual(guest.hunger, Decimal("0.700"))
         self.waiter.patience_deadline = self.first.eating_due_at + 100

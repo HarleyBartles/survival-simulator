@@ -104,6 +104,7 @@
 - [x] Verify migrations with `python tools/run.py worktree-python -- manage.py makemigrations --check --dry-run`.
 - [x] Run focused tests, Django's complete suite with four workers, Tools pytest, frontend lint/build, and Vitest where affected.
 - [x] Add typed MCP `resolve_run` command submission so an agent can resolve the API-reported owner-choice boundary through the Run's configured provider without supplying an option; use durable command idempotency and status receipts.
+- [x] Keep ready-meal command receipts phase-specific: report `eating_order_id` when a timed meal starts, and reserve `consumed_order_id` for immediate consumption.
 - [ ] Create a bounded scripted Run with the new defaults and an off-duty cook volunteer; preserve Run 1 and inspect the new Run's accepted preparation, timed eating, deadline, and worker replacement outcome.
 - [ ] Obtain a fresh independent review of the exact final diff, fix findings, publish a draft PR, and require all four hosted contexts green on the same head before ready/merge.
 
