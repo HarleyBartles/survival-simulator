@@ -366,7 +366,7 @@ class McpServerToolTests(SimpleTestCase):
 
         self.assertEqual(names, {
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
-            "get_run_setup", "create_run",
+            "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
 
     async def test_inspection_tools_use_only_bounded_get_routes(self):
@@ -448,7 +448,7 @@ class McpServerToolTests(SimpleTestCase):
         self.assertEqual(result.structured_content["runs"][0]["id"], 7)
         self.assertNotIn("schedule", result.structured_content["runs"][0])
 
-    async def test_server_exposes_eight_bounded_tools_and_queued_stays_queued(self):
+    async def test_server_exposes_eleven_bounded_tools_and_queued_stays_queued(self):
         def handler(request):
             if request.method == "POST" and request.url.path.endswith("/advance/"):
                 return json_response(request, {
@@ -471,7 +471,7 @@ class McpServerToolTests(SimpleTestCase):
 
         self.assertEqual(names, {
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
-            "get_run_setup", "create_run",
+            "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
         self.assertEqual(result.structured_content["status"], "queued")
         self.assertEqual(result.structured_content["run_id"], 7)

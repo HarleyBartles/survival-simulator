@@ -81,6 +81,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0071](0071-v3-scheduled-guest-arrival-and-check-in.md) | Schedule v3 guest arrivals and make room assignment personal knowledge | Accepted; amends 0049, 0054 and 0060 |
 | [0072](0072-idempotent-local-mcp-run-creation.md) | Create local v3 Runs with durable MCP idempotency | Accepted |
 | [0073](0073-v3-daily-meal-service-windows.md) | Add versioned daily meal service windows to v3 | Accepted |
+| [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amends 0072 |
 
 ## Writing and changing decisions
 

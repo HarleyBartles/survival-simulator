@@ -1,23 +1,24 @@
 # Local MCP Run inspection
 
-This runbook configures the stdio MCP adapter for one local Survival Simulator worktree. The adapter only connects to an API that listens on loopback and reports the expected worktree database identity. It does not start Django, a worker, or a decision provider. The `create_run` tool can create a persisted but unstarted Run through the existing API.
+This runbook configures the stdio MCP server as an agent control surface for one local Survival Simulator worktree. It can manage that worktree's database, Django API, durable Run dispatcher, and persisted Runs. It does not manage the Vite browser frontend or start a decision provider directly.
 
 ## Requirements
 
-- Install the worktree requirements, including the pinned MCP Python SDK.
-- Start that worktree's Django API separately and verify `GET /api/health/` reports `schema: current`.
+- Install the worktree requirements, including the pinned MCP SDK and `psutil` process identity dependency.
+- Bootstrap the worktree once through its standard environment setup so its generated `.env`, ownership marker, virtual environment, and database project exist.
 - Read `DJANGO_PORT` and `DB_NAME` from that worktree's ignored `.env` file. Do not copy values from another checkout.
 
 ## Configure an MCP client
 
-Register a stdio server with the worktree's Python and working directory. Supply these two explicit environment values:
+Register a stdio server with the worktree's Python and working directory. Supply these three explicit environment values:
 
 ```text
 SURVIVAL_MCP_API_BASE_URL=http://127.0.0.1:<DJANGO_PORT>
 SURVIVAL_MCP_EXPECTED_DATABASE_NAME=<DB_NAME>
+SURVIVAL_MCP_WORKTREE_ROOT=<absolute-worktree-root>
 ```
 
-Launch `python -m world.mcp` from the worktree root. The server checks API health and then calls the loopback-only identity endpoint. It exits with an error on a wrong database, stale schema, or unavailable API. The API origin must not use credentials, a URL path, or a non-loopback host.
+Launch `python -m world.mcp` from the worktree root. MCP startup validates the explicit loopback API origin, registered worktree root, and expected database name without requiring Django to be running. The API origin must not use credentials, a URL path, or a non-loopback host. Keep the stdio server connected while using lifecycle tools.
 
 ## Tools
 
@@ -29,12 +30,15 @@ Launch `python -m world.mcp` from the worktree root. The server checks API healt
 - `get_command`: read a durable command receipt and its result after completion.
 - `get_run_setup`: read the current supported v3 scenario, setup defaults and setting choices, plus provider options.
 - `create_run`: create a persisted v3 Run with the required stable idempotency key. Supply the supported guest count and optional setup/provider overrides. The returned receipt contains the real Run ID and effective persisted configuration. Creation does not start execution or invoke a provider.
+- `get_app_status`: report the exact configured worktree's database, Django API, Run dispatcher, API identity, schema and aggregate readiness.
+- `start_app`: start the worktree database, apply migrations, then start Django and the durable Run dispatcher. Repeating it for already running managed services is safe. It returns ready only after Django reports the expected database identity and current schema.
+- `stop_app`: stop the worktree-owned dispatcher and API, then stop that worktree's Compose database service. The database volume and Run records remain available for the next `start_app`; the MCP stdio server stays connected.
 
-The MCP host's normal tool approvals and policy still apply. Do not substitute MCP when a tool call is denied. If `create_run` returns `unknown`, retain the same key and effective request. The adapter first reconciles by that key and only repeats the identical API POST under the database-backed idempotency contract. Never generate a new key to resolve an ambiguous response.
+Lifecycle tools operate only on the configured registered worktree. They refuse to control a listener whose saved process identity does not match, and refuse to stop a process that has reused a recorded PID. Status can report an unmanaged listener but does not adopt it. If `start_app` encounters a wrong database identity or stale schema, it reports the failure and does not report the app ready. `stop_app` preserves the database volume and Run data. If `create_run` returns `unknown`, retain the same key and effective request. The adapter first reconciles by that key and only repeats the identical API POST under the database-backed idempotency contract. Never generate a new key to resolve an ambiguous response.
 
 If an advance POST times out, the adapter queries the durable receipt by the same idempotency key. If the lookup also cannot determine the result, it returns `status: unknown`; retry only with that same key. The application rejects a conflicting payload for a reused key.
 
 ## Stop and recovery
 
-Exit the MCP client/server process to stop the adapter. It owns no worker, Run, or database resource. If a command was queued before shutdown, query it through `get_command` after reconnecting; the SQL receipt survives MCP and worker restart. Do not infer completion from a lost response or a queued receipt.
+Use `stop_app` to stop the API, dispatcher and database container while preserving data. Keep MCP connected to call `get_app_status` or `start_app` again. Exiting the MCP client/server stops only the adapter; services remain in their last state. If a command was queued before service shutdown, query it through `get_command` after restarting the app; the SQL receipt survives MCP and worker restart. Do not infer completion from a lost response or a queued receipt.
 
