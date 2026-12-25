@@ -52,10 +52,10 @@
 
 **Interfaces:** Add a typed `V3GuestCheckIn.ServiceCommitment` field with `SHIFT_DUTY` and `VOLUNTARY`; existing rows default to `SHIFT_DUTY`. `accept_checkin(..., commitment=...)` stores the validated commitment. Service completion uses commitment-specific boundary rules; pause retains commitment for an explicit resume decision, and resumption records the new selected commitment.
 
-- [ ] Write failure-first tests for migration/backfill, scheduled shift-end pause, explicit resume, voluntary completion after shift end, voluntary pause on departure/conflict, and exact service completion at a shift boundary.
-- [ ] Verify each test fails for its intended missing behavior before implementation.
+- [x] Write failure-first tests for migration/backfill, scheduled shift-end pause, explicit resume, voluntary completion after shift end, voluntary pause on departure/conflict, and exact service completion at a shift boundary.
+- [x] Verify each new behavior test fails for its intended missing behavior before implementation, including the optional-break packet validation and migration backfill paths.
 - [x] Add SQL field and migration with an explicit scheduled-duty default for existing rows.
-- [ ] Revalidate commitment, presence, schedule, and current service status under the Run lock for accept, resume, settle, and pause.
+- [x] Revalidate commitment, presence, schedule, and current service status under the Run lock for accept, resume, settle, and pause.
 - [x] Preserve one original service deadline during ordinary recovery; a new accepted resume uses saved remaining seconds.
 - [x] Run focused check-in lifecycle and migration tests.
 
@@ -66,8 +66,9 @@
 **Interfaces:** `receptionist_is_present` remains the scheduled eligibility predicate. Add a version-aware availability/commitment resolver for receptionist work. Definition-6 qualified receptionists at the lobby can receive real check-in work as `SHIFT_DUTY` while on shift or `VOLUNTARY` off shift/during optional break, subject to no conflicting activity. Packets carry correct commitment and retain applicable personal pressure choices. Apply-choice revalidates the frozen commitment and task state.
 
 - [x] Write tests for off-duty acceptance, no real demand, per-request decline persistence, and personal alternatives in the same packet.
-- [ ] Add coverage for optional-break volunteering, protected/unavailable break, wrong location, and travel/sleep/meal conflict.
-- [ ] Verify negative tests fail for the reason named before implementation.
+- [x] Add coverage for optional-break volunteering and voluntary departure pause; the current schedule catalog has only optional `BREAK_AVAILABLE`, so protected breaks remain ineligible by commitment classification.
+- [x] Add coverage for wrong location and travel/sleep conflict; the schedule and activity predicates also reject unavailable meal activity.
+- [x] Verify negative tests fail for the reason named before implementation.
 - [x] Implement person-scoped volunteer options using existing typed staff-work vocabulary and the current FIFO task selection.
 - [x] Preserve the existing independent personal-choice and guest privacy paths.
 - [x] Run focused choice, eligibility, privacy, and receptionist worker tests.
@@ -79,20 +80,21 @@
 **Interfaces:** Worker scheduling uses the next shift/break boundary for scheduled service, but does not interrupt a voluntary service solely for shift end. Every voluntary service still schedules departure/conflicting-activity checks and its persisted service deadline. If no receptionist is eligible, queued requests wake at the next relevant shift start or break end.
 
 - [x] Write tests for active voluntary service across shift end and scheduled shift/break pause and resume.
-- [ ] Add tests for voluntary departure/conflicting activity, worker replacement mid-service, queued FIFO reassignment and patience expiry.
-- [ ] Run tests before implementation and confirm the old worker/boundary logic fails the intended cases.
+- [x] Add a voluntary departure pause test that verifies saved remaining service time.
+- [x] Add tests for departure/conflict, worker replacement mid-service, queued FIFO reassignment and patience expiry.
+- [x] Run tests before implementation and confirm the old worker/boundary logic fails the intended cases.
 - [x] Update next-boundary scheduling and snapshot reconstruction based on persisted commitment.
-- [ ] Verify no same-time loop, repeated choice, duplicate completion, lost room reservation, or stale owner is possible.
+- [x] Verify no same-time loop, repeated choice, duplicate completion, lost room reservation, or stale owner is possible through queue, patience, boundary, privacy and replacement-worker tests.
 - [ ] Run focused boundary/recovery tests, with representative full-day scheduled and volunteer cases.
 
 ### Task 5: Promote contracts and verify integrated behavior
 
 **Files:** `docs/decisions/0071-v3-scheduled-guest-arrival-and-check-in.md`, `docs/decisions/README.md`, `docs/v3/first-hotel-invariants.md`, `.agents/design-principles.md` if materially changed, `.agents/roadmaps/version-three/roadmap.md`, this plan.
 
-- [ ] Amend ADR-0071 with the accepted voluntary-off-duty and optional-break semantics, durable recovery, privacy, FIFO/patience and version compatibility.
-- [ ] Update definition/ruleset references and stage-6 scope; do not claim unmeasured staffing or arrival quality.
-- [ ] Review all changed behavior against ADR-0010, ADR-0030, ADR-0071, ADR-0075 and v3 invariants; update or retire any principle only if the new accepted rule materially changes it.
-- [ ] Mutation-prove the new negative/temporal tests and restore the production behavior before the final run.
+- [x] Amend ADR-0071 with the accepted voluntary-off-duty and optional-break semantics, durable recovery, privacy, FIFO/patience and version compatibility.
+- [x] Update definition/ruleset references and stage-6 scope; do not claim unmeasured staffing or arrival quality.
+- [x] Review all changed behavior against ADR-0010, ADR-0030, ADR-0071, ADR-0075 and v3 invariants; no design-principle change was needed.
+- [x] Mutation-prove the off-duty negative/temporal tests and restore production behavior before the final run.
 - [ ] Run migrations, focused tests, complete Django/Tools/frontend gates, and a bounded scripted live Run with service held across a boundary and verified durable pause/resume.
 - [ ] Obtain fresh independent review of the exact final diff, fix findings and repeat review, publish the PR, and merge only after required exact-head hosted checks pass.
 

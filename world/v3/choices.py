@@ -1356,6 +1356,12 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
     ).order_by("request_order").first()
     if pending is None:
         raise DecisionError("no_reception_work", "There is no guest check-in work available")
+    from world.scenarios.manifest import run_supports_off_duty_reception_volunteer
+    reception_work_definition = STAFF_WORK_DEFINITIONS[
+        StaffWorkName.RECEPTION_SERVICE
+    ].model_copy(update={
+        "allow_off_shift_volunteer": run_supports_off_duty_reception_volunteer(run),
+    })
     if (pending.status == V3GuestCheckIn.Status.WAITING
             and V3GuestCheckInDeferral.objects.filter(
                 checkin=pending, receptionist=receptionist,
@@ -1452,7 +1458,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
             "staff_work_definitions": {
                 **personal_packet.staff_work_definitions,
                 StaffWorkName.RECEPTION_SERVICE:
-                    STAFF_WORK_DEFINITIONS[StaffWorkName.RECEPTION_SERVICE],
+                    reception_work_definition,
             },
         })
         personal_choice.packet = merged_packet.model_dump(mode="json")
@@ -1474,7 +1480,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
         intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
         activity_definitions=ACTIVITY_DEFINITIONS, setting_definitions=SETTING_DEFINITIONS,
         staff_work_definitions={StaffWorkName.RECEPTION_SERVICE:
-                                STAFF_WORK_DEFINITIONS[StaffWorkName.RECEPTION_SERVICE]},
+                                reception_work_definition},
         known_evidence=[], options=work_options,
     )
     return freeze_choice(run.pk, receptionist.pk, packet.model_dump(mode="json"),

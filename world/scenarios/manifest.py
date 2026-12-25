@@ -63,7 +63,7 @@ def run_supports_first_hotel_hydration(run) -> bool:
 
 
 def run_supports_first_hotel_checkin(run) -> bool:
-    """Enable scheduled arrivals for first-hotel definitions 3, 4, and 5."""
+    """Enable scheduled arrivals for first-hotel definitions 3 through 6."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
@@ -72,7 +72,7 @@ def run_supports_first_hotel_checkin(run) -> bool:
 
 
 def run_supports_first_hotel_meal_windows(run) -> bool:
-    """Enable daily standard-meal service only for first-hotel definition 5."""
+    """Enable daily standard-meal service for first-hotel definitions 5 and 6."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
