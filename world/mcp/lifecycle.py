@@ -335,17 +335,24 @@ class ApplicationLifecycle:
 
     def _ensure_no_unmanaged_role(self, role: str, processes: dict[str, dict[str, Any]]) -> None:
         identity = processes.get(role)
-        if identity is not None and self._process_tree_state(role, identity) in {
-            "running", "partial", "absent",
-        }:
-            return
+        state = self._process_tree_state(role, identity)
+        owned_pids: set[int] = set()
+        if state in {"running", "partial"} and isinstance(identity, dict):
+            values = self._read_environment(required=True)
+            expected_command = self._expected_command(role, values)
+            for index, member in enumerate(identity.get("members", [])):
+                if self._member_state(member, expected_command, leader=index == 0) == "matching":
+                    owned_pids.add(int(member["pid"]))
         expected_token = "runserver" if role == "api" else "run_runtime_worker"
         for process in psutil.process_iter(["pid", "cmdline", "cwd"]):
             try:
                 if (process.info.get("cwd") == str(self.root)
                         and any(expected_token in str(part).lower()
                                 for part in (process.info.get("cmdline") or []))):
-                    raise LifecycleError(f"unmanaged_process_conflict: {role} process exists in this worktree")
+                    if process.info["pid"] not in owned_pids:
+                        raise LifecycleError(
+                            f"unmanaged_process_conflict: {role} process exists in this worktree"
+                        )
             except (psutil.AccessDenied, psutil.ZombieProcess):
                 continue
 
