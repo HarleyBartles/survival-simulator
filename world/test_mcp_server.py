@@ -91,13 +91,14 @@ class McpServerToolTests(SimpleTestCase):
         return {
             "schema_version": 3,
             "scenario": {"code": "first_hotel"},
-            "start": {"start_time": 64_800, "cook_count": 4, "housekeeper_count": 2},
+            "start": {"start_time": 64_800, "guest_count": 12,
+                      "cook_count": 4, "housekeeper_count": 2},
             "guest_count_options": [1, 4],
             "settings": {
                 "meal_preparation_seconds": {"default": 300, "min": 1, "max": 32767},
                 "meal_eating_seconds": {"default": 600, "min": 1, "max": 32767},
                 "room_cleaning_seconds": {"default": 600, "options": [300, 600]},
-                "restaurant_tables": {"default": 8},
+                "restaurant_tables": {"default": 8, "default_by_guest_count": {"1": 1, "4": 2}},
             },
         }
 
@@ -110,6 +111,32 @@ class McpServerToolTests(SimpleTestCase):
             "engine": "simpy", "schema": "current",
             "capabilities": {"v3_run_creation_idempotency": 1},
         })
+
+    async def test_setup_discovery_remains_a_separate_read_only_tool(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
+                return self._creation_identity(request)
+            if request.url.path == "/api/runs/v3/setup/":
+                return json_response(request, self._setup_contract())
+            if request.url.path == "/api/decision-providers/":
+                return json_response(request, {"default_provider": "scripted", "providers": [
+                    {"code": "scripted", "label": "Scripted", "default": True, "status": "ready"},
+                ]})
+            self.fail(f"unexpected request {request.method} {request.url}")
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api).call_tool("get_run_setup", {})
+        finally:
+            await api.close()
+
+        self.assertEqual(result.structured_content["setup"]["start"]["guest_count"], 12)
+        self.assertEqual(result.structured_content["default_provider"], "scripted")
+        self.assertTrue(all(request.method == "GET" for request in requests))
 
     async def test_start_app_tool_runs_while_api_is_down(self):
         requests = []
@@ -156,23 +183,10 @@ class McpServerToolTests(SimpleTestCase):
             requests.append(request)
             if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
                 return self._creation_identity(request)
-            if request.url.path == "/api/runs/v3/setup/":
-                return json_response(request, self._setup_contract())
-            if request.url.path == "/api/decision-providers/":
-                return json_response(request, {
-                    "default_provider": "scripted",
-                    "providers": [{"code": "scripted", "label": "Scripted", "default": False,
-                                   "status": "available"},
-                                  {"code": "system_one", "label": "System One", "default": True,
-                                   "status": "available"}],
-                })
             if request.method == "POST" and request.url.path == "/api/runs/v3/":
                 self.assertEqual(request.headers["Idempotency-Key"], "mcp-create-91")
                 body = __import__("json").loads(request.content)
-                self.assertEqual(body["provider"], "system_one")
-                self.assertEqual(body["start"]["guest_count"], 1)
-                self.assertEqual(body["settings"]["meal_preparation_seconds"], 300)
-                self.assertEqual(body["settings"]["meal_eating_seconds"], 600)
+                self.assertEqual(body, {"start": {"guest_count": 1}, "provider": "system_one"})
                 return json_response(request, receipt, status=201)
             self.fail(f"unexpected request {request.method} {request.url}")
 
@@ -191,39 +205,35 @@ class McpServerToolTests(SimpleTestCase):
         self.assertEqual(result.structured_content["revision"], 0)
         self.assertEqual(result.structured_content["worker_lease"], "unclaimed")
         self.assertEqual([request.method for request in requests].count("POST"), 1)
+        self.assertFalse(any(request.url.path in {"/api/runs/v3/setup/", "/api/decision-providers/"}
+                             for request in requests))
         self.assertTrue(all(request.url.path not in {"/api/advance/", "/api/resolve/"}
                             for request in requests))
 
-    async def test_setup_is_get_only_and_unsupported_population_fails_before_post(self):
+    async def test_creation_delegates_validation_to_api_without_fetching_setup(self):
         requests = []
 
         def handler(request):
             requests.append(request)
             if request.url.path in {"/api/health/", "/api/mcp/identity/"}:
                 return self._creation_identity(request)
-            if request.url.path == "/api/runs/v3/setup/":
-                return json_response(request, self._setup_contract())
-            if request.url.path == "/api/decision-providers/":
-                return json_response(request, {"default_provider": "scripted", "providers": [
-                    {"code": "scripted", "label": "Scripted", "default": True,
-                     "status": "available"},
-                ]})
+            if request.method == "POST" and request.url.path == "/api/runs/v3/":
+                return json_response(request, {"error": "guest_count unsupported"}, status=400)
             self.fail(f"unexpected request {request.method} {request.url}")
 
         api = SimulationApi("http://127.0.0.1:8123", "test_db",
                             transport=httpx.MockTransport(handler))
         server = create_server(api)
         try:
-            setup = await server.call_tool("get_run_setup", {})
-            self.assertEqual(setup.structured_content["setup"]["scenario"]["code"], "first_hotel")
-            with self.assertRaisesRegex(ToolError, "guest_count is not supported"):
+            with self.assertRaisesRegex(ToolError, "guest_count unsupported"):
                 await server.call_tool("create_run", {
                     "idempotency_key": "mcp-create-invalid-population", "guest_count": 3,
                 })
         finally:
             await api.close()
 
-        self.assertTrue(all(request.method == "GET" for request in requests))
+        self.assertEqual([request.method for request in requests].count("POST"), 1)
+        self.assertFalse(any(request.url.path == "/api/runs/v3/setup/" for request in requests))
 
     async def test_creation_timeout_reconciles_the_durable_run_without_retrying_post(self):
         posts = []

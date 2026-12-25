@@ -11,6 +11,7 @@ FIRST_HOTEL_START_TIME = 18 * 3600
 FIRST_HOTEL_COOK_COUNT = 4
 FIRST_HOTEL_HOUSEKEEPER_COUNT = 2
 FIRST_HOTEL_GUEST_COUNT_OPTIONS = (1, 4, 12)
+FIRST_HOTEL_DEFAULT_GUEST_COUNT = 12
 MEAL_DURATION_MIN_SECONDS = 1
 MEAL_DURATION_MAX_SECONDS = 32_767
 ROOM_CLEANING_SECONDS_OPTIONS = (300, 600, 900)
@@ -47,11 +48,11 @@ class HotelSettings:
 class HotelStart:
     """Small declared initial situation; richer scenario policy comes later."""
 
-    code: str
-    start_time: int
-    guest_count: int
-    cook_count: int
-    housekeeper_count: int
+    code: str = ScenarioName.FIRST_HOTEL.value
+    start_time: int = FIRST_HOTEL_START_TIME
+    guest_count: int = FIRST_HOTEL_DEFAULT_GUEST_COUNT
+    cook_count: int = FIRST_HOTEL_COOK_COUNT
+    housekeeper_count: int = FIRST_HOTEL_HOUSEKEEPER_COUNT
 
     def __post_init__(self) -> None:
         if not self.code.strip():
@@ -67,6 +68,13 @@ class HotelStart:
             raise ValueError("the 24-hour first-hotel rota requires two qualified cooks per shift")
         if self.housekeeper_count < 1:
             raise ValueError("the first hotel requires a housekeeper")
+
+
+def default_restaurant_tables_for_guest_count(guest_count: int) -> int:
+    """Keep the current UI's small, guest-scaled table count in the API default."""
+    if type(guest_count) is not int or guest_count < 1:
+        raise ValueError("guest_count must be a positive integer")
+    return min(HotelSettings().restaurant_tables, max(1, (guest_count + 1) // 2))
 
 
 COOK_ROTA = (
@@ -135,6 +143,7 @@ def setup_configuration_payload() -> dict:
         },
         "start": {
             "start_time": FIRST_HOTEL_START_TIME,
+            "guest_count": FIRST_HOTEL_DEFAULT_GUEST_COUNT,
             "cook_count": FIRST_HOTEL_COOK_COUNT,
             "housekeeper_count": FIRST_HOTEL_HOUSEKEEPER_COUNT,
             "receptionist_count": 3,
@@ -162,7 +171,13 @@ def setup_configuration_payload() -> dict:
                 "default": defaults.room_cleaning_seconds,
                 "options": list(ROOM_CLEANING_SECONDS_OPTIONS),
             },
-            "restaurant_tables": {"default": defaults.restaurant_tables},
+            "restaurant_tables": {
+                "default": defaults.restaurant_tables,
+                "default_by_guest_count": {
+                    str(count): default_restaurant_tables_for_guest_count(count)
+                    for count in FIRST_HOTEL_GUEST_COUNT_OPTIONS
+                },
+            },
             "meal_service_windows": resolve_v3_meal_windows(),
         },
     }

@@ -217,7 +217,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
     @server.tool()
     async def create_run(
         idempotency_key: str,
-        guest_count: int,
+        guest_count: int | None = None,
         scenario_code: str | None = None,
         start_time: int | None = None,
         cook_count: int | None = None,
@@ -234,62 +234,28 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
                 or idempotency_key.strip() != idempotency_key):
             raise ToolError("invalid_request: idempotency_key must contain 1 to 128 characters")
         try:
-            contract = await api.get_run_setup()
-            setup = contract["setup"]
-            scenario = scenario_code or setup["scenario"]["code"]
-            provider_code = provider or contract["default_provider"]
-            allowed_providers = {item.get("code") for item in contract["providers"]}
-            if scenario != setup["scenario"]["code"]:
-                raise ToolError("invalid_request: scenario_code is not supported by current setup")
-            if type(guest_count) is not int or guest_count not in setup["guest_count_options"]:
-                raise ToolError("invalid_request: guest_count is not supported by current setup")
-            if provider_code not in allowed_providers:
-                raise ToolError("invalid_request: provider is not supported by the decision-provider catalog")
-
-            start_defaults = setup["start"]
-            settings_defaults = setup["settings"]
-            meal_seconds = (meal_preparation_seconds
-                            if meal_preparation_seconds is not None
-                            else settings_defaults["meal_preparation_seconds"]["default"])
-            eating_seconds = (meal_eating_seconds
-                              if meal_eating_seconds is not None
-                              else settings_defaults["meal_eating_seconds"]["default"])
-            cleaning_seconds = (room_cleaning_seconds
-                                if room_cleaning_seconds is not None
-                                else settings_defaults["room_cleaning_seconds"]["default"])
-            for name, value in (("meal_preparation_seconds", meal_seconds),
-                                ("meal_eating_seconds", eating_seconds)):
-                setting = settings_defaults[name]
-                if (type(value) is not int or value < setting["min"]
-                        or value > setting["max"]):
-                    raise ToolError(
-                        f"invalid_request: {name} must be between "
-                        f"{setting['min']} and {setting['max']} seconds"
-                    )
-            if cleaning_seconds not in settings_defaults["room_cleaning_seconds"]["options"]:
-                raise ToolError("invalid_request: room_cleaning_seconds is not a supported setup option")
-
-            start = {
-                "code": scenario,
-                "start_time": start_defaults["start_time"] if start_time is None else start_time,
+            start = {name: value for name, value in {
+                "code": scenario_code,
+                "start_time": start_time,
                 "guest_count": guest_count,
-                "cook_count": start_defaults["cook_count"] if cook_count is None else cook_count,
-                "housekeeper_count": (start_defaults["housekeeper_count"]
-                                      if housekeeper_count is None else housekeeper_count),
-            }
-            settings = {
-                "meal_preparation_seconds": meal_seconds,
-                "meal_eating_seconds": eating_seconds,
-                "room_cleaning_seconds": cleaning_seconds,
-                "restaurant_tables": (settings_defaults["restaurant_tables"]["default"]
-                                      if restaurant_tables is None else restaurant_tables),
-            }
-            if seed is not None:
-                settings["seed"] = seed
-            result = await api.create_run(
-                {"start": start, "settings": settings, "provider": provider_code},
-                idempotency_key,
-            )
+                "cook_count": cook_count,
+                "housekeeper_count": housekeeper_count,
+            }.items() if value is not None}
+            settings = {name: value for name, value in {
+                "meal_preparation_seconds": meal_preparation_seconds,
+                "meal_eating_seconds": meal_eating_seconds,
+                "room_cleaning_seconds": room_cleaning_seconds,
+                "restaurant_tables": restaurant_tables,
+                "seed": seed,
+            }.items() if value is not None}
+            payload: dict[str, Any] = {}
+            if start:
+                payload["start"] = start
+            if settings:
+                payload["settings"] = settings
+            if provider is not None:
+                payload["provider"] = provider
+            result = await api.create_run(payload, idempotency_key)
         except ToolError:
             raise
         except (KeyError, TypeError) as error:
