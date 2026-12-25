@@ -207,11 +207,33 @@ test('ambiguous browser retry keeps its key for identical intent and changes key
 
   await expect(createRunWithRetry(intent)).rejects.toThrow('network response lost')
   await createRunWithRetry(intent)
-  await createRunWithRetry({ start: { guest_count: 1 } })
 
   const keys = fetchMock.mock.calls.map(([, init]) => (init as RequestInit).headers as Record<string, string>)
   expect(keys[0]['Idempotency-Key']).toBe(keys[1]['Idempotency-Key'])
-  expect(keys[1]['Idempotency-Key']).not.toBe(keys[2]['Idempotency-Key'])
+  expect(sessionStorage.getItem('survival-simulator:pending-v3-run-creation')).toBeNull()
+})
+
+test('changed browser intent gets a new key while the earlier request is unresolved', async () => {
+  const run = {
+    id: 75, execution_version: 'v3', status: 'ready', scenario: 'first_hotel', seed: 42,
+    bootstrap_ruleset: 'v3.declared_hotel.v1', provider: 'scripted', meal_slot_capacity: 4,
+    meal_preparation_seconds: 300, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600, clock: '18:00', day: 1,
+    simulation_time: 64_800, revision: 0,
+    counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
+    people: [], locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  }
+  const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('network response lost'))
+    .mockImplementation(async () => jsonResponse(run))
+  vi.stubGlobal('fetch', fetchMock)
+  sessionStorage.clear()
+
+  await expect(createRunWithRetry({ start: { guest_count: 4 } })).rejects.toThrow('network response lost')
+  const unresolved = JSON.parse(sessionStorage.getItem('survival-simulator:pending-v3-run-creation') || 'null') as { key: string }
+  await createRunWithRetry({ start: { guest_count: 1 } })
+
+  const submittedKeys = fetchMock.mock.calls.map(([, init]) =>
+    (init as RequestInit).headers as Record<string, string>)
+  expect(submittedKeys[1]['Idempotency-Key']).not.toBe(unresolved.key)
   expect(sessionStorage.getItem('survival-simulator:pending-v3-run-creation')).toBeNull()
 })
 
