@@ -2,7 +2,7 @@ import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Lock
 from unittest.mock import patch
 
 from django.db import close_old_connections
@@ -366,10 +366,14 @@ class RunConfigurationApiTests(TestCase):
 class ConcurrentRunCreationApiTests(TransactionTestCase):
     def test_same_key_concurrent_requests_create_one_run_and_replay_it(self):
         barrier = Barrier(2)
-        from world.runs.setup import creation
-        resolve = creation.resolve_v3_creation_intent
+        synchronized_calls = []
+        calls_lock = Lock()
+        from world.runs.setup import views
+        resolve = views.resolve_v3_creation_intent
 
         def synchronized_resolve(intent):
+            with calls_lock:
+                synchronized_calls.append(intent.payload_hash)
             barrier.wait(timeout=15)
             return resolve(intent)
 
@@ -383,10 +387,12 @@ class ConcurrentRunCreationApiTests(TransactionTestCase):
             finally:
                 close_old_connections()
 
-        with patch("world.runs.setup.creation.resolve_v3_creation_intent", synchronized_resolve):
+        with patch("world.runs.setup.views.resolve_v3_creation_intent", synchronized_resolve):
             with ThreadPoolExecutor(max_workers=2) as executor:
                 responses = list(executor.map(lambda _: post(), range(2)))
 
+        self.assertEqual(len(synchronized_calls), 2)
+        self.assertEqual(len(set(synchronized_calls)), 1)
         self.assertEqual(sorted(response.status_code for response in responses), [200, 201])
         self.assertEqual(len({response.json()["id"] for response in responses}), 1)
         self.assertEqual(Run.objects.filter(
