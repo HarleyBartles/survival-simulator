@@ -2513,11 +2513,16 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 _advance_decision_state(run)
                 run.revision += 1
                 run.save(update_fields=["revision"])
+                order_result = (
+                    {"eating_order_id": order.pk}
+                    if order.status == V3RestaurantOrder.Status.EATING
+                    else {"consumed_order_id": order.pk}
+                )
                 result = {
                     "id": run.pk, "revision": run.revision,
                     "decision_state_version": run.decision_state_version,
                     "simulation_time": run.simulation_time,
-                    "applied_choice_id": choice.pk, "consumed_order_id": order.pk,
+                    "applied_choice_id": choice.pk, **order_result,
                     "hunger": str(guest.hunger),
                 }
                 if command_id is not None:

@@ -4,7 +4,7 @@
 
 **Goal:** Finish voluntary off-duty cook help for real seated orders and add run-scoped meal preparation and eating timers with defaults of 300 and 600 simulated seconds.
 
-**Architecture:** Reuse the existing typed staff-work, Run-lock, restaurant order, Run-owned SimPy, and SQL recovery paths. New Runs pin `v3.declared_hotel.v3`; the off-duty volunteer rule remains supported for v2 and v3, while v1 behavior is unchanged. Persist the selected preparation and eating durations in the Run and its effective configuration. A new order enters a durable `EATING` state when its owner chooses to eat, holds its table until the saved due time, and applies hunger relief exactly once at that boundary. Existing Runs with no eating duration retain immediate consumption.
+**Architecture:** Reuse the existing typed staff-work, Run-lock, restaurant order, Run-owned SimPy, and SQL recovery paths. Current first-hotel Runs pin definition 6 and `v3.declared_hotel.v4`; the off-duty cook volunteer rule remains supported by the appropriate v2 and v3 rulesets, while v1 behavior is unchanged. Persist the selected preparation and eating durations in the Run and its effective configuration. A new order enters a durable `EATING` state when its owner chooses to eat, holds its table until the saved due time, and applies hunger relief exactly once at that boundary. Existing Runs with no eating duration retain immediate consumption.
 
 **Tech Stack:** Django, MySQL, Pydantic decision packets, existing v3 restaurant and Run worker, SimPy timers, React setup UI, typed staff-work contracts, and scenario ruleset identity.
 
@@ -19,7 +19,7 @@
 - A cook remains free to choose existing pressure-backed personal actions; employment alone never forces work.
 - A decline is durable for that cook and that order, and does not suppress another cook or that cook's later scheduled-duty eligibility.
 - New Run defaults are `meal_preparation_seconds=300` and `meal_eating_seconds=600`; both are positive, run-scoped sandbox inputs saved in SQL and `v3_configuration.effective_settings`.
-- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; new Runs use v3.
+- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; current first-hotel Runs use definition 6 and `v3.declared_hotel.v4`.
 - Hunger relief happens at the saved eating deadline, not when the person begins eating. A person in `EATING` retains their table and receives no new choice until eating settles.
 - Accepted preparation and eating deadlines survive worker replacement without reset or duplicate outcomes.
 
@@ -82,7 +82,7 @@
 
 **Files:** `world/v3/hotel.py`, `world/models.py`, new migration after 0109, `world/scenarios/manifest.py`, `world/v3/persistence.py`, `world/v3/restaurant.py`, `world/v3/choices.py`, `world/v3/worker.py`, `world/v3/restaurant_runtime.py`, `world/v3/projections.py`, `world/v3/hunger.py`, `world/v3/meal_service_wait.py`, `world/mcp/server.py`, `frontend/src/app/simulationApi.ts`, `frontend/src/app/simulationTypes.ts`, `frontend/src/App.tsx`, `frontend/src/pages/SimulationPage.tsx`, relevant unit tests, and `frontend/src` tests.
 
-**Interfaces:** `HotelSettings` adds positive integer `meal_eating_seconds` and changes the new-Run preparation default to 300 seconds. Setup exposes both settings with defaults 300 and 600 seconds and the persisted integer range 1 through 32767, matching `PositiveSmallIntegerField`. `Run` stores `meal_eating_seconds` with a legacy default of zero. New Runs pin `v3.declared_hotel.v3`, persist both selected settings, and use the existing off-duty cook rule. Add `V3RestaurantOrder.Status.EATING` and nullable `eating_due_at`, constrained consistently with active and historical order states. Choosing a ready meal starts timed eating for v3 Runs with a positive saved eating duration; legacy v1 and v2 Runs retain their immediate path. At the deadline, one Run-locked settle operation records consumption, applies hunger relief, releases the table, offers the table to the FIFO waiter, and begins the existing staff return journey when needed. Due eating settles before any choice generation at that same simulated time.
+**Interfaces:** `HotelSettings` adds positive integer `meal_eating_seconds` and changes the new-Run preparation default to 300 seconds. Setup exposes both settings with defaults 300 and 600 seconds and the persisted integer range 1 through 32767, matching `PositiveSmallIntegerField`. `Run` stores `meal_eating_seconds` with a legacy default of zero. Current first-hotel Runs pin definition 6 and `v3.declared_hotel.v4`, persist both selected settings, and use the existing off-duty cook rule. Add `V3RestaurantOrder.Status.EATING` and nullable `eating_due_at`, constrained consistently with active and historical order states. Choosing a ready meal starts timed eating for v3 Runs with a positive saved eating duration; legacy v1 and v2 Runs retain their immediate path. At the deadline, one Run-locked settle operation records consumption, applies hunger relief, releases the table, offers the table to the FIFO waiter, and begins the existing staff return journey when needed. Due eating settles before any choice generation at that same simulated time.
 
 - [x] Write failing tests for the new setup defaults, caller-selected overrides, SQL/effective-setting persistence, v3 ruleset, v1 immediate behavior, v2 immediate behavior, migration preserving old rows at zero, and invalid or unsupported settings.
 - [x] Write failing lifecycle tests for eating start, no early hunger relief or table release, exact due-time completion before same-time choice generation, one event after retry/rebuild, staff return after completion, FIFO waiter allocation after completion, and no personal/work/meal-wait choice while eating.
@@ -104,6 +104,7 @@
 - [x] Verify migrations with `python tools/run.py worktree-python -- manage.py makemigrations --check --dry-run`.
 - [x] Run focused tests, Django's complete suite with four workers, Tools pytest, frontend lint/build, and Vitest where affected.
 - [x] Add typed MCP `resolve_run` command submission so an agent can resolve the API-reported owner-choice boundary through the Run's configured provider without supplying an option; use durable command idempotency and status receipts.
+- [x] Keep ready-meal command receipts phase-specific: report `eating_order_id` when a timed meal starts, and reserve `consumed_order_id` for immediate consumption.
 - [ ] Create a bounded scripted Run with the new defaults and an off-duty cook volunteer; preserve Run 1 and inspect the new Run's accepted preparation, timed eating, deadline, and worker replacement outcome.
 - [ ] Obtain a fresh independent review of the exact final diff, fix findings, publish a draft PR, and require all four hosted contexts green on the same head before ready/merge.
 
