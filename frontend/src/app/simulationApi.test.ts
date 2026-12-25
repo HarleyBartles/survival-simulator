@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { getEventHistoryPage, getPersonDetail, getPersonHistoryPage, getRun, getV3RunSetup,
-  advanceRun, createRun, listDecisionProviders, listRuns, requestJson,
+  advanceRun, createRun, createRunWithRetry, listDecisionProviders, listRuns, requestJson,
   respondToHousekeeping } from './simulationApi'
 
 afterEach(() => {
@@ -140,8 +140,8 @@ const djangoProviderCatalog = {
 
 const v3RunSetup = {
   schema_version: 3,
-  scenario: { code: 'first_hotel', label: 'First hotel', version: '5' },
-  start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
+  scenario: { code: 'first_hotel', label: 'First hotel', version: '6' },
+  start: { start_time: 64_800, guest_count: 12, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
   arrival_policy: {
     seconds_after_start_by_guest_code: { 'guest-001': 1800, 'guest-002': 2700 },
     arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 },
@@ -151,7 +151,7 @@ const v3RunSetup = {
     meal_preparation_seconds: { default: 300, min: 1, max: 32767 },
     meal_eating_seconds: { default: 600, min: 1, max: 32767 },
     room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
-    restaurant_tables: { default: 8 },
+    restaurant_tables: { default: 8, default_by_guest_count: { '1': 1, '4': 2, '12': 6 } },
     meal_service_windows: {
       breakfast: { start_seconds: 25_200, end_seconds: 32_400 },
       lunch: { start_seconds: 43_200, end_seconds: 50_400 },
@@ -180,21 +180,61 @@ test('new simulations use the declared v3 first-hotel contract', async () => {
   const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(run))
   vi.stubGlobal('fetch', fetchMock)
 
-  await expect(createRun({ provider: 'scripted',
-    start: { code: 'first_hotel', start_time: 64_800, guest_count: 4, cook_count: 4, housekeeper_count: 2 },
-    settings: { meal_preparation_seconds: 600, meal_eating_seconds: 600, room_cleaning_seconds: 900, restaurant_tables: 2, seed: 42 },
-  })).resolves.toEqual(run)
+  await expect(createRun({ start: { guest_count: 4 }, settings: { room_cleaning_seconds: 900, seed: 42 } },
+    'run-create-test-key')).resolves.toEqual(run)
 
   expect(fetchMock).toHaveBeenCalledWith('/api/runs/v3/', expect.objectContaining({
     method: 'POST',
-    body: JSON.stringify({
-      provider: 'scripted',
-      start: { code: 'first_hotel', start_time: 64_800, guest_count: 4,
-        cook_count: 4, housekeeper_count: 2 },
-      settings: { meal_preparation_seconds: 600, meal_eating_seconds: 600, room_cleaning_seconds: 900,
-        restaurant_tables: 2, seed: 42 },
-    }),
+    headers: { 'Idempotency-Key': 'run-create-test-key' },
+    body: JSON.stringify({ start: { guest_count: 4 }, settings: { room_cleaning_seconds: 900, seed: 42 } }),
   }))
+})
+
+test('ambiguous browser retry keeps its key for identical intent and changes key after edits', async () => {
+  const run = {
+    id: 74, execution_version: 'v3', status: 'ready', scenario: 'first_hotel', seed: 42,
+    bootstrap_ruleset: 'v3.declared_hotel.v1', provider: 'scripted', meal_slot_capacity: 4,
+    meal_preparation_seconds: 300, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600, clock: '18:00', day: 1,
+    simulation_time: 64_800, revision: 0,
+    counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
+    people: [], locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  }
+  const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('network response lost'))
+    .mockImplementation(async () => jsonResponse(run))
+  vi.stubGlobal('fetch', fetchMock)
+  sessionStorage.clear()
+  const intent = { start: { guest_count: 4 } }
+
+  await expect(createRunWithRetry(intent)).rejects.toThrow('network response lost')
+  await createRunWithRetry(intent)
+
+  const keys = fetchMock.mock.calls.map(([, init]) => (init as RequestInit).headers as Record<string, string>)
+  expect(keys[0]['Idempotency-Key']).toBe(keys[1]['Idempotency-Key'])
+  expect(sessionStorage.getItem('survival-simulator:pending-v3-run-creation')).toBeNull()
+})
+
+test('changed browser intent gets a new key while the earlier request is unresolved', async () => {
+  const run = {
+    id: 75, execution_version: 'v3', status: 'ready', scenario: 'first_hotel', seed: 42,
+    bootstrap_ruleset: 'v3.declared_hotel.v1', provider: 'scripted', meal_slot_capacity: 4,
+    meal_preparation_seconds: 300, meal_eating_seconds: 600, guest_room_cleaning_seconds: 600, clock: '18:00', day: 1,
+    simulation_time: 64_800, revision: 0,
+    counts: { people: 1, events: 0, activities: 0, evidence: 0 }, pending_decisions: [],
+    people: [], locations: [], connections: [], events: [], staff_tasks: [], decision_input_signals: [],
+  }
+  const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('network response lost'))
+    .mockImplementation(async () => jsonResponse(run))
+  vi.stubGlobal('fetch', fetchMock)
+  sessionStorage.clear()
+
+  await expect(createRunWithRetry({ start: { guest_count: 4 } })).rejects.toThrow('network response lost')
+  const unresolved = JSON.parse(sessionStorage.getItem('survival-simulator:pending-v3-run-creation') || 'null') as { key: string }
+  await createRunWithRetry({ start: { guest_count: 1 } })
+
+  const submittedKeys = fetchMock.mock.calls.map(([, init]) =>
+    (init as RequestInit).headers as Record<string, string>)
+  expect(submittedKeys[1]['Idempotency-Key']).not.toBe(unresolved.key)
+  expect(sessionStorage.getItem('survival-simulator:pending-v3-run-creation')).toBeNull()
 })
 
 test('run parsing rejects invalid people before view code can read their needs', async () => {
@@ -324,13 +364,17 @@ test('v3 setup parser rejects an incomplete meal schedule or obsolete arrival po
   await expect(getV3RunSetup()).rejects.toThrow('invalid response')
 })
 
-test('v3 setup parser rejects the previous unversioned scenario contract', async () => {
+test('v3 setup parser accepts scenario versions without hardcoding one definition', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ ...v3RunSetup, schema_version: 1 }))
+    .mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
+      scenario: { ...v3RunSetup.scenario, version: '' },
+    }))
     .mockResolvedValueOnce(jsonResponse({ ...v3RunSetup,
       scenario: { ...v3RunSetup.scenario, version: '1' },
     })))
   await expect(getV3RunSetup()).rejects.toThrow('invalid response')
   await expect(getV3RunSetup()).rejects.toThrow('invalid response')
+  await expect(getV3RunSetup()).resolves.toMatchObject({ scenario: { version: '1' } })
 })
 
 test('provider and v3 setup parsers keep malformed fields rejected', async () => {

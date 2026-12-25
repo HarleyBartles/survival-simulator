@@ -6,7 +6,7 @@ import { floorWithMostPeople } from './floorUtils'
 import ManagerDashboard from './dashboard/ManagerDashboard'
 import SimulationPage from './pages/SimulationPage'
 import { AppFrame, GlobalStyle } from './app/styles'
-import { advanceRun as advanceRunRequest, createRun as createRunRequest, getEventHistoryPage,
+import { advanceRun as advanceRunRequest, createRunWithRetry, getEventHistoryPage,
   getPersonDetail, getRun, getV3RunSetup, listDecisionProviders, listRuns,
   pauseRun as pauseRunRequest, resumeRun as resumeRunRequest,
   resolveRun as resolveRunRequest, respondToHousekeeping } from './app/simulationApi'
@@ -32,7 +32,7 @@ export default function App() {
     queryKey: ['v3-run-setup'], queryFn: getV3RunSetup,
   })
   const [providerOverride, setProviderOverride] = useState<string | null>(null)
-  const [personCount, setPersonCount] = useState(12)
+  const [personCount, setPersonCount] = useState<number | null>(null)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
   const [mealEatingSeconds, setMealEatingSeconds] = useState<number | null>(null)
   const [guestRoomCleaningSeconds, setGuestRoomCleaningSeconds] = useState<number | null>(null)
@@ -45,7 +45,7 @@ export default function App() {
   })
   const [error, setError] = useState('')
   const createRunMutation = useMutation({
-    mutationFn: createRunRequest,
+    mutationFn: createRunWithRetry,
     retry: false,
   })
   const advanceMutation = useMutation({
@@ -132,28 +132,35 @@ export default function App() {
     setBusy(true); setError(''); setPlaying(false)
     try {
       if (!v3RunSetup) throw new Error('First-hotel setup is still loading.')
-      const selectedSeed = seed === '' ? Date.now() % 2_147_483_647 : Number(seed)
-      if (!Number.isInteger(selectedSeed) || selectedSeed < 0 || selectedSeed > 2_147_483_647) {
-        throw new Error('Seed must be an integer from 0 to 2147483647.')
+      const request: Parameters<typeof createRunWithRetry>[0] = {}
+      const start: NonNullable<typeof request.start> = {}
+      const settings: NonNullable<typeof request.settings> = {}
+      const selectedGuestCount = personCount ?? v3RunSetup.start.guest_count
+      if (selectedGuestCount !== v3RunSetup.start.guest_count) start.guest_count = selectedGuestCount
+      if (Object.keys(start).length) request.start = start
+      if (provider !== providerCatalog?.default_provider) {
+        request.provider = provider as 'scripted' | 'system_one' | 'jev'
       }
-      const request = {
-        provider: provider as 'scripted' | 'system_one' | 'jev',
-        start: {
-          code: v3RunSetup.scenario.code,
-          start_time: v3RunSetup.start.start_time,
-          guest_count: personCount,
-          cook_count: v3RunSetup.start.cook_count,
-          housekeeper_count: v3RunSetup.start.housekeeper_count,
-        },
-        settings: {
-          meal_preparation_seconds: activeMealPreparationSeconds,
-          meal_eating_seconds: activeMealEatingSeconds,
-          room_cleaning_seconds: activeGuestRoomCleaningSeconds,
-          restaurant_tables: Math.min(v3RunSetup.settings.restaurant_tables.default,
-            Math.max(1, Math.ceil(personCount / 2))),
-          seed: selectedSeed,
-        },
+      if (mealPreparationSeconds !== null
+          && mealPreparationSeconds !== v3RunSetup.settings.meal_preparation_seconds.default) {
+        settings.meal_preparation_seconds = mealPreparationSeconds
       }
+      if (mealEatingSeconds !== null
+          && mealEatingSeconds !== v3RunSetup.settings.meal_eating_seconds.default) {
+        settings.meal_eating_seconds = mealEatingSeconds
+      }
+      if (guestRoomCleaningSeconds !== null
+          && guestRoomCleaningSeconds !== v3RunSetup.settings.room_cleaning_seconds.default) {
+        settings.room_cleaning_seconds = guestRoomCleaningSeconds
+      }
+      if (seed !== '') {
+        const selectedSeed = Number(seed)
+        if (!Number.isInteger(selectedSeed) || selectedSeed < 0 || selectedSeed > 2_147_483_647) {
+          throw new Error('Seed must be an integer from 0 to 2147483647.')
+        }
+        settings.seed = selectedSeed
+      }
+      if (Object.keys(settings).length) request.settings = settings
       const value = await createRunMutation.mutateAsync(request)
       queryClient.setQueryData(['run', value.id], value)
       setRun(value); setFloor(floorWithMostPeople(value)); setSelectedId(null)
@@ -411,7 +418,7 @@ export default function App() {
           <input value={`${v3RunSetup?.scenario.label ?? 'First hotel'} · 18:00`} readOnly aria-label="Run start" />
         </label>
         <label className="count-wrap"><span>GUESTS</span>
-          <select value={personCount}
+          <select value={personCount ?? v3RunSetup?.start.guest_count ?? 12}
             onChange={(event) => setPersonCount(Number(event.target.value))}
             disabled={!v3RunSetup}>
             {(v3RunSetup?.guest_count_options || []).map((value) =>

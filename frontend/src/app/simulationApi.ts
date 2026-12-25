@@ -19,7 +19,7 @@ export interface ProviderCatalog { default_provider: ProviderDefinition['code'];
 export interface V3RunSetup {
   schema_version: 3
   scenario: { code: 'first_hotel'; label: string; version: string }
-  start: { start_time: number; cook_count: number; housekeeper_count: number; receptionist_count: number }
+  start: { start_time: number; guest_count: number; cook_count: number; housekeeper_count: number; receptionist_count: number }
   arrival_policy: {
     seconds_after_start_by_guest_code: Record<string, number>
     arrivals_by_guest_count: Record<string, number>
@@ -29,7 +29,7 @@ export interface V3RunSetup {
     meal_preparation_seconds: { default: number; min: number; max: number }
     meal_eating_seconds: { default: number; min: number; max: number }
     room_cleaning_seconds: { default: number; options: number[] }
-    restaurant_tables: { default: number }
+    restaurant_tables: { default: number; default_by_guest_count: Record<string, number> }
     meal_service_windows: Record<'breakfast' | 'lunch' | 'dinner', {
       start_seconds: number
       end_seconds: number
@@ -38,21 +38,21 @@ export interface V3RunSetup {
 }
 
 export interface V3RunCreateRequest {
-  provider: ProviderDefinition['code']
-  start: {
+  provider?: ProviderDefinition['code']
+  start?: Partial<{
     code: 'first_hotel'
     start_time: number
     guest_count: number
     cook_count: number
     housekeeper_count: number
-  }
-  settings: {
+  }>
+  settings?: Partial<{
     meal_preparation_seconds: number
     meal_eating_seconds: number
     room_cleaning_seconds: number
     restaurant_tables: number
     seed: number
-  }
+  }>
 }
 
 export type PersonHistoryStream = 'decisions' | 'activities' | 'events'
@@ -379,8 +379,9 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
   return requestJson('/api/runs/v3/setup/', (value): value is V3RunSetup =>
     hasFields(value, (item) => item.schema_version === 3
       && hasFields(item.scenario, (scenario) => scenario.code === 'first_hotel'
-        && scenario.label === 'First hotel' && scenario.version === '5')
+        && scenario.label === 'First hotel' && isString(scenario.version) && scenario.version.length > 0)
       && hasFields(item.start, (start) => isNumber(start.start_time)
+        && isNumber(start.guest_count)
         && isNumber(start.cook_count) && isNumber(start.housekeeper_count)
         && isNumber(start.receptionist_count))
       && hasFields(item.arrival_policy, (policy) => isRecord(policy.seconds_after_start_by_guest_code)
@@ -395,7 +396,9 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
           isNumber(setting.default) && isNumber(setting.min) && isNumber(setting.max))
         && hasFields(settings.room_cleaning_seconds, (setting) =>
           isNumber(setting.default) && isArrayOf(setting.options, isNumber))
-        && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default))
+        && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default)
+          && isRecord(setting.default_by_guest_count)
+          && Object.values(setting.default_by_guest_count).every(isNumber))
         && isMealServiceWindows(settings.meal_service_windows))))
 }
 
@@ -403,11 +406,33 @@ export function getRun(runId: number): Promise<SimulationRun> {
   return requestJson(`/api/runs/${runId}/`, isSimulationRun)
 }
 
-export function createRun(request: V3RunCreateRequest): Promise<SimulationRun> {
+export function createRun(request: V3RunCreateRequest, idempotencyKey: string): Promise<SimulationRun> {
   return requestJson('/api/runs/v3/', isSimulationRun, {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(request),
   })
+}
+
+const pendingRunCreationStorageKey = 'survival-simulator:pending-v3-run-creation'
+
+export async function createRunWithRetry(request: V3RunCreateRequest): Promise<SimulationRun> {
+  const serialized = JSON.stringify(request)
+  let pending: { key: string; request: string } | null = null
+  try {
+    const saved = sessionStorage.getItem(pendingRunCreationStorageKey)
+    if (saved) {
+      const parsed: unknown = JSON.parse(saved)
+      if (isRecord(parsed) && isString(parsed.key) && isString(parsed.request)) {
+        pending = { key: parsed.key, request: parsed.request }
+      }
+    }
+  } catch { pending = null }
+  const key = pending?.request === serialized ? pending.key : crypto.randomUUID()
+  sessionStorage.setItem(pendingRunCreationStorageKey, JSON.stringify({ key, request: serialized }))
+  const result = await createRun(request, key)
+  sessionStorage.removeItem(pendingRunCreationStorageKey)
+  return result
 }
 
 interface RunCommandSubmission { command_id: string; status: string; created: boolean }

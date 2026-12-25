@@ -1,6 +1,6 @@
 # ADR-0072: Create local v3 Runs with durable MCP idempotency
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0076](0076-api-owned-v3-run-creation-defaults.md)
 - Date: 2026-12-24
 - Supersedes: None
 - Amends: None
@@ -11,7 +11,7 @@ The local MCP already supports bounded Run inspection and advance-command submis
 
 ## Decision
 
-Add `get_run_setup` and `create_run` as a separate MCP capability. The setup tool reads the current v3 setup and provider catalogs. The creation tool validates against that setup, then submits to the existing v3 API, whose existing application validation remains authoritative.
+Add `get_run_setup` and `create_run` as a separate MCP capability. The setup tool reads the current v3 setup and provider catalogs. The creation tool submits caller intent to the existing v3 API, whose application validation is authoritative. ADR-0076 amends the default-resolution and replay details.
 
 For keyed creation, the API canonicalizes the validated effective configuration and stores a unique key and its payload hash with the Run inside one database transaction. A matching replay returns the original persisted Run. Reusing the key with a different effective configuration returns a conflict. A loopback-only reconciliation route accepts the same request payload, validates it through the same application contract, and returns the Run only when its canonical hash matches the key. If reconciliation is unavailable, the adapter may replay only the same key and payload; unresolved outcomes are reported as `unknown` without a Run ID.
 

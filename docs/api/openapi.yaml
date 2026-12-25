@@ -772,27 +772,25 @@ components:
       additionalProperties: true
     V3RunCreateRequest:
       type: object
-      required: [start, settings]
       properties:
-        provider: { type: string }
+        provider: { type: string, enum: [scripted, system_one, jev], description: Omit to use the API's current default provider. }
         start:
           type: object
-          required: [code, start_time, guest_count, cook_count, housekeeper_count]
           properties:
-            code: { type: string, const: first_hotel }
-            start_time: { type: integer, minimum: 0 }
-            guest_count: { type: integer, minimum: 1 }
-            cook_count: { type: integer, minimum: 1 }
-            housekeeper_count: { type: integer, minimum: 1 }
+            code: { type: string, const: first_hotel, default: first_hotel }
+            start_time: { type: integer, minimum: 0, default: 64800 }
+            guest_count: { type: integer, enum: [1, 4, 12], default: 12 }
+            cook_count: { type: integer, minimum: 4, default: 4 }
+            housekeeper_count: { type: integer, minimum: 1, default: 2 }
           additionalProperties: false
         settings:
           type: object
           properties:
-            meal_preparation_seconds: { type: integer, minimum: 1, maximum: 32767 }
-            meal_eating_seconds: { type: integer, minimum: 1, maximum: 32767 }
-            room_cleaning_seconds: { type: integer, minimum: 1 }
-            restaurant_tables: { type: integer, minimum: 1 }
-            seed: { type: integer, minimum: 0, maximum: 2147483647 }
+            meal_preparation_seconds: { type: integer, minimum: 1, maximum: 32767, default: 300 }
+            meal_eating_seconds: { type: integer, minimum: 1, maximum: 32767, default: 600 }
+            room_cleaning_seconds: { type: integer, enum: [300, 600, 900], default: 600 }
+            restaurant_tables: { type: integer, minimum: 1, description: Omit to use the API's guest-count-scaled default. }
+            seed: { type: integer, minimum: 0, maximum: 2147483647, description: Omit to generate and persist a random seed. }
           additionalProperties: false
       additionalProperties: false
     V3RunSetup:
@@ -806,13 +804,14 @@ components:
           properties:
             code: { type: string, const: first_hotel }
             label: { type: string, const: First hotel }
-            version: { type: string, const: '6' }
+            version: { type: string, minLength: 1, pattern: '.*\S.*' }
           additionalProperties: false
         start:
           type: object
-          required: [start_time, cook_count, housekeeper_count, receptionist_count]
+          required: [start_time, guest_count, cook_count, housekeeper_count, receptionist_count]
           properties:
             start_time: { type: integer, const: 64800 }
+            guest_count: { type: integer, const: 12 }
             cook_count: { type: integer, const: 4 }
             housekeeper_count: { type: integer, const: 2 }
             receptionist_count: { type: integer, const: 3 }
@@ -875,9 +874,17 @@ components:
               additionalProperties: false
             restaurant_tables:
               type: object
-              required: [default]
+              required: [default, default_by_guest_count]
               properties:
                 default: { type: integer, const: 8 }
+                default_by_guest_count:
+                  type: object
+                  required: ['1', '4', '12']
+                  properties:
+                    '1': { type: integer, const: 1 }
+                    '4': { type: integer, const: 2 }
+                    '12': { type: integer, const: 6 }
+                  additionalProperties: false
               additionalProperties: false
             meal_service_windows:
               type: object

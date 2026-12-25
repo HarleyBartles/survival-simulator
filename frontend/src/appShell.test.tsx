@@ -83,8 +83,8 @@ test('simulation shell and its single playback loop survive dashboard navigation
     if (url === '/api/runs/42/' && method === 'GET') return jsonResponse(currentRun)
     if (url === '/api/runs/v3/setup/') return jsonResponse({
       schema_version: 3,
-      scenario: { code: 'first_hotel', label: 'First hotel', version: '5' },
-      start: { start_time: 64_800, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
+      scenario: { code: 'first_hotel', label: 'First hotel', version: '6' },
+      start: { start_time: 64_800, guest_count: 12, cook_count: 4, housekeeper_count: 2, receptionist_count: 3 },
       arrival_policy: {
         seconds_after_start_by_guest_code: { 'guest-001': 1800, 'guest-002': 2700 },
         arrivals_by_guest_count: { '1': 0, '4': 2, '12': 2 },
@@ -94,7 +94,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
         meal_preparation_seconds: { default: 300, min: 1, max: 32767 },
         meal_eating_seconds: { default: 600, min: 1, max: 32767 },
         room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
-          restaurant_tables: { default: 8 },
+          restaurant_tables: { default: 8, default_by_guest_count: { '1': 1, '4': 2, '12': 6 } },
           meal_service_windows: {
             breakfast: { start_seconds: 25_200, end_seconds: 32_400 },
             lunch: { start_seconds: 43_200, end_seconds: 50_400 },
@@ -173,11 +173,9 @@ test('simulation shell and its single playback loop survive dashboard navigation
     await user.click(screen.getByRole('button', { name: /New simulation/ }))
     expect(await screen.findByRole('option', { name: /Run 43/ })).toBeInTheDocument()
     expect(createBodies[0]).toEqual({
-      provider: 'jev',
-      start: { code: 'first_hotel', start_time: 64800, guest_count: 4,
-        cook_count: 4, housekeeper_count: 2 },
-      settings: { meal_preparation_seconds: 600, meal_eating_seconds: 720, room_cleaning_seconds: 900,
-        restaurant_tables: 2, seed: 7315 },
+      start: { guest_count: 4 },
+      settings: { meal_preparation_seconds: 600, meal_eating_seconds: 720,
+        room_cleaning_seconds: 900, seed: 7315 },
     })
     expect(settingBodies).toEqual([])
     view.unmount()

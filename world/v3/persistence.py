@@ -268,6 +268,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             "contract": f"v3.first_hotel.v{preset.version}" if checkin_enabled
             else "v3.declared_hotel.v1",
             "start": {
+                "code": start.code,
                 "start_time": start.start_time,
                 "guest_count": start.guest_count,
                 "cook_count": start.cook_count,
