@@ -650,7 +650,7 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         source_revision=run.revision,
     ).order_by("created_at", "person__code").first()
     if choice is None:
-        from world.v3.housekeeping import housekeeper_is_available
+        from world.v3.housekeeping import housekeeper_can_start_work
 
         staff = Person.objects.filter(
             run=run, role=Person.Role.STAFF, job_code="housekeeper",
@@ -666,8 +666,7 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             status__in=("travelling", "drinking"),
         ).values_list("active_person_id", flat=True))
         housekeeper = next((person for person in staff if person.pk not in active_owners
-                            and housekeeper_is_available(person.staff_schedule_code,
-                                                         run.simulation_time)), None)
+                            and housekeeper_can_start_work(person, run.simulation_time)), None)
         if housekeeper is None:
             raise DecisionError("no_eligible_housekeeper", "No housekeeper is on shift")
         choice = freeze_housekeeper_choice(run.pk, housekeeper.pk)

@@ -50,11 +50,11 @@
 - [x] Update the roadmap's stage 6 note to record the dispatch correction without claiming live off-duty volunteer acceptance.
 - [x] Review the diff against ADR-0030, ADR-0075, the v3 invariants, and the MCP specification; no ADR change is expected.
 - [x] Commit the plan and implementation on the fix branch.
-- [ ] Add failure-first coverage proving active housekeeper sleep suppresses housekeeping choice eligibility and generic resolve; verify persisted demand is offered after wake.
-- [ ] Add a shared person-aware housekeeper availability predicate and apply it at choice eligibility, freezing/resolution, and work acceptance boundaries without changing guest DND semantics.
-- [ ] Verify sleeping staff remain asleep, demand remains durable, and worker boundary processing reoffers work after the saved wake time.
-- [ ] Update first-hotel invariants and stage 6 roadmap evidence; retain the incorrect live Run as evidence and do not count it as valid service proof.
-- [ ] Re-run resolver, housekeeping, sleep, cook-volunteer and restaurant focused coverage; review relevant ADRs and MCP contract.
+- [x] Add failure-first coverage proving active housekeeper sleep suppresses housekeeping choice eligibility and generic resolve; verify persisted demand is offered after wake.
+- [x] Add a shared person-aware housekeeper availability predicate and apply it at choice eligibility, freezing/resolution, and work acceptance boundaries without changing guest DND semantics.
+- [x] Verify sleeping staff remain asleep, demand remains durable, and worker boundary processing reoffers work after the saved wake time.
+- [x] Update first-hotel invariants and stage 6 roadmap evidence; retain the incorrect live Run as evidence and do not count it as valid service proof.
+- [x] Re-run resolver, housekeeping, sleep, cook-volunteer and restaurant focused coverage; review relevant ADRs and MCP contract.
 - [ ] Commit the sleep-eligibility correction and refresh exact-head review/checks before integration.
 
 **Stop conditions:** Stop if the fix requires changing which person owns a choice, changing cook duty/volunteer eligibility, waking or interrupting staff automatically, or resolving an option without an existing provider answer. Treat active sleep as the existing non-interruptible activity contract, not a new policy choice.

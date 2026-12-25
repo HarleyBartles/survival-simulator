@@ -712,7 +712,9 @@ def next_choice_available(run: Run) -> bool:
         ).exists()
         if not active_service and eligible_receptionists_for_checkin(run):
             return True
-    from world.v3.housekeeping import eligible_room_obligations, housekeeper_is_available
+    from world.v3.housekeeping import (
+        eligible_room_obligations, housekeeper_can_start_work,
+    )
 
     active_housekeepers = set(run.v3_housekeeping_visits.filter(status__in=(
         V3HousekeepingVisit.Status.TRAVELLING,
@@ -728,7 +730,7 @@ def next_choice_available(run: Run) -> bool:
         return False
     return any(
         person.pk not in active_housekeepers
-        and housekeeper_is_available(person.staff_schedule_code, run.simulation_time)
+        and housekeeper_can_start_work(person, run.simulation_time)
         and eligible_room_obligations(run.pk, person.pk, run.simulation_time)
         for person in run.people.filter(role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER)
     )
@@ -1054,16 +1056,20 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
 
 def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceRequest:
     """Offer the cleaning work category; the engine assigns its due room."""
-    from world.v3.housekeeping import eligible_room_obligations, housekeeper_is_available
+    from world.v3.housekeeping import (
+        eligible_room_obligations, housekeeper_can_start_work,
+    )
 
     run = Run.objects.get(pk=run_id)
     housekeeper = Person.objects.select_related("location").filter(
         pk=housekeeper_id, run=run, role=Person.Role.STAFF,
         job_code=StaffJobName.HOUSEKEEPER.value,
     ).first()
-    if housekeeper is None or not housekeeper_is_available(
-            housekeeper.staff_schedule_code, run.simulation_time):
-        raise DecisionError("housekeeper_unavailable", "Housekeeper is outside their shift or break")
+    if housekeeper is None or not housekeeper_can_start_work(housekeeper, run.simulation_time):
+        raise DecisionError(
+            "housekeeper_unavailable",
+            "Housekeeper is outside their shift or break, or has an active sleep episode",
+        )
     if V3HousekeepingVisit.objects.filter(
             run=run, housekeeper=housekeeper,
             status__in=(V3HousekeepingVisit.Status.TRAVELLING,

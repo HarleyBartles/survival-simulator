@@ -6466,6 +6466,41 @@ class V3McpResolveChoiceDispatchTests(TestCase):
             cook.location = staffroom
             cook.save(update_fields=["location"])
 
+    def test_generic_resolve_preserves_housekeeping_demand_while_housekeeper_sleeps(self):
+        from world.v3.choices import next_choice_available
+
+        self._move_all_cooks_out_of_kitchen()
+        sleep_choice = V3ChoiceRequest.objects.create(
+            run=self.run, person=self.housekeeper, source_revision=self.run.revision,
+            packet={}, status=V3ChoiceRequest.Status.APPLIED,
+        )
+        wake_at = self.run.simulation_time + 60
+        episode = V3SleepEpisode.objects.create(
+            run=self.run, person=self.housekeeper, active_person=self.housekeeper,
+            return_location=self.housekeeper.location, choice=sleep_choice,
+            kind="natural", status=V3SleepEpisode.Status.SLEEPING,
+            selected_at=self.run.simulation_time, sleep_started_at=self.run.simulation_time,
+            wake_due_at=wake_at, initial_fatigue=self.housekeeper.fatigue,
+            initial_fatigue_remainder=0, recovery_seconds=28_800,
+            dnd_was_enabled=False, route=[],
+        )
+
+        self.assertFalse(next_choice_available(Run.objects.get(pk=self.run.pk)))
+        command = self._run_generic_resolve_command("resolve-housekeeping-during-sleep")
+
+        self.assertEqual(command.status, RunCommand.Status.FAILED)
+        self.assertEqual(command.error_code, "no_eligible_housekeeper")
+        self.assertEqual(episode.status, V3SleepEpisode.Status.SLEEPING)
+        self.assertFalse(V3HousekeepingVisit.objects.filter(run=self.run).exists())
+        self.obligation.refresh_from_db()
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+        self.run.simulation_time = wake_at
+        self.run.save(update_fields=["simulation_time"])
+        from world.v3.sleep import settle_sleep_boundary
+        settle_sleep_boundary(episode.pk, at=wake_at)
+        self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
+
     def _run_generic_resolve_command(self, idempotency_key):
         command, created = submit_run_command(
             self.run.pk, idempotency_key=idempotency_key,

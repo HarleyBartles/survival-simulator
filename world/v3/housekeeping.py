@@ -32,6 +32,18 @@ def housekeeper_is_available(schedule_code: str, at: int) -> bool:
     return on_shift and not (schedule.break_start_seconds <= second < schedule.break_end_seconds)
 
 
+def housekeeper_can_start_work(housekeeper: Person, at: int) -> bool:
+    """Require scheduled availability and no active non-interruptible sleep."""
+    if not housekeeper_is_available(housekeeper.staff_schedule_code, at):
+        return False
+    from world.models import V3SleepEpisode
+
+    return not V3SleepEpisode.objects.filter(
+        run_id=housekeeper.run_id, person_id=housekeeper.pk,
+        status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
+    ).exists()
+
+
 def select_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3HousekeepingObligation:
     """Choose the most overdue reachable room, then nearest, then room code."""
     candidates = eligible_room_obligations(run_id, housekeeper_id, at)
@@ -50,7 +62,7 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
         pk=housekeeper_id, run=run, role=Person.Role.STAFF,
         job_code=StaffJobName.HOUSEKEEPER.value,
     ).first()
-    if housekeeper is None or not housekeeper_is_available(housekeeper.staff_schedule_code, at):
+    if housekeeper is None or not housekeeper_can_start_work(housekeeper, at):
         raise HousekeepingRuleError("an on-duty housekeeper is required")
     if run.v3_meal_service_waits.filter(
             person=housekeeper,
@@ -113,8 +125,10 @@ def start_room_visit(obligation_id: int, housekeeper_id: int, at: int) -> V3Hous
     if (task.status != V3HousekeepingObligation.Status.CLAIMED
             or task.owner_id != housekeeper_id or at < run.simulation_time):
         raise HousekeepingRuleError("room visit requires this housekeeper's current claim")
-    if not housekeeper_is_available(housekeeper.staff_schedule_code, at):
-        raise HousekeepingRuleError("a new room visit cannot begin off shift or during a break")
+    if not housekeeper_can_start_work(housekeeper, at):
+        raise HousekeepingRuleError(
+            "a new room visit requires an available housekeeper outside sleep, off-shift, or break"
+        )
     route, travel_seconds = _shortest_route(run, housekeeper.location_id, task.room_id)
     if route is None:
         raise HousekeepingRuleError("the claimed room is no longer reachable")
