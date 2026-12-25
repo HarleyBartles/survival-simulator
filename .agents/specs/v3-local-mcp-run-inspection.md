@@ -37,13 +37,13 @@ MCP startup validates only its explicit local configuration and worktree path; i
 
 Process ownership is durable across MCP host restarts. Before signaling a saved process, compare its PID, creation time, executable, full command line, and working directory. A PID reuse or changed identity is an ownership conflict; do not signal it. A listener on the configured port that is not recorded as a matching managed process is unmanaged and must not be stopped or adopted silently. Database lifecycle uses only the ownership-verified manifest and the exact generated Compose project. Startup failure returns component state without deleting a database volume.
 
-The MCP controls database, API, dispatcher, Run creation, advance, and inspection. It does not control the Vite browser frontend or start/call a decision provider directly. The dispatcher processes durable commands already accepted by the application.
+The MCP controls database, API, dispatcher, Run creation, provider-backed choice resolution, advance, and inspection. `resolve_run` submits one durable owner-choice resolution command to the existing API; the API and Run worker use the Run's configured provider and eligible frozen choice. The tool does not accept a selected option, choice packet, action, or provider override. It does not call the provider directly. The dispatcher processes durable commands already accepted by the application.
 
 ## Safety and behavior
 
 - Bind to an explicitly configured registered worktree and loopback API endpoint. MCP startup validates local configuration without requiring the API; every API-backed tool verifies identity, v3 support, and current schema. Do not discover or silently choose another worktree.
 - Connecting or listing tools must not start the app, create Runs, advance time, or call a decision provider.
-- The original first slice does not expose direct decision resolution. Existing Run providers and workers continue making simulation decisions. Run creation is supplied only by the separately accepted setup and creation extension above.
+- `resolve_run` submits provider-backed owner-choice resolution with a stable idempotency key. It does not select a choice or invoke a provider directly. Existing API validation, Run ownership, provider and worker contracts remain authoritative.
 - Preserve the existing idempotency key across submission retries. If the submit outcome is unknown, report the ambiguity and reconcile by that key before any retry; do not claim completion from a queued response.
 - Return Run identity, simulation time, and revision where available. Bound summaries, page sizes, and serialized output; expose explicit continuation cursors.
 - Surface stale schema, API identity mismatch, unavailable Run, revision conflicts, worker failures, and unknown submission outcomes as distinct errors.
@@ -53,6 +53,7 @@ The MCP controls database, API, dispatcher, Run creation, advance, and inspectio
 
 - A configured local MCP client can inspect existing Runs, one person's current situation, and bounded Run or person history without starting a worker or provider.
 - Advancing one Run submits through the existing API and returns an honest queued receipt; a separate command lookup observes the eventual durable result across worker replacement.
+- Resolving a due owner choice submits through the existing API with no caller-selected option and returns an honest queued receipt; the durable command lookup observes its result after worker processing or replacement.
 - Repeating an advance after an ambiguous response does not enqueue duplicate work, and no output labels queued or running work as complete.
 - Wrong API identity, stale schema, invalid Run IDs, invalid cursors, oversized requests, and revision conflicts fail clearly without mutating simulation state.
 - Status/start/stop operate on the configured worktree only; stopping preserves the database volume, and the MCP remains connected for restart.

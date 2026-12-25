@@ -401,6 +401,7 @@ class McpServerToolTests(SimpleTestCase):
 
         self.assertEqual(names, {
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
+            "resolve_run",
             "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
 
@@ -483,9 +484,14 @@ class McpServerToolTests(SimpleTestCase):
         self.assertEqual(result.structured_content["runs"][0]["id"], 7)
         self.assertNotIn("schedule", result.structured_content["runs"][0])
 
-    async def test_server_exposes_eleven_bounded_tools_and_queued_stays_queued(self):
+    async def test_server_exposes_twelve_bounded_tools_and_queued_stays_queued(self):
+        requests = []
+
         def handler(request):
-            if request.method == "POST" and request.url.path.endswith("/advance/"):
+            requests.append(request)
+            if request.method == "POST" and request.url.path.endswith(("/advance/", "/resolve/")):
+                self.assertEqual(request.headers["Idempotency-Key"], "mcp-command-7-1")
+                self.assertEqual(request.content, b"{}")
                 return json_response(request, {
                     "command_id": "00000000-0000-0000-0000-000000000001",
                     "status": "queued", "created": True,
@@ -499,18 +505,72 @@ class McpServerToolTests(SimpleTestCase):
             tools = await server.list_tools()
             names = {tool.name for tool in tools}
             result = await server.call_tool("advance_run", {
-                "run_id": 7, "idempotency_key": "mcp-advance-7-1",
+                "run_id": 7, "idempotency_key": "mcp-command-7-1",
+            })
+            resolution = await server.call_tool("resolve_run", {
+                "run_id": 7, "idempotency_key": "mcp-command-7-1",
             })
         finally:
             await api.close()
 
         self.assertEqual(names, {
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
-            "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
+            "resolve_run", "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
         self.assertEqual(result.structured_content["status"], "queued")
         self.assertEqual(result.structured_content["run_id"], 7)
         self.assertFalse(result.structured_content["complete"])
+        self.assertEqual(resolution.structured_content["status"], "queued")
+        self.assertEqual(resolution.structured_content["run_id"], 7)
+        self.assertFalse(resolution.structured_content["complete"])
+        self.assertEqual([request.url.path for request in requests if request.method == "POST"], [
+            "/api/runs/7/advance/", "/api/runs/7/resolve/",
+        ])
+
+    async def test_resolve_timeout_reconciles_by_the_same_key_without_a_second_post(self):
+        seen_posts = []
+
+        def handler(request):
+            if request.method == "POST":
+                seen_posts.append(request)
+                self.assertEqual(request.url.path, "/api/runs/7/resolve/")
+                self.assertEqual(request.headers["Idempotency-Key"], "mcp-resolve-recover-1")
+                self.assertEqual(request.content, b"{}")
+                raise httpx.ReadTimeout("response lost", request=request)
+            if request.url.path.endswith("by-idempotency-key/"):
+                self.assertEqual(request.url.params["idempotency_key"], "mcp-resolve-recover-1")
+                return json_response(request, {
+                    "command_id": "00000000-0000-0000-0000-000000000003",
+                    "status": "running", "result": None, "error_code": None,
+                })
+            return json_response(request, {"error": "not_found"}, status=404)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api).call_tool("resolve_run", {
+                "run_id": 7, "idempotency_key": "mcp-resolve-recover-1",
+            })
+        finally:
+            await api.close()
+
+        self.assertEqual(result.structured_content["status"], "running")
+        self.assertTrue(result.structured_content["reconciled"])
+        self.assertFalse(result.structured_content["complete"])
+        self.assertEqual(len(seen_posts), 1)
+
+    async def test_resolve_tool_rejects_invalid_ids_and_keys(self):
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(
+                                lambda request: self.fail("invalid input contacted the API")))
+        try:
+            server = create_server(api)
+            with self.assertRaisesRegex(ToolError, "run_id and idempotency_key"):
+                await server.call_tool("resolve_run", {"run_id": 0, "idempotency_key": "key"})
+            with self.assertRaisesRegex(ToolError, "leading or trailing spaces"):
+                await server.call_tool("resolve_run", {"run_id": 7, "idempotency_key": " key"})
+        finally:
+            await api.close()
 
     async def test_advance_domain_conflict_is_not_reported_as_a_command_receipt(self):
         def handler(request):

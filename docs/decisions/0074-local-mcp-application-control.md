@@ -22,11 +22,12 @@ The local MCP exposes `get_app_status`, `start_app`, and `stop_app` for the one 
 
 Process control is fail-closed. Before signaling a saved process, compare PID, process creation time, executable, full command line, and working directory. Do not signal a process after PID reuse, adopt an unmanaged listener, or control another worktree's Compose project. Startup failure does not remove database data.
 
-The MCP does not manage the browser frontend or start/call a decision provider directly. Existing API-backed tools continue to verify API identity and schema at call time and use the existing application contracts. ADR-0072's rule that Run creation itself does not start a worker remains in force; an agent may separately call the explicit application lifecycle tool.
+The MCP does not manage the browser frontend or call a decision provider directly. It exposes `resolve_run` as a durable command submission to the existing API. The API and Run worker select and apply an eligible frozen owner choice through the Run's configured provider. The MCP accepts no option, decision packet, action, or provider override for this command. The tool uses the same stable idempotency key and command reconciliation behavior as `advance_run`, and a queued or running receipt remains incomplete. Existing API-backed tools continue to verify API identity and schema at call time and use the existing application contracts. ADR-0072's rule that Run creation itself does not start a worker remains in force; an agent may separately call the explicit application lifecycle tool.
 
 ## Consequences
 
 - Agents can bring the configured local app up or down and manage Runs through typed tools while keeping one MCP connection.
+- Agents can submit an existing provider-backed owner-choice resolution through the same durable command boundary as advance, without choosing a simulation option themselves.
 - The MCP must have explicit worktree root and expected database identity configuration and a process identity dependency.
 - Process records and lifecycle startup need recovery behavior for stale PIDs, partial startup, and API/database identity mismatch.
 - Stopping the application preserves local Run data and SQL command receipts for later restart and inspection.
