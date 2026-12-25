@@ -120,6 +120,28 @@ class RunConfigurationApiTests(TestCase):
         self.assertEqual(conflict.json()["error"], "idempotency_key_conflict")
         self.assertEqual(Run.objects.filter(creation_idempotency_key=key).count(), 1)
 
+    def test_v3_creation_rejects_omitting_values_from_new_fully_explicit_intent(self):
+        key = "api-create-explicit-intent-omission"
+        explicit = {
+            "provider": "system_one",
+            "start": {"code": "first_hotel", "start_time": 64_800, "guest_count": 1,
+                      "cook_count": 4, "housekeeper_count": 2},
+            "settings": {"meal_preparation_seconds": 300, "meal_eating_seconds": 600,
+                         "room_cleaning_seconds": 600, "restaurant_tables": 1, "seed": 972},
+        }
+        first = self.client.post(
+            reverse("runs:create-v3"), data=explicit, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        omitted = self.client.post(
+            reverse("runs:create-v3"), data={}, content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+        self.assertEqual(first.status_code, 201, first.json())
+        self.assertEqual(omitted.status_code, 409, omitted.json())
+        self.assertEqual(Run.objects.filter(creation_idempotency_key=key).count(), 1)
+
     def test_v3_creation_retry_replays_original_effective_defaults_after_api_defaults_change(self):
         key = "api-create-default-change-replay"
         original = self.client.post(
@@ -426,6 +448,12 @@ class RunApiReadContractTests(TestCase):
             "staff_room_time_sharing_enabled": True,
             "restaurant_table_capacities": [8, 2],
         })
+        filtered = self.client.get(reverse("runs:list"), {"provider": "scripted"})
+        rejected = self.client.get(reverse("runs:list"), {"provider": "unknown-provider"})
+        self.assertEqual(filtered.status_code, 200, filtered.json())
+        self.assertTrue(all(row["provider"] == "scripted" for row in filtered.json()["runs"]))
+        self.assertEqual(rejected.status_code, 400, rejected.json())
+        self.assertEqual(rejected.json()["error"], "invalid_request")
 
 
 

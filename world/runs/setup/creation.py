@@ -27,6 +27,7 @@ SETTING_FIELDS = frozenset({
     "restaurant_tables", "seed",
 })
 INTEGER_START_FIELDS = START_FIELDS - {"code"}
+INTENT_HASH_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,15 @@ class V3RunCreation:
 def _payload_hash(payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _intent_hash(payload: dict[str, Any]) -> str:
+    """Domain-separate explicit-intent hashes from legacy effective-config hashes."""
+    return _payload_hash({
+        "fingerprint_kind": "v3_run_creation_intent",
+        "fingerprint_version": INTENT_HASH_VERSION,
+        "intent": payload,
+    })
 
 
 def api_creation_defaults() -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -100,7 +110,7 @@ def parse_v3_creation_intent(body: dict[str, Any]) -> V3RunCreationIntent:
         payload["provider"] = provider
     return V3RunCreationIntent(
         start=dict(start), settings=dict(settings), provider=provider,
-        payload=payload, payload_hash=_payload_hash(payload),
+        payload=payload, payload_hash=_intent_hash(payload),
     )
 
 

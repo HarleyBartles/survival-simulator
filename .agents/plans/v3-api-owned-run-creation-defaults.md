@@ -4,7 +4,7 @@
 
 **Goal:** Make the v3 Run API the sole owner of creation defaults and validation, while preserving explicit caller intent and safe replay across default changes.
 
-**Architecture:** Accept optional, typed `start`, `settings`, and provider overrides at the existing API. Resolve and validate them once in the API, persist the effective configuration, and return it. Idempotency fingerprints the normalized explicit intent for new requests; retries with the same intent return the original Run without resolving current defaults again. Keep compatibility for keys created under the current effective-configuration fingerprint.
+**Architecture:** Accept optional, typed `start`, `settings`, and provider overrides at the existing API. Resolve and validate them once in the API, persist the effective configuration, and return it. Idempotency fingerprints the normalized explicit intent for new requests with a versioned domain separator; retries with the same intent return the original Run without resolving current defaults again. Keep compatibility for keys created under the prior unversioned effective-configuration fingerprint.
 
 **Tech Stack:** Django, dataclass start/settings contracts, MySQL idempotency constraints, MCP stdio adapter, React/TypeScript API client, OpenAPI, pytest and Vitest.
 
@@ -26,6 +26,7 @@
 
 - A retry with omitted fields after defaults change must return the original Run, not conflict or silently create with new values.
 - An explicit override changed under the same key must conflict without a second Run.
+- A new explicit-intent fingerprint must never be interpreted as a legacy effective-configuration fingerprint.
 - A legacy keyed request must still reconcile against the effective configuration stored on its Run.
 - API, UI, and MCP must not resolve the same defaults independently or send UI-computed defaults as overrides.
 - Validation errors must not persist partial Runs, and a concurrent keyed retry must not create duplicate Runs.

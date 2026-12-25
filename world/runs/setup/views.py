@@ -6,6 +6,7 @@ from django.views.decorators.http import require_http_methods
 from world.api.http import _body, _error
 from world.decision import DecisionError
 from world.models import Run
+from world.provider_catalog import DECISION_PROVIDER_CATALOG
 from world.runs.projections import run_list_summaries
 from world.v3.hotel import setup_configuration_payload
 from world.v3.persistence import create_run as create_declared_v3_run
