@@ -63,6 +63,25 @@ class ApplicationLifecycleOwnershipTests(SimpleTestCase):
                     "api": {"role": "api", "pid": 1000, "members": []},
                 })
 
+    def test_dispatcher_with_case_variant_worktree_path_is_unmanaged(self):
+        process = SimpleNamespace(info={
+            "pid": 4321,
+            "cwd": "z:\\OWNED\\WORKTREE",
+            "cmdline": ["python.exe", "manage.py", "run_runtime_worker"],
+        })
+        normalize_windows_path = lambda path: str(path).replace("\\", "/").casefold()
+        with patch.object(self.lifecycle, "_process_tree_state", return_value="absent"), \
+             patch.object(self.lifecycle, "_read_environment", return_value={
+                 "DB_NAME": "owned_database",
+                 "DJANGO_PORT": "50989",
+             }), \
+             patch("world.mcp.lifecycle.psutil.process_iter", return_value=[process]), \
+             patch("world.mcp.lifecycle.os.path.normcase", side_effect=normalize_windows_path):
+            with self.assertRaisesRegex(LifecycleError, "unmanaged_process_conflict"):
+                self.lifecycle._ensure_no_unmanaged_role("dispatcher", {
+                    "dispatcher": {"role": "dispatcher", "pid": 1000, "members": []},
+                })
+
     def test_api_status_reports_stale_schema_before_blocked_identity_route(self):
         response = SimpleNamespace(
             status_code=503,

@@ -347,7 +347,13 @@ class ApplicationLifecycle:
         expected_token = "runserver" if role == "api" else "run_runtime_worker"
         for process in psutil.process_iter(["pid", "cmdline", "cwd"]):
             try:
-                if (process.info.get("cwd") == str(self.root)
+                process_cwd = process.info.get("cwd")
+                same_worktree = (
+                    process_cwd is not None
+                    and os.path.normcase(os.path.normpath(process_cwd))
+                    == os.path.normcase(os.path.normpath(str(self.root)))
+                )
+                if (same_worktree
                         and any(expected_token in str(part).lower()
                                 for part in (process.info.get("cmdline") or []))):
                     if process.info["pid"] not in owned_pids:
