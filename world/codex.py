@@ -1945,6 +1945,9 @@ class DecisionOption(TypedModel):
     water_source_evidence_id: StrictInt | None = Field(default=None, gt=0)
     water_source_event_sequence: StrictInt | None = Field(default=None, gt=0)
     water_route: list[WaterRouteLeg] = Field(default_factory=list)
+    travel_route: list[WaterRouteLeg] = Field(default_factory=list)
+    origin_location_id: str | None = None
+    route_duration_seconds: StrictInt | None = Field(default=None, ge=0)
 
     @field_validator("activity_code")
     @classmethod
@@ -2722,7 +2725,8 @@ class DecisionPacket(TypedModel):
                         self.person.pressure_deferrals.get(
                             option.pressure, PressureDeferralState(),
                         ).repeat_count,
-                    ) if option.pressure == PressureName.HUNGER else 3_600)
+                    ) if option.pressure in (PressureName.HUNGER,
+                                              PressureName.RECREATION) else 3_600)
                     schedule_fact = next((fact for fact in self.known_evidence
                                           if fact.predicate == "meal_service_schedule"
                                           and fact.subject_id == "restaurant"

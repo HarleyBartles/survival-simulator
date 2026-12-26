@@ -19,7 +19,7 @@ from world.v3.worker import advance_one
 class V3MealServiceWaitTests(TestCase):
     def test_unknown_schedule_keeps_hunger_deferral_without_leaking_run_schedule(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
-                         HotelSettings(seed=20261285))
+                         HotelSettings(seed=20261285), scenario_definition_version="10")
         guest = run.people.get(role=Person.Role.GUEST)
         guest.hunger = guest.hunger_tolerance
         guest.fatigue = 0
@@ -49,7 +49,7 @@ class V3MealServiceWaitTests(TestCase):
 
     def test_wait_travels_then_replacement_owner_commits_open_and_fresh_choice(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
-                         HotelSettings(seed=20261282))
+                         HotelSettings(seed=20261282), scenario_definition_version="10")
         guest = run.people.get(role=Person.Role.GUEST)
         guest.hunger = guest.hunger_tolerance
         starting_hunger = guest.hunger
@@ -158,7 +158,7 @@ class V3MealServiceWaitTests(TestCase):
 
     def test_independent_waiters_share_the_opening_boundary_without_auto_ordering(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 4, 4, 2),
-                         HotelSettings(seed=20261291))
+                         HotelSettings(seed=20261291), scenario_definition_version="10")
         guests = list(run.people.filter(
             code__in=("guest-003", "guest-004"),
         ).order_by("code"))
@@ -259,7 +259,7 @@ class V3MealServiceWaitTests(TestCase):
 
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 12, 4, 2),
-            HotelSettings(seed=20261293, restaurant_tables=1),
+            HotelSettings(seed=20261293, restaurant_tables=1), scenario_definition_version="10",
         )
         guests = list(run.people.filter(
             code__in=("guest-003", "guest-004", "guest-005"),
@@ -347,7 +347,7 @@ class V3MealServiceWaitTests(TestCase):
 
     def test_long_closed_period_offers_defer_but_legacy_definition_keeps_all_day_meal(self):
         run = create_run(HotelStart("first_hotel", 9 * 3600, 1, 4, 1),
-                         HotelSettings(seed=20261283))
+                         HotelSettings(seed=20261283), scenario_definition_version="10")
         guest = run.people.get(role=Person.Role.GUEST)
         guest.hunger = guest.hunger_tolerance
         guest.save(update_fields=["hunger"])

@@ -158,7 +158,14 @@ function isPerson(value: unknown): value is Person {
     && isOptional(item.latest_water_outcome, (outcome) => hasFields(outcome, (record) =>
       isNumber(record.journey_id) && isString(record.status)
       && isString(record.source_location_code)
-      && (record.completed_at === undefined || isNullableNumber(record.completed_at)))))
+      && (record.completed_at === undefined || isNullableNumber(record.completed_at))))
+    && isOptional(item.recreation_episode, (episode) => hasFields(episode, (record) =>
+      isNumber(record.id) && (record.status === 'travelling' || record.status === 'watching')
+      && isString(record.room_code) && isNumber(record.deadline_at)
+      && isNumber(record.remaining_seconds)))
+    && isOptional(item.latest_recreation_outcome, (outcome) => hasFields(outcome, (record) =>
+      isNumber(record.episode_id) && record.activity_code === 'watch_tv'
+      && isString(record.room_code) && isNumber(record.completed_at))))
 }
 
 function isLocation(value: unknown): value is SimulationRun['locations'][number] {

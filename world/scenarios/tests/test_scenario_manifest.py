@@ -117,8 +117,8 @@ class ScenarioManifestApiTests(TestCase):
         run = create_run(
             HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
         )
-        self.assertEqual(run.scenario_manifest["definition_version"], "10")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v8")
+        self.assertEqual(run.scenario_manifest["definition_version"], "11")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v9")
         self.assertEqual(
             run.v3_configuration["effective_settings"]["guest_arrival_attention"],
             {"salience_basis_points": 8_000,

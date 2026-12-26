@@ -245,6 +245,18 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
       <strong>{person.latest_water_outcome.status.replaceAll('_', ' ')}</strong>
       <span>Water source · {person.latest_water_outcome.source_location_code}</span>
     </div>}
+    {person.recreation_episode && <div className="work-task-card">
+      <div className="eyebrow">Personal recreation</div>
+      <strong>{person.recreation_episode.status === 'travelling'
+        ? 'Travelling to your assigned room' : 'Watching TV'}</strong>
+      <span>Guest room · {person.recreation_episode.room_code}</span>
+      <span>{person.recreation_episode.remaining_seconds}s remaining</span>
+    </div>}
+    {!person.recreation_episode && person.latest_recreation_outcome && <div className="work-task-card">
+      <div className="eyebrow">Last personal recreation</div>
+      <strong>Watched TV</strong>
+      <span>Guest room · {person.latest_recreation_outcome.room_code}</span>
+    </div>}
     {detail?.fatigue_profile && <div className="staff-schedule-card sleep-card">
       <div className="eyebrow">Personal fatigue profile</div>
       <span>Sleep tolerance {Math.round(detail.fatigue_profile.tolerance * 100)}% · grows

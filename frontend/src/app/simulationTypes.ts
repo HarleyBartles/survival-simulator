@@ -23,6 +23,8 @@ export interface Person {
   water_journey?: { id: number; status: string; source_location_code: string; started_at: number; deadline_at?: number | null; remaining_seconds: number }
   meal_service_wait?: { id: number; status: 'travelling' | 'waiting'; started_at: number; deadline_at: number; service_open_at: number; remaining_seconds: number }
   latest_water_outcome?: { journey_id: number; status: 'arrived' | 'complete' | 'interrupted' | 'failed'; source_location_code: string; completed_at?: number | null }
+  recreation_episode?: { id: number; status: 'travelling' | 'watching'; room_code: string; deadline_at: number; remaining_seconds: number }
+  latest_recreation_outcome?: { episode_id: number; activity_code: 'watch_tv'; room_code: string; completed_at: number }
 }
 
 export interface MapGeometry { x: number; y: number; width: number; height: number }
