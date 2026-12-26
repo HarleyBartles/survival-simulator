@@ -1,6 +1,6 @@
 # V3 Guest-to-Receptionist Meal-Schedule Communication Plan
 
-> **For agentic workers:** This is the active capability plan for the next Stage 7 slice. Use the repository execution workflow and check off tasks as they land.
+> **Status: Complete in PR #419.** Retain this plan until a substantive successor Stage 7 slice begins, then apply the repository's completed-artifact custody policy.
 
 **Goal:** Let an arriving guest who does not know the saved restaurant meal hours ask a co-present receptionist, and let that receptionist choose whether to report the exact Run schedule.
 
@@ -95,9 +95,9 @@ This slice models the fact transfer, not conversation text. It does not attempt 
 - [x] Cover guest ask, receptionist decline and absent knowledge; separately cover answer, owner history and a later relevant meal choice.
 - [x] Inject a failure between answer event and Evidence write; prove the Run transaction rolls back and retry creates one complete answer.
 - [x] Test a persisted pending response, repeat worker dispatch and a committed answer. Compare source, actor, time and Evidence uniqueness.
-- [x] Verify expected forward migration status and the earlier version gates. Root schema migration and actual API checks remain for post-merge local deployment.
+- [x] Verify the forward migration and root API integration after merge: migration 0114 is applied, the MCP reports schema current, and the typed API creates a definition-10 Run with saved defaults.
 - [x] Update Stage 7 with the bounded result and limits. The completed scheduled-arrival plan's full scope is merged and its attention policy is promoted to ADR-0012.
-- [ ] Obtain fresh independent exact-head review, resolve findings, pass required exact-head CI, merge to main, and fast-forward the root checkout.
+- [x] Obtain fresh independent exact-head review, resolve findings, pass all four required exact-head CI checks, merge PR #419 to main, and fast-forward the root checkout.
 
 ## Acceptance
 
