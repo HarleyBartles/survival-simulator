@@ -1,8 +1,10 @@
 from django.db import connection
 from django.test import TestCase
+from django.urls import reverse
 from unittest.mock import patch
 
 from world.knowledge import EvidenceKind, EvidencePredicate
+from tools.openapi_contract import load_openapi_document, validate_response
 from world.models import (
     Activity, Evidence, V3ChoiceRequest, V3GuestMealScheduleQuestion,
     V3GuestRoomAssignment, V3ScheduledGuestArrival,
@@ -136,6 +138,50 @@ class V3GuestReceptionMealScheduleCommunicationTests(TestCase):
         self.assertFalse(Evidence.objects.filter(
             run=self.run, owner=self.guest,
             predicate=EvidencePredicate.MEAL_SERVICE_SCHEDULE.value,
+        ).exists())
+        detail = self.client.get(reverse("people:detail", args=[
+            self.run.pk, self.guest.code,
+        ]) + "?history=bounded").json()
+        self.assertEqual(detail["meal_schedule_communications"], [])
+
+    def test_answered_schedule_appears_only_in_recipients_personal_communication_history(self):
+        question = self._ask()
+        _, evidence, _ = self._respond(question, "answer")
+        question.refresh_from_db()
+        self.guest.refresh_from_db()
+        self.receptionist.refresh_from_db()
+
+        recipient_response = self.client.get(reverse("people:detail", args=[
+            self.run.pk, self.guest.code,
+        ]) + "?history=bounded")
+        self.assertEqual(recipient_response.status_code, 200)
+        recipient = recipient_response.json()
+        validate_response(
+            recipient,
+            {"$ref": "#/components/schemas/PersonDetail"},
+            load_openapi_document(),
+        )
+
+        self.assertEqual(recipient["meal_schedule_communications"], [{
+            "sender_code": self.receptionist.code,
+            "sender_name": self.receptionist.name,
+            "recipient_code": self.guest.code,
+            "communicated_at": question.response_event.simulation_time,
+            "source_event_sequence": question.response_event.sequence,
+            "meal_service_windows": evidence.value,
+        }])
+        sender = self.client.get(reverse("people:detail", args=[
+            self.run.pk, self.receptionist.code,
+        ]) + "?history=bounded").json()
+        unrelated_guest = self.client.get(reverse("people:detail", args=[
+            self.run.pk, "guest-004",
+        ]) + "?history=bounded").json()
+        self.assertEqual(sender["meal_schedule_communications"], [])
+        self.assertEqual(unrelated_guest["meal_schedule_communications"], [])
+
+        from world.history.event_history import public_run_events
+        self.assertFalse(public_run_events(self.run).filter(
+            pk=question.response_event_id,
         ).exists())
 
     def test_no_ask_option_without_a_co_present_receptionist_or_when_guest_already_knows(self):

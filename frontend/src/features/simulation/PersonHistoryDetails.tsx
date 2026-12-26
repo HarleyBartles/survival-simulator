@@ -2,6 +2,26 @@ import type { PersonDetail } from '../../app/simulationTypes'
 
 type HistoryStream = 'decisions' | 'activities' | 'events'
 
+function formatMealWindowTime(value: number) {
+  const secondsIntoDay = ((value % 86400) + 86400) % 86400
+  const hour = Math.floor(secondsIntoDay / 3600)
+  const minute = Math.floor((secondsIntoDay % 3600) / 60)
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+}
+
+function formatMealWindows(windows: Record<string, { start_seconds: number; end_seconds: number }>) {
+  const labels: Record<string, string> = {
+    breakfast: 'Breakfast',
+    lunch: 'Lunch',
+    dinner: 'Dinner',
+  }
+  const order = ['breakfast', 'lunch', 'dinner']
+  return Object.entries(windows)
+    .sort(([left], [right]) => order.indexOf(left) - order.indexOf(right))
+    .map(([window, times]) => `${labels[window] || window.replaceAll('_', ' ')} ${formatMealWindowTime(times.start_seconds)} to ${formatMealWindowTime(times.end_seconds)}`)
+    .join(' · ')
+}
+
 interface PersonHistoryDetailsProps {
   detail: PersonDetail | null
   visibleHistoryCount: Record<'decision_history' | 'activities' | 'events', number>
@@ -45,6 +65,18 @@ export default function PersonHistoryDetails({ detail, visibleHistoryCount, hist
                 : request.response.message}</div>}
               {request.source_event_sequence && <div className="fact-source">Source event {request.source_event_sequence}</div>}
               {request.response_event_sequence && <div className="fact-source">Delivered event {request.response_event_sequence}</div>}
+            </article>)}</div>}
+      <h3>Communicated meal hours</h3>
+      {!detail ? <p className="muted">Loading communication history…</p>
+        : !detail.meal_schedule_communications?.length
+          ? <p className="muted">No restaurant meal hours have been communicated to this person.</p>
+          : <div className="fact-list">{[...detail.meal_schedule_communications].reverse().map((communication) =>
+            <article className="fact-card" key={`meal-hours-${communication.source_event_sequence}`}>
+              <div className="fact-main"><strong>Restaurant meal schedule</strong>
+                <span>Communicated by {communication.sender_name}</span></div>
+              <div className="fact-source">{formatMealWindows(communication.meal_service_windows)}</div>
+              <div className="fact-source">Communicated {formatSimulationTime(communication.communicated_at)}
+                {' · '}source event {communication.source_event_sequence}</div>
             </article>)}</div>}
       <h3>Current understanding</h3>
       {!detail ? <p className="muted">Loading personal understanding…</p>

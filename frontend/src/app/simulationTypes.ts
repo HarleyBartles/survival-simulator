@@ -206,6 +206,14 @@ export interface EvidenceRecord extends HistoryRecord {
   learned_at: number
   effective_at: number
 }
+export interface MealScheduleCommunicationRecord {
+  sender_code: string
+  sender_name: string
+  recipient_code: string
+  communicated_at: number
+  source_event_sequence: number
+  meal_service_windows: Record<string, { start_seconds: number; end_seconds: number }>
+}
 export interface DecisionHistoryRecord extends HistoryRecord {
   reasons: string[]
   provider_evidence?: { attempts?: Array<{ provider: string; model?: string; outcome: string; elapsed_ms?: number; usage?: { input_tokens?: number; output_tokens?: number } }>; winner?: { provider?: string; model?: string }; resolution?: string }
@@ -218,6 +226,7 @@ export interface PersonDetail extends Record<string, unknown> {
   room_visit?: { id: string; visit_id?: number; person_id?: number; room: string; status: string; role: string; response?: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
   meal_history: MealHistoryRecord[]
   reception_service_history: ReceptionHistoryRecord[]
+  meal_schedule_communications?: MealScheduleCommunicationRecord[]
   known_understanding: UnderstandingRecord[]
   known_evidence: EvidenceRecord[]
   pressure_deferrals: Record<string, { repeat_count: number; review_at?: number | null }>

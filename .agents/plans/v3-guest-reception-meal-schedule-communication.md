@@ -1,12 +1,12 @@
 # V3 Guest-to-Receptionist Meal-Schedule Communication Plan
 
-> **Status: Complete in PR #419.** Retain this plan until a substantive successor Stage 7 slice begins, then apply the repository's completed-artifact custody policy.
+> **Status: Active follow-up.** PR #419 delivered the request, response, and owner-scoped Evidence lifecycle. A current-main audit found that the selected-person history UI does not show the named sender for that Evidence, so the accepted personal-history contract is not yet fully visible. This plan remains authoritative for that bounded closeout.
 
 **Goal:** Let an arriving guest who does not know the saved restaurant meal hours ask a co-present receptionist, and let that receptionist choose whether to report the exact Run schedule.
 
 **Architecture:** Reuse the Run's existing owner-scoped meal-service schedule fact. The guest explicitly asks a named, co-present receptionist before check-in; the receptionist makes a separate explicit answer/decline choice. Only an answer records the schedule as reported Evidence for that guest, linked to the request, sender, time and response event. The automatic room and meal-schedule communication at completed check-in stays as it is.
 
-**Tech Stack:** Django ORM and migration, existing v3 fenced Run-owned SimPy worker, typed `PersonState` decision contracts, `Evidence`, `WorldEvent`, person-history projection and current API run detail.
+**Tech Stack:** Django ORM, existing v3 fenced Run-owned SimPy worker, typed `PersonState` decision contracts, `Evidence`, `WorldEvent`, person-history projection, API person detail and React history panel.
 
 **Execution Strategy:** `manual` - this is one direct sender-recipient journey with owner state, a pending response and recovery behavior; maintain a single owner through the privacy and lifecycle seams.
 
@@ -108,6 +108,25 @@ This slice models the fact transfer, not conversation text. It does not attempt 
 - Worker replacement and duplicate command processing preserve one request and at most one terminal response/Evidence chain.
 - Definition 9/v7 and the automatic completed-check-in delivery remain unchanged; remote manager work offers remain unchanged.
 - Controlled tests prove mechanics and privacy. They do not claim natural request/answer frequency.
+
+## Task 6: Show delivered communication provenance in the recipient's personal history
+
+**Current-main finding:** The answer writes a recipient-owned `reported` `meal_service_schedule` Evidence row linked to `v3.guest.meal_schedule_communicated`. The bounded person-history projection returns generic event kind/time and Evidence source/time/sequence, but omits event actors and payload. `PersonHistoryDetails` therefore cannot identify the receptionist or render the communicated schedule as a readable message. The run-wide event stream correctly excludes these person-scoped events and must continue to do so.
+
+**Files:** `world/people/history_projections.py`, `world/v3/test_reception_communication.py`, `docs/api/openapi.yaml`, `frontend/src/app/simulationTypes.ts`, `frontend/src/features/simulation/PersonHistoryDetails.tsx`, `frontend/src/pages/SimulationPage.test.tsx`, this plan, Stage 7 roadmap and the v2 feature map.
+
+- [x] Add a falsifiable API detail test for an answered question: only the recipient's person detail includes one communication history record with the saved meal windows, named receptionist, recipient, response time and source event sequence. The record is absent for a decline, another guest, the sender's detail and the run-wide event projection.
+- [x] Prove the API test fails before adding the projection.
+- [x] Add a narrowly scoped typed person-detail projection from the recipient's answered question and its recipient-owned Evidence. Validate the answer event and source identity; do not expose generic event payloads or add data to run-wide history.
+- [x] Add a frontend assertion that displays the named sender, communicated meal windows and simulated communication time from the typed history record; prove the assertion fails before rendering is added.
+- [x] Keep earlier definition/ruleset behavior unchanged and add no migration or new communication mechanics.
+- [x] Declare the conditional response shape in OpenAPI as an optional PersonDetail field.
+- [ ] Run focused and required repository checks. Obtain fresh independent exact-head review and merge through the standard PR lane.
+
+### Additional acceptance
+
+- The recipient's selected-person history states who told them, what meal-hour fact they received, when it was communicated, and which source event supports it.
+- An unrelated person's detail and public run history do not contain the communication value or sender/recipient interaction.
 
 ## Stop Conditions
 

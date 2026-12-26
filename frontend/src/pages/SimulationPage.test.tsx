@@ -167,6 +167,35 @@ test('person panel reports the active water journey deadline and source', () => 
   expect(screen.getByText('5s remaining')).toBeInTheDocument()
 })
 
+test('person history shows the receptionist and fact in a delivered meal-hours answer', () => {
+  const communicationDetail: PersonDetail = {
+    ...detail,
+    meal_schedule_communications: [{
+      sender_code: 'receptionist-001',
+      sender_name: 'Jordan Lee',
+      recipient_code: 'guest-001',
+      communicated_at: 64800,
+      source_event_sequence: 17,
+      meal_service_windows: {
+        breakfast: { start_seconds: 25200, end_seconds: 32400 },
+        lunch: { start_seconds: 43200, end_seconds: 50400 },
+        dinner: { start_seconds: 64800, end_seconds: 79200 },
+      },
+    }],
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={queryClient}>
+    <SimulationPage {...pageProps} selectedPersonDetail={communicationDetail}
+      updatePersonDetail={vi.fn()} />
+  </QueryClientProvider>)
+
+  expect(screen.getByText('Communicated meal hours')).toBeInTheDocument()
+  expect(screen.getByText('Communicated by Jordan Lee')).toBeInTheDocument()
+  expect(screen.getByText('Breakfast 07:00 to 09:00 · Lunch 12:00 to 14:00 · Dinner 18:00 to 22:00'))
+    .toBeInTheDocument()
+  expect(screen.getByText('Communicated Day 1 18:00:00 · source event 17')).toBeInTheDocument()
+})
+
 test('person panel shows travel and waiting status for a v3 meal service wait', () => {
   const waitingDetail: PersonDetail = {
     ...detail,
