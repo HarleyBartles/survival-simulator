@@ -1607,7 +1607,7 @@ class PersonState(TypedModel):
     staff_profile: StaffProfile | None = None
     party_code: str | None = None
     age: int = Field(ge=0, le=120)
-    gender: Literal["female", "male", "nonbinary"]
+    gender: Literal["female", "male", "nonbinary", "unspecified"]
     conditions: dict[str, StrictBool] = Field(default_factory=dict)
     location_id: str
     personal_room_code: str | None = None
