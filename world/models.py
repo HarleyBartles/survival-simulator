@@ -338,6 +338,55 @@ class V3GuestCheckIn(models.Model):
         ]
 
 
+class V3GuestMealScheduleQuestion(models.Model):
+    """One co-present request for a receptionist to share the saved meal schedule."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending response"
+        ANSWERED = "answered", "Answered"
+        DECLINED = "declined", "Declined"
+        UNAVAILABLE = "unavailable", "Recipient unavailable"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE,
+                            related_name="v3_guest_meal_schedule_questions")
+    guest = models.ForeignKey("Person", on_delete=models.PROTECT,
+                              related_name="v3_meal_schedule_questions_asked")
+    receptionist = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                     related_name="v3_meal_schedule_questions_received")
+    source_evidence = models.ForeignKey("Evidence", on_delete=models.PROTECT,
+                                        related_name="v3_schedule_questions")
+    ask_choice = models.OneToOneField("V3ChoiceRequest", on_delete=models.PROTECT,
+                                      related_name="meal_schedule_question_asked")
+    request_event = models.OneToOneField("WorldEvent", on_delete=models.PROTECT,
+                                         related_name="v3_meal_schedule_question_requested")
+    response_choice = models.OneToOneField(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="meal_schedule_question_response",
+    )
+    response_event = models.OneToOneField(
+        "WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="v3_meal_schedule_question_answered",
+    )
+    requested_at = models.PositiveBigIntegerField()
+    resolved_at = models.PositiveBigIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(status="pending", resolved_at__isnull=True,
+                             response_event__isnull=True)
+                           | Q(status="answered", resolved_at__isnull=False,
+                               response_choice__isnull=False, response_event__isnull=False)
+                           | Q(status="declined", resolved_at__isnull=False,
+                               response_choice__isnull=False, response_event__isnull=True)
+                           | Q(status="unavailable", resolved_at__isnull=False,
+                               response_event__isnull=True)),
+                name="v3_guest_schedule_question_status_fields_match",
+            ),
+        ]
+
+
 class V3GuestCheckInDeferral(models.Model):
     """A Receptionist declined one waiting guest request and is not re-prompted for it."""
 

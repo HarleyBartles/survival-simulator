@@ -16,6 +16,8 @@ PERSON_SCOPED_EVENT_KINDS = frozenset({
     "v3.guest.checkin_service_observation_batch_completed",
     "v3.guest.arrival_observed",
     "v3.guest.arrival_observation_batch_completed",
+    "v3.guest.meal_schedule_question_asked",
+    "v3.guest.meal_schedule_communicated",
 })
 
 PERSON_SCOPED_EVENT_FILTER = (

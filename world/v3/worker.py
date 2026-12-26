@@ -453,9 +453,14 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             active_water_guest_ids = set(run.v3_water_journeys.filter(
                 status__in=("travelling", "drinking"),
             ).values_list("active_person_id", flat=True))
+            pending_communication_guest_ids = set(
+                run.v3_guest_meal_schedule_questions.filter(status="pending")
+                .values_list("guest_id", flat=True)
+            )
             arrival = next((item for item in arrivals
                             if item.person_id not in active_guest_ids
                             and item.person_id not in active_water_guest_ids
+                            and item.person_id not in pending_communication_guest_ids
                             and (item.next_checkin_prompt_at is None
                                  or item.next_checkin_prompt_at <= run.simulation_time)), None)
             if arrival is not None:
@@ -627,6 +632,31 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if not run_supports_first_hotel_checkin(run):
         return None
+
+    from world.scenarios.manifest import run_supports_first_hotel_direct_reception_communication
+    if run_supports_first_hotel_direct_reception_communication(run):
+        question = run.v3_guest_meal_schedule_questions.filter(
+            status="pending",
+        ).select_related("guest", "receptionist").order_by("requested_at", "pk").first()
+        if question is not None:
+            from world.v3.reception_communication import (
+                apply_meal_schedule_response, freeze_meal_schedule_response,
+            )
+            choice = freeze_meal_schedule_response(
+                run.pk, question.pk, owner_id=owner_id,
+                fencing_generation=fencing_generation,
+            )
+            if choice is not None:
+                resolved = (resolve_frozen_choice(
+                    choice.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+                ) if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
+                _, evidence, result = apply_meal_schedule_response(
+                    resolved.pk, owner_id=owner_id,
+                    fencing_generation=fencing_generation, command_id=command_id,
+                )
+                return runtime_from_sql_snapshot(
+                    run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+                ), result
 
     active = V3GuestCheckIn.objects.filter(
         run=run,

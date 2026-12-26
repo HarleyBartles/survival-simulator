@@ -87,12 +87,38 @@ class ScenarioManifestApiTests(TestCase):
         self.assertFalse(run_supports_first_hotel_arrival_awareness(wrong_ruleset))
         self.assertFalse(run_supports_first_hotel_arrival_awareness(historical_v2))
 
-    def test_default_first_hotel_saves_provisional_arrival_attention_values(self):
+    def test_direct_reception_communication_is_pinned_to_definition_ten_and_ruleset_eight(self):
+        from world.scenarios.manifest import run_supports_first_hotel_direct_reception_communication
+
+        current = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v8",
+            scenario_manifest={"schema_version": 1, "scenario_code": "first_hotel",
+                               "definition_version": "10"},
+        )
+        older = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v7",
+            scenario_manifest={"schema_version": 1, "scenario_code": "first_hotel",
+                               "definition_version": "9"},
+        )
+        mismatched = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v7",
+            scenario_manifest={"schema_version": 1, "scenario_code": "first_hotel",
+                               "definition_version": "10"},
+        )
+
+        self.assertTrue(run_supports_first_hotel_direct_reception_communication(current))
+        self.assertFalse(run_supports_first_hotel_direct_reception_communication(older))
+        self.assertFalse(run_supports_first_hotel_direct_reception_communication(mismatched))
+
+    def test_default_first_hotel_saves_provisional_arrival_attention_values_and_communication_gate(self):
         run = create_run(
             HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
         )
-        self.assertEqual(run.scenario_manifest["definition_version"], "9")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v7")
+        self.assertEqual(run.scenario_manifest["definition_version"], "10")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v8")
         self.assertEqual(
             run.v3_configuration["effective_settings"]["guest_arrival_attention"],
             {"salience_basis_points": 8_000,
@@ -102,6 +128,7 @@ class ScenarioManifestApiTests(TestCase):
         self.assertTrue(scenario_manifest.run_supports_first_hotel_checkin(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_hydration(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_meal_windows(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_direct_reception_communication(run))
         self.assertTrue(scenario_manifest.run_supports_v3_housekeeping_key_entry(run))
         self.assertTrue(scenario_manifest.run_supports_off_duty_reception_volunteer(run))
         self.assertTrue(scenario_manifest.run_supports_off_duty_cook_volunteer(run))
