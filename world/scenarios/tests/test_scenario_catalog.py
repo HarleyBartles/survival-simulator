@@ -10,7 +10,7 @@ class HistoricalScenarioCatalogTests(SimpleTestCase):
 
         self.assertIsNotNone(preset)
         self.assertEqual(preset.label, "First hotel")
-        self.assertEqual(preset.version, "7")
+        self.assertEqual(preset.version, "8")
         self.assertEqual(preset.purpose, "product")
         self.assertIn("setup", preset.audiences)
         self.assertNotIn("tooling", preset.audiences)

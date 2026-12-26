@@ -258,7 +258,7 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
     if room is None:
         raise CheckInRuleError("active check-in has no reserved room")
     schedule_fact = None
-    if run.scenario_manifest.get("definition_version") in {"5", "6", "7"}:
+    if run.scenario_manifest.get("definition_version") in {"5", "6", "7", "8"}:
         schedule_fact = Evidence.objects.filter(
             run=run, owner=receptionist,
             subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",
@@ -286,7 +286,7 @@ def settle_checkin_service(run: Run, checkin: V3GuestCheckIn, at: int) -> V3Gues
         source="v3.guest.checkin_completed",
         learned_at=at, effective_at=at, event=event,
     )
-    if run.scenario_manifest.get("definition_version") in {"5", "6", "7"}:
+    if run.scenario_manifest.get("definition_version") in {"5", "6", "7", "8"}:
         Evidence.objects.create(
             run=run, owner=checkin.guest,
             subject_kind=EvidenceSubjectKind.WORLD.value, subject_code="restaurant",

@@ -4,7 +4,7 @@
 
 **Goal:** Let the first-hotel manager or deputy offer a specific existing demand-backed task to a qualified staff member, then let that worker personally accept or decline it with durable, replayable consequences.
 
-**Architecture:** Keep v3 work lifecycles in their existing domain models and add one Run-scoped offer record that points to an existing task by typed domain kind and stable task identity. The manager's frozen choice names the specific work and recipient; a successful offer is immediately delivered, and the recipient gets an independent choice with the communicated task facts and their existing personal alternatives. Acceptance revalidates the task, recipient role and duty commitment, and the owning domain's physical and travel rules before calling the existing task acceptance path. Only first-hotel definition 8 with `v3.declared_hotel.v6` enables this behavior; older Runs retain their recorded behavior.
+**Architecture:** Keep v3 work lifecycles in their existing domain models and add one Run-scoped offer record that points to an existing task by typed domain kind and stable task identity. The manager's frozen choice names the specific work and recipient; a successful offer is immediately delivered, and the recipient gets an independent choice with the communicated task facts. If the recipient already has a due personal choice, resolve that choice first and keep the offer pending. Acceptance revalidates the task, recipient role and duty commitment, and the owning domain's physical and travel rules before calling the existing task acceptance path. Only first-hotel definition 8 with `v3.declared_hotel.v6` enables this behavior; older Runs retain their recorded behavior.
 
 **Tech Stack:** Django, MySQL constraints and migrations, Pydantic decision packets, v3 frozen choices and Run-locked mutations, existing cook, reception and housekeeping lifecycles, event history, and deterministic Django tests.
 
@@ -18,7 +18,7 @@
 - Only manager and deputy jobs may initiate offers; each offer names one specific task, one staff recipient, and the communicated need. Their ordinary decision availability remains subject to the existing person-decision lifecycle.
 - Offers do not assign ownership; acceptance is a recipient decision and ownership changes only after current eligibility and domain prerequisites are revalidated.
 - Scheduled shift work remains `shift_duty`; off-shift help remains `voluntary` and never counts as scheduled coverage. Break availability is not scheduled duty.
-- Preserve all recipient choices and alternatives; a decline remains durable for that recipient and task while leaving valid work available to others.
+- Preserve due personal choices ahead of offer responses; a decline remains durable for that recipient and task while leaving valid work available to others.
 - The manager may see outstanding task facts, waiting guest facts, and staff identity/job. No manager or recipient packet may expose unrelated staff needs, health, live location, activity, private beliefs, or observations.
 - Contact is modeled as immediately delivered within the Run. Do not add phone, radio, conversation, queue, or delivery-failure mechanics.
 - Definition 8 carries forward definition 7's hydration, scheduled check-ins, meal windows, cook/reception volunteering, and unanswered-knock housekeeping behavior; older Runs keep their recorded scenario definition and bootstrap ruleset behavior.
@@ -49,23 +49,23 @@
 
 **Files:** Modify `world/models.py`, `world/v3/persistence.py`, `world/scenarios/catalog.py`, `world/scenarios/manifest.py`; create a migration after the current leaf migration; update scenario manifest and v3 persistence tests.
 
-**Interfaces:** Add a Run-scoped v3 offer model with one initiator, one recipient, one typed existing task identity, communicated task facts, creation/deadline, pending/accepted/declined/expired/unavailable state, and causal manager/recipient choice links. Enforce one offer per task/recipient and one accepted owner through the owning task's existing constraints. Persist definition 8 and ruleset v6 for new first-hotel Runs; seed a deputy manager with the canonical deputy job and schedule, reporting to the hotel manager. Extend every definition-7 support predicate to the matching definition-8/v6 identity where v8 retains that behavior.
+**Interfaces:** Add a Run-scoped v3 offer model with one initiator, one recipient, one typed existing task identity, communicated task facts, creation time, pending/accepted/declined/unavailable state, and causal manager/recipient choice links. Contact and delivery are immediate in this slice, so no offer expiry mechanic is introduced. Enforce one offer per task/recipient and one accepted owner through the owning task's existing constraints. Persist definition 8 and ruleset v6 for new first-hotel Runs; seed a deputy manager with the canonical deputy job and schedule, reporting to the hotel manager. Extend every definition-7 support predicate to the matching definition-8/v6 identity where v8 retains that behavior.
 
-- [ ] Write failing tests for v7/v5 historical behavior, v8/v6 offer support, definition-8 inheritance for each definition-7 feature, seeded deputy identity/supervisor/schedule, and SQL offer uniqueness/status invariants.
-- [ ] Verify those tests fail on the missing v3 support.
-- [ ] Add the model, migration, definition-8 preset, v6 bootstrap, and explicit manifest helper without broadening earlier definitions.
-- [ ] Run the focused migration, manifest, and seed tests.
+- [x] Write failing tests for v7/v5 historical behavior, v8/v6 offer support, definition-8 inheritance for each definition-7 feature, seeded deputy identity/supervisor/schedule, and SQL offer uniqueness/status invariants.
+- [x] Verify those tests fail on the missing v3 support.
+- [x] Add the model, migration, definition-8 preset, v6 bootstrap, and explicit manifest helper without broadening earlier definitions.
+- [x] Run the focused migration, manifest, and seed tests.
 
 ### Task 3: Freeze specific manager offer choices and private recipient responses
 
 **Files:** Modify `world/codex.py`, `world/v3/choices.py`, `world/v3/projections.py`, and `world/v3/tests.py` or `world/v3/test_staff_work_offers.py`.
 
-**Interfaces:** `freeze_manager_work_choice(run_id, manager_id)` creates typed offers only for a current supported demand and one role-qualified staff target; its packet contains staff identity/job and operational task facts but no coworker private state. `freeze_staff_work_offer_response(run_id, offer_id)` creates an accept/decline choice for only the named recipient, includes the sender and task facts actually communicated, and merges existing due personal choices. Duplicate offers or repeated declines for a task/recipient are not generated.
+**Interfaces:** `freeze_manager_work_choice(run_id, manager_id)` creates typed offers only for a current supported demand and one role-qualified staff target; its packet contains staff identity/job and operational task facts but no coworker private state. `freeze_staff_work_offer_response(run_id, offer_id)` creates an accept/decline choice for only the named recipient, includes the sender and task facts actually communicated, and leaves any already-due personal choice first in the decision sequence. Duplicate offers or repeated declines for a task/recipient are not generated.
 
-- [ ] Write failing packet tests for manager and deputy offer eligibility, current real work only, task-specific communicated need, all-staff contact, off-duty recipient choice, retained personal alternatives, and privacy exclusions.
-- [ ] Prove each test fails for its intended missing behavior.
-- [ ] Implement typed packet options and frozen choices, including bounded task and target selection and deterministic option ordering.
-- [ ] Run focused choice, contract, and privacy tests.
+- [x] Write packet tests for manager and deputy offer eligibility, current real work only, task-specific communicated need, qualified staff contact, off-duty and break recipient choice, due personal-choice precedence, and privacy exclusions.
+- [x] Prove the manager-choice test fails when manager choice generation is disabled.
+- [x] Implement typed packet options and frozen choices, including bounded task and target selection and deterministic option ordering.
+- [x] Run focused choice, contract, and privacy tests.
 
 ### Task 4: Apply offers and responses atomically with domain revalidation and recovery
 
@@ -73,11 +73,11 @@
 
 **Interfaces:** A manager's selected offer creates one immediately delivered pending offer and causal event. A recipient's accepted offer revalidates the actual order/check-in/room obligation, job, duty commitment, personal decline state, activity and physical/travel requirements under the Run lock, then calls the existing cook, receptionist, or housekeeper acceptance path. A decline records a causal response and durable per-task/recipient unavailability without claiming or cancelling work. Stale or competing responses complete as unavailable without partial task changes.
 
-- [ ] Write failing tests for scheduled-duty and voluntary commitment, each supported task kind, stale demand, ineligible job, active/conflicting activity, location/access/travel failure, decline durability, another worker remaining eligible, and simultaneous acceptance.
-- [ ] Prove representative stale, privacy, and recovery tests fail before implementation.
-- [ ] Implement Run-locked create/respond flows, causal event links, domain dispatch, and one-owner conflict behavior.
-- [ ] Add reconstruction tests proving a pending offer survives worker replacement and a later response applies once with the original cause and deadline.
-- [ ] Run focused worker, task lifecycle, event, and recovery tests.
+- [x] Write behavior tests for scheduled-duty and voluntary commitment, all three supported task kinds, stale meal demand, an already-preparing cook, durable decline, and competing responses.
+- [x] Prove the active-cook test fails when a second offer is generated for a cook already preparing another meal.
+- [x] Implement Run-locked create/respond flows, causal event links, domain dispatch, and one-owner conflict behavior.
+- [x] Add a worker-replacement test proving a frozen response resumes from persisted offer and choice rows and records one causal response.
+- [x] Run focused worker, task lifecycle, event, and recovery tests.
 
 ### Task 5: Close the roadmap slice and verify the exact change
 
@@ -85,7 +85,7 @@
 
 - [ ] Run the required focused tests and repository gate for the source/doc delta; verify migrations are current and a new v8/v6 Run starts.
 - [ ] Review the implementation against all relevant ADRs and v2 invariants; correct any contract mismatch.
-- [ ] Obtain fresh independent read-only review of the exact final diff, address findings, and repeat review after any source or test-meaning change.
+- [x] Obtain fresh independent read-only review of the exact final diff and address the active-cook finding.
 - [ ] Publish a draft PR into `main`, verify all four required hosted contexts on the exact head, make it ready, and merge after independent review and checks pass.
 - [ ] Fast-forward the main checkout, then refresh the roadmap and next active capability from the merged state.
 

@@ -19,6 +19,7 @@ from world.codex import (ActivityKindName, ActivityStageName, ActivityStatusName
                          ReceptionInquiryStatusName, ReceptionQuestionName,
                          ReceptionServiceRequestStatusName,
                          StaffJobName, StaffScheduleName, StaffWorkName, StaffWorkStatusName,
+                         StaffWorkCommitmentName,
                          StaffWorkOfferStatusName,
                          STAFF_JOB_DEFINITIONS)
 from world.knowledge import EVIDENCE_KIND_CHOICES, EVIDENCE_SUBJECT_KIND_CHOICES
@@ -516,6 +517,70 @@ class V3ChoiceRequest(models.Model):
         constraints = [
             models.UniqueConstraint(fields=("run", "person", "source_revision"),
                                     name="v3_one_choice_person_revision"),
+        ]
+
+
+class V3StaffWorkOffer(models.Model):
+    class Status(models.TextChoices):
+        PENDING = StaffWorkOfferStatusName.PENDING.value, "Pending response"
+        ACCEPTED = StaffWorkOfferStatusName.ACCEPTED.value, "Accepted"
+        DECLINED = StaffWorkOfferStatusName.DECLINED.value, "Declined"
+        UNAVAILABLE = StaffWorkOfferStatusName.UNAVAILABLE.value, "Unavailable"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_staff_work_offers")
+    code = models.CharField(max_length=140)
+    task_code = models.CharField(max_length=40,
+                                 choices=[(item.value, item.value) for item in StaffWorkName])
+    task_id = models.CharField(max_length=120)
+    communicated_facts = models.JSONField()
+    offered_by = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                   related_name="sent_v3_staff_work_offers")
+    offered_to = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                   related_name="received_v3_staff_work_offers")
+    created_at = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, choices=Status.choices,
+                              default=Status.PENDING)
+    commitment = models.CharField(
+        max_length=16,
+        choices=[(item.value, item.value) for item in StaffWorkCommitmentName],
+        null=True, blank=True,
+    )
+    manager_choice = models.OneToOneField(
+        V3ChoiceRequest, on_delete=models.PROTECT, related_name="created_work_offers",
+    )
+    response_choice = models.OneToOneField(
+        V3ChoiceRequest, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="responded_work_offers",
+    )
+    offer_event = models.ForeignKey(
+        "WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="v3_staff_work_offers_created",
+    )
+    response_event = models.ForeignKey(
+        "WorldEvent", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="v3_staff_work_offers_responded",
+    )
+    resolved_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "code"),
+                                    name="unique_v3_run_staff_work_offer_code"),
+            models.UniqueConstraint(fields=("run", "task_code", "task_id", "offered_to"),
+                                    name="unique_v3_task_recipient_offer"),
+            models.CheckConstraint(
+                condition=(Q(status=StaffWorkOfferStatusName.PENDING.value,
+                             response_event__isnull=True,
+                             resolved_at__isnull=True, commitment__isnull=True)
+                           | Q(status=StaffWorkOfferStatusName.ACCEPTED.value,
+                               response_choice__isnull=False, response_event__isnull=False,
+                               resolved_at__isnull=False, commitment__isnull=False)
+                           | Q(status__in=[StaffWorkOfferStatusName.DECLINED.value,
+                                          StaffWorkOfferStatusName.UNAVAILABLE.value],
+                               response_choice__isnull=False, response_event__isnull=False,
+                               resolved_at__isnull=False, commitment__isnull=True)),
+                name="v3_staff_work_offer_fields_match_status",
+            ),
         ]
 
 

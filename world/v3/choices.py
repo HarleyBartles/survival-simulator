@@ -47,6 +47,8 @@ from world.codex import (
     StaffWorkName,
     StaffWorkStatusName,
     StaffWorkOption,
+    StaffContactTarget,
+    V3StaffWorkOfferOption,
     SettingName,
     StaffScheduleName,
     TraitName,
@@ -60,6 +62,7 @@ from world.models import (
     V3CookWorkDeferral, V3MealServiceWait, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
     V3GuestRoomAssignment, V3HousekeepingObligation, V3HousekeepingVisit,
     V3PersonBelief, V3WaterJourney,
+    V3StaffWorkOffer,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.provider_attempt_history import (
@@ -98,7 +101,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8"}
             and guest.location.code == "restaurant")
 
 
@@ -106,7 +109,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -786,6 +789,10 @@ def cook_work_commitment(run: Run, cook: Person) -> StaffWorkCommitmentName | No
     if (cook.run_id != run.pk or cook.role != Person.Role.STAFF
             or cook.job_code != StaffJobName.COOK.value or cook.location.code != "kitchen"):
         return None
+    if V3RestaurantOrder.objects.filter(
+            run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+    ).exists():
+        return None
     _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, run.simulation_time)
     if duty_state == StaffDutyStateName.ON_SHIFT:
         return (StaffWorkCommitmentName.SHIFT_DUTY
@@ -963,6 +970,573 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
                     V3HousekeepingVisit.Status.EXITING,
                     V3HousekeepingVisit.Status.DND_EXITING),
     ).exists()
+
+
+def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
+                               fencing_generation=None) -> V3ChoiceRequest:
+    """Freeze one manager/deputy's typed choices over current staff demand."""
+    from world.scenarios.manifest import run_supports_manager_directed_work
+
+    run = Run.objects.get(pk=run_id)
+    manager = Person.objects.select_related("location").filter(
+        pk=manager_id, run=run, role=Person.Role.STAFF,
+        job_code__in=(StaffJobName.HOTEL_MANAGER.value, StaffJobName.DEPUTY_MANAGER.value),
+    ).first()
+    if manager is None or not run_supports_manager_directed_work(run):
+        raise DecisionError("manager_offers_unavailable", "Manager-directed work is not enabled here")
+    _, manager_duty, _ = staff_duty_context(manager.staff_schedule_code, run.simulation_time)
+    if (manager_duty != StaffDutyStateName.ON_SHIFT
+            or staff_personal_choice_due(manager, run.simulation_time)
+            or V3SleepEpisode.objects.filter(
+                run=run, person=manager,
+                status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
+            ).exists()
+            or V3WaterJourney.objects.filter(
+                run=run, active_person=manager,
+                status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+            ).exists()):
+        raise DecisionError("manager_offers_unavailable", "Manager is not available to contact staff")
+    tasks = []
+    for order in V3RestaurantOrder.objects.filter(
+            run=run, status=V3RestaurantOrder.Status.SEATED,
+            person__location__code="restaurant",
+    ).select_related("person").order_by("arrival_order", "person__code"):
+        tasks.append((StaffWorkName.KITCHEN_PREPARATION, f"v3-order:{order.pk}", "kitchen", "Kitchen",
+                      {"need": "A seated diner is waiting for meal preparation.",
+                       "guest_name": order.person.name},
+                      f"Prepare the seated meal for {order.person.name}"))
+    has_active_checkin_service = V3GuestCheckIn.objects.filter(
+        run=run, status=V3GuestCheckIn.Status.SERVICING,
+    ).exists()
+    for checkin in (() if has_active_checkin_service else V3GuestCheckIn.objects.filter(
+            run=run, status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.PAUSED),
+    ).filter(Q(status=V3GuestCheckIn.Status.PAUSED)
+             | Q(patience_deadline__gt=run.simulation_time)).select_related(
+                 "guest",
+             ).order_by("request_order")):
+        tasks.append((StaffWorkName.RECEPTION_SERVICE, f"v3-checkin:{checkin.pk}", "lobby", "Lobby",
+                      {"need": "A guest is waiting for check-in service.",
+                       "guest_name": checkin.guest.name, "request_status": checkin.status},
+                      f"Provide check-in service for {checkin.guest.name}"))
+    for obligation in V3HousekeepingObligation.objects.filter(
+            run=run, status=V3HousekeepingObligation.Status.AVAILABLE,
+            due_at__lte=run.simulation_time,
+    ).select_related("room").order_by("due_at", "room__code"):
+        tasks.append((StaffWorkName.GUEST_ROOM_CLEANING, f"v3-room-obligation:{obligation.pk}",
+                      obligation.room.code, obligation.room.name,
+                      {"need": "This room has a due housekeeping obligation.",
+                       "room_code": obligation.room.code},
+                      f"Clean room {obligation.room.code}"))
+    all_staff = list(run.people.filter(role=Person.Role.STAFF).order_by("code"))
+    contacts = {}
+    options = []
+    work_definitions = {}
+    for task_code, task_id, location_id, location_name, facts, label in tasks:
+        if len(options) >= 40:
+            break
+        definition = STAFF_WORK_DEFINITIONS[task_code]
+        if task_code == StaffWorkName.RECEPTION_SERVICE:
+            from world.scenarios.manifest import run_supports_off_duty_reception_volunteer
+            definition = definition.model_copy(update={
+                "allow_off_shift_volunteer": run_supports_off_duty_reception_volunteer(run),
+            })
+        work_definitions[task_code] = definition
+        for recipient in all_staff:
+            if (recipient.pk == manager.pk
+                    or recipient.job_code not in {job.value for job in definition.eligible_jobs}
+                    or V3StaffWorkOffer.objects.filter(
+                        run=run, task_code=task_code.value, task_id=task_id,
+                        offered_to=recipient,
+                    ).exists()):
+                continue
+            if task_code == StaffWorkName.KITCHEN_PREPARATION:
+                _, recipient_duty, _ = staff_duty_context(
+                    recipient.staff_schedule_code, run.simulation_time,
+                )
+                cook_available = cook_work_commitment(run, recipient) is not None
+                if not cook_available and recipient_duty == StaffDutyStateName.BREAK_AVAILABLE:
+                    from world.scenarios.manifest import run_supports_manager_directed_work
+                    cook_available = (
+                        run_supports_manager_directed_work(run)
+                        and recipient.location.code == "kitchen"
+                        and not V3RestaurantOrder.objects.filter(
+                            run=run, cook=recipient,
+                            status=V3RestaurantOrder.Status.PREPARING,
+                        ).exists()
+                    )
+                if not cook_available:
+                    continue
+                if (recipient_duty != StaffDutyStateName.ON_SHIFT
+                        and V3CookWorkDeferral.objects.filter(
+                            order_id=int(task_id.removeprefix("v3-order:")),
+                            cook=recipient,
+                        ).exists()):
+                    continue
+            elif task_code == StaffWorkName.RECEPTION_SERVICE:
+                checkin_id = int(task_id.removeprefix("v3-checkin:"))
+                if (V3GuestCheckIn.objects.filter(
+                        pk=checkin_id, status=V3GuestCheckIn.Status.WAITING,
+                ).exists() and V3GuestCheckInDeferral.objects.filter(
+                    checkin_id=checkin_id, receptionist=recipient,
+                ).exists()):
+                    continue
+            if task_code == StaffWorkName.GUEST_ROOM_CLEANING:
+                from world.v3.housekeeping import eligible_room_obligations
+                try:
+                    eligible_room_ids = {
+                        item.pk for item in eligible_room_obligations(
+                            run.pk, recipient.pk, run.simulation_time,
+                        )
+                    }
+                except ValueError:
+                    eligible_room_ids = set()
+                obligation_id = int(task_id.removeprefix("v3-room-obligation:"))
+                if obligation_id not in eligible_room_ids:
+                    continue
+            contacts[recipient.code] = StaffContactTarget(
+                id=recipient.code, name=recipient.name, job_code=StaffJobName(recipient.job_code),
+            )
+            options.append(V3StaffWorkOfferOption(
+                id=f"offer:{task_code.value}:{task_id}:{recipient.code}",
+                kind="v3_staff_work_offer", action="offer", task_code=task_code,
+                task_id=task_id, target_person_id=recipient.code,
+                target_person_name=recipient.name,
+                target_job_code=StaffJobName(recipient.job_code),
+                target_location_id=location_id, target_location_name=location_name,
+                communicated_facts=facts, reason=facts["need"], label=label,
+                estimated_duration_seconds=definition.duration_seconds,
+            ))
+            if len(options) >= 40:
+                break
+    if not options:
+        raise DecisionError("no_manager_work_offers", "There is no unoffered eligible staff for live work")
+    job = StaffJobName(manager.job_code)
+    schedule, duty, remaining = staff_duty_context(manager.staff_schedule_code, run.simulation_time)
+    job_definition = STAFF_JOB_DEFINITIONS[job]
+    profile = StaffProfile(
+        job_code=job, title=job_definition.title, department=job_definition.department,
+        schedule_code=StaffScheduleName(manager.staff_schedule_code), shift_code=schedule.shift,
+        duty_state=duty, remaining_shift_seconds=remaining,
+        break_start_seconds=schedule.break_start_seconds,
+        break_end_seconds=schedule.break_end_seconds,
+    )
+    state = PersonState(
+        id=manager.code, name=manager.name, role="staff", staff_profile=profile,
+        age=manager.age,
+        gender=manager.gender if manager.gender != "unspecified" else "nonbinary",
+        conditions=manager.conditions, location_id=manager.location.code,
+        known_location_codes=[manager.location.code],
+        needs={"hunger": float(manager.hunger), "thirst": float(manager.thirst),
+               "fatigue": float(manager.fatigue), "recreation": float(manager.recreation),
+               "danger": float(manager.perceived_danger)},
+        traits={trait.value: float(manager.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+    )
+    intention = IntentionName.RESPOND_TO_TASK
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION, active_intention=intention.value,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={option.id: intention.value for option in options},
+        ),
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        trait_definitions=TRAIT_DEFINITIONS, condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
+        activity_definitions=ACTIVITY_DEFINITIONS,
+        staff_work_definitions=work_definitions,
+        known_evidence=[], staff_contacts=list(contacts.values()), options=options,
+    )
+    return freeze_choice(run.pk, manager.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
+
+
+@transaction.atomic
+def apply_manager_work_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
+                              command_id=None):
+    """Commit one selected existing-demand offer under the Run lock."""
+    from world.codex import StaffTaskOfferActionName
+    from world.v3.events import append_event
+    from world.scenarios.manifest import run_supports_manager_directed_work
+
+    initial = V3ChoiceRequest.objects.select_related("run").get(pk=choice_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    choice = V3ChoiceRequest.objects.select_for_update().select_related("person").get(pk=choice_id)
+    manager = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
+    if (choice.status != V3ChoiceRequest.Status.ANSWERED
+            or choice.source_revision != run.revision
+            or not run_supports_manager_directed_work(run)
+            or manager.job_code not in (StaffJobName.HOTEL_MANAGER.value,
+                                        StaffJobName.DEPUTY_MANAGER.value)):
+        raise DecisionError("stale_manager_offer", "Manager offer choice is no longer current")
+    packet = DecisionPacket.model_validate(choice.packet)
+    selected = next((option for option in packet.options
+                     if option.id == (choice.answer or {}).get("answer", {}).get("option_id")), None)
+    if (not isinstance(selected, V3StaffWorkOfferOption)
+            or selected.action != StaffTaskOfferActionName.OFFER):
+        raise DecisionError("invalid_manager_offer", "Answer does not identify a typed work offer")
+    recipient = Person.objects.select_for_update().filter(
+        run=run, code=selected.target_person_id, role=Person.Role.STAFF,
+        job_code=selected.target_job_code.value,
+    ).first()
+    definition = packet.staff_work_definitions[selected.task_code]
+    if (recipient is None or recipient.job_code not in {job.value for job in definition.eligible_jobs}
+            or V3StaffWorkOffer.objects.filter(
+                run=run, task_code=selected.task_code.value, task_id=selected.task_id,
+                offered_to=recipient,
+            ).exists()):
+        choice.status = V3ChoiceRequest.Status.STALE
+        choice.save(update_fields=["status"])
+        _advance_decision_state(run)
+        run.revision += 1
+        run.save(update_fields=["revision"])
+        result = {"id": run.pk, "revision": run.revision,
+                  "decision_state_version": run.decision_state_version,
+                  "simulation_time": run.simulation_time,
+                  "applied_choice_id": choice.pk, "offer_id": None}
+        if command_id is not None:
+            complete_run_command_locked(run, command_id, owner_id, fencing_generation, result)
+        return choice, None, result
+    # Recheck that the typed task still exists in the owning domain.
+    live = False
+    if selected.task_code == StaffWorkName.KITCHEN_PREPARATION:
+        live = V3RestaurantOrder.objects.filter(
+            run=run, pk=selected.task_id.removeprefix("v3-order:"),
+            status=V3RestaurantOrder.Status.SEATED, person__location__code="restaurant",
+        ).exists()
+    elif selected.task_code == StaffWorkName.RECEPTION_SERVICE:
+        try:
+            checkin_id = int(selected.task_id.removeprefix("v3-checkin:"))
+        except ValueError:
+            checkin_id = -1
+        live = V3GuestCheckIn.objects.filter(
+            run=run, pk=checkin_id,
+        ).filter(Q(status=V3GuestCheckIn.Status.PAUSED)
+                 | Q(status=V3GuestCheckIn.Status.WAITING,
+                     patience_deadline__gt=run.simulation_time)).exists()
+    elif selected.task_code == StaffWorkName.GUEST_ROOM_CLEANING:
+        try:
+            obligation_id = int(selected.task_id.removeprefix("v3-room-obligation:"))
+        except ValueError:
+            obligation_id = -1
+        live = V3HousekeepingObligation.objects.filter(
+            run=run, pk=obligation_id, status=V3HousekeepingObligation.Status.AVAILABLE,
+            due_at__lte=run.simulation_time,
+        ).exists()
+    if not live:
+        choice.status = V3ChoiceRequest.Status.STALE
+        choice.save(update_fields=["status"])
+        _advance_decision_state(run)
+        run.revision += 1
+        run.save(update_fields=["revision"])
+        result = {"id": run.pk, "revision": run.revision,
+                  "decision_state_version": run.decision_state_version,
+                  "simulation_time": run.simulation_time,
+                  "applied_choice_id": choice.pk, "offer_id": None}
+        if command_id is not None:
+            complete_run_command_locked(run, command_id, owner_id, fencing_generation, result)
+        return choice, None, result
+    offer = V3StaffWorkOffer.objects.create(
+        run=run, code=f"offer-{choice.pk}-{recipient.code}",
+        task_code=selected.task_code.value, task_id=selected.task_id,
+        communicated_facts={
+            **selected.communicated_facts,
+            "label": selected.label,
+            "target_location_id": selected.target_location_id,
+            "target_location_name": selected.target_location_name,
+            "estimated_duration_seconds": selected.estimated_duration_seconds,
+        },
+        offered_by=manager, offered_to=recipient, created_at=run.simulation_time,
+        manager_choice=choice,
+    )
+    event = append_event(
+        run, "v3.staff_work.offer_created", at=run.simulation_time,
+        person_id=manager.pk, actors=(manager.code, recipient.code),
+        location_id=manager.location_id,
+        payload={"offer_id": offer.code, "task_code": offer.task_code,
+                 "task_id": offer.task_id, "offered_to_person_id": recipient.code,
+                 "communicated_facts": offer.communicated_facts,
+                 "choice_request_id": choice.pk},
+    )
+    offer.offer_event = event
+    offer.save(update_fields=["offer_event"])
+    choice.status = V3ChoiceRequest.Status.APPLIED
+    choice.save(update_fields=["status"])
+    _advance_decision_state(run)
+    run.revision += 1
+    run.save(update_fields=["revision"])
+    result = {
+        "id": run.pk, "revision": run.revision,
+        "decision_state_version": run.decision_state_version,
+        "simulation_time": run.simulation_time,
+        "applied_choice_id": choice.pk, "offer_id": offer.pk,
+    }
+    if command_id is not None:
+        complete_run_command_locked(run, command_id, owner_id, fencing_generation, result)
+    return choice, offer, result
+
+
+@transaction.atomic
+def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=None,
+                                     fencing_generation=None) -> V3ChoiceRequest:
+    """Deliver an offer as a private accept/decline choice to its recipient."""
+    run = Run.objects.select_for_update().get(pk=run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    offer = V3StaffWorkOffer.objects.select_related(
+        "offered_to__location", "offered_by",
+    ).select_for_update().filter(
+        pk=offer_id, run=run, status=V3StaffWorkOffer.Status.PENDING,
+        response_choice__isnull=True,
+    ).first()
+    if offer is None:
+        raise DecisionError("work_offer_unavailable", "Offer is no longer awaiting a response")
+    recipient = offer.offered_to
+    if staff_personal_choice_due(recipient, run.simulation_time):
+        raise DecisionError("staff_personal_choice_due", "Resolve the recipient's personal choice first")
+    definition = STAFF_WORK_DEFINITIONS[StaffWorkName(offer.task_code)]
+    if offer.task_code == StaffWorkName.RECEPTION_SERVICE.value:
+        from world.scenarios.manifest import run_supports_off_duty_reception_volunteer
+        definition = definition.model_copy(update={
+            "allow_off_shift_volunteer": run_supports_off_duty_reception_volunteer(run),
+        })
+    schedule, duty, remaining = staff_duty_context(
+        recipient.staff_schedule_code, run.simulation_time,
+    )
+    job = StaffJobName(recipient.job_code)
+    job_definition = STAFF_JOB_DEFINITIONS[job]
+    profile = StaffProfile(
+        job_code=job, title=job_definition.title, department=job_definition.department,
+        schedule_code=StaffScheduleName(recipient.staff_schedule_code),
+        shift_code=schedule.shift, duty_state=duty, remaining_shift_seconds=remaining,
+        break_start_seconds=schedule.break_start_seconds,
+        break_end_seconds=schedule.break_end_seconds,
+    )
+    state = PersonState(
+        id=recipient.code, name=recipient.name, role="staff", staff_profile=profile,
+        age=recipient.age,
+        gender=recipient.gender if recipient.gender != "unspecified" else "nonbinary",
+        conditions=recipient.conditions, location_id=recipient.location.code,
+        known_location_codes=sorted(set(recipient.known_location_codes + [recipient.location.code])),
+        needs={"hunger": float(recipient.hunger), "thirst": float(recipient.thirst),
+               "fatigue": float(recipient.fatigue), "recreation": float(recipient.recreation),
+               "danger": float(recipient.perceived_danger)},
+        traits={trait.value: float(recipient.traits.get(trait.value, 0.5))
+                for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL
+                or job == StaffJobName.COOK},
+    )
+    commitment = None
+    if duty == StaffDutyStateName.ON_SHIFT:
+        commitment = StaffWorkCommitmentName.SHIFT_DUTY
+    elif (duty in (StaffDutyStateName.OFF_SHIFT, StaffDutyStateName.BREAK_AVAILABLE)
+          and definition.allow_off_shift_volunteer):
+        commitment = StaffWorkCommitmentName.VOLUNTARY
+    common = {
+        "kind": "v3_staff_work_offer", "task_code": offer.task_code,
+        "task_id": offer.task_id, "offer_id": offer.code,
+        "target_person_id": recipient.code,
+        "offered_by_person_id": offer.offered_by.code,
+        "offered_by_person_name": offer.offered_by.name,
+        "target_location_id": offer.communicated_facts.get("target_location_id"),
+        "target_location_name": offer.communicated_facts.get("target_location_name"),
+        "communicated_facts": offer.communicated_facts,
+        "reason": offer.communicated_facts.get("need", "A manager offered existing hotel work."),
+        "label": offer.communicated_facts.get("label", "Respond to the offered hotel work"),
+        "estimated_duration_seconds": definition.duration_seconds,
+    }
+    options = []
+    if commitment is not None:
+        options.append(V3StaffWorkOfferOption(
+            id=f"accept:{offer.code}", action="accept", commitment=commitment, **common,
+        ))
+    options.append(V3StaffWorkOfferOption(
+        id=f"decline:{offer.code}", action="decline", commitment=None, **common,
+    ))
+    intention = IntentionName.RESPOND_TO_TASK
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION, active_intention=intention.value,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={option.id: intention.value for option in options},
+        ),
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_slot_capacity=run.meal_slot_capacity,
+        meal_preparation_seconds=run.meal_preparation_seconds,
+        pressure_definitions=PRESSURE_DEFINITIONS,
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        trait_definitions=TRAIT_DEFINITIONS, condition_definitions=CONDITION_DEFINITIONS,
+        intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
+        activity_definitions=ACTIVITY_DEFINITIONS,
+        staff_work_definitions={StaffWorkName(offer.task_code): definition},
+        known_evidence=[], options=options,
+    )
+    choice = freeze_choice(run.pk, recipient.pk, packet.model_dump(mode="json"),
+                           owner_id=owner_id, fencing_generation=fencing_generation)
+    offer.response_choice = choice
+    offer.save(update_fields=["response_choice"])
+    return choice
+
+
+@transaction.atomic
+def _start_offered_v3_task(run, offer, recipient, choice, commitment):
+    """Apply one task inside a savepoint so stale acceptance leaves no partial claim."""
+    from world.v3.events import append_event
+
+    if offer.task_code == StaffWorkName.KITCHEN_PREPARATION.value:
+        order_id = int(offer.task_id.removeprefix("v3-order:"))
+        order = V3RestaurantOrder.objects.select_for_update().filter(
+            pk=order_id, run=run, status=V3RestaurantOrder.Status.SEATED,
+            person__location__code="restaurant",
+        ).first()
+        valid_commitment = cook_work_commitment(run, recipient)
+        if valid_commitment is None and commitment == StaffWorkCommitmentName.VOLUNTARY:
+            from world.scenarios.manifest import run_supports_manager_directed_work
+            _, duty, _ = staff_duty_context(recipient.staff_schedule_code, run.simulation_time)
+            if (duty == StaffDutyStateName.BREAK_AVAILABLE
+                    and run_supports_manager_directed_work(run)
+                    and recipient.location.code == "kitchen"
+                    and not V3CookWorkDeferral.objects.filter(
+                        order=order, cook=recipient,
+                    ).exists()):
+                valid_commitment = StaffWorkCommitmentName.VOLUNTARY
+        if (order is None or valid_commitment != commitment
+                or V3RestaurantOrder.objects.filter(
+                    run=run, cook=recipient,
+                    status=V3RestaurantOrder.Status.PREPARING,
+                ).exists()
+                or order not in cook_work_orders(run, recipient, commitment)):
+            return False
+        start_preparation(
+            order.pk, recipient.pk, run.simulation_time, run.meal_preparation_seconds,
+            choice_request_id=choice.pk, commitment=commitment,
+        )
+        return True
+    if offer.task_code == StaffWorkName.RECEPTION_SERVICE.value:
+        checkin_id = int(offer.task_id.removeprefix("v3-checkin:"))
+        checkin = V3GuestCheckIn.objects.select_for_update().select_related(
+            "guest", "reserved_room",
+        ).filter(pk=checkin_id, run=run).first()
+        from world.v3.checkin import accept_checkin, receptionist_service_commitment
+        current_commitment = receptionist_service_commitment(run, recipient, run.simulation_time)
+        if (checkin is None or current_commitment is None
+                or current_commitment.value != commitment.value):
+            return False
+        accept_checkin(run, recipient, checkin, run.simulation_time,
+                       commitment=current_commitment)
+        return True
+    if offer.task_code == StaffWorkName.GUEST_ROOM_CLEANING.value:
+        obligation_id = int(offer.task_id.removeprefix("v3-room-obligation:"))
+        from world.v3.housekeeping import (
+            eligible_room_obligations, housekeeper_can_start_work, start_room_visit,
+        )
+        eligible_ids = {task.pk for task in eligible_room_obligations(
+            run.pk, recipient.pk, run.simulation_time,
+        )}
+        obligation = V3HousekeepingObligation.objects.select_for_update().filter(
+            pk=obligation_id, run=run,
+            status=V3HousekeepingObligation.Status.AVAILABLE,
+            due_at__lte=run.simulation_time,
+        ).first()
+        if (obligation is None or obligation.pk not in eligible_ids
+                or commitment != StaffWorkCommitmentName.SHIFT_DUTY
+                or not housekeeper_can_start_work(recipient, run.simulation_time)):
+            return False
+        obligation.status = V3HousekeepingObligation.Status.CLAIMED
+        obligation.owner = recipient
+        obligation.claimed_at = run.simulation_time
+        obligation.save(update_fields=["status", "owner", "claimed_at"])
+        visit = start_room_visit(obligation.pk, recipient.pk, run.simulation_time)
+        append_event(
+            run, "v3.housekeeping.work_accepted", at=run.simulation_time,
+            person_id=recipient.pk, actors=(recipient.code,), location_id=recipient.location_id,
+            payload={"visit_id": visit.pk, "obligation_id": obligation.pk,
+                     "room_code": obligation.room.code, "choice_request_id": choice.pk,
+                     "offer_id": offer.code, "commitment": commitment.value},
+        )
+        return True
+    return False
+
+
+@transaction.atomic
+def apply_staff_work_offer_response(choice_id: int, *, owner_id=None,
+                                    fencing_generation=None, command_id=None):
+    """Record a private response and start accepted work through its domain rules."""
+    from world.codex import StaffTaskOfferActionName
+    from world.v3.events import append_event
+    from world.scenarios.manifest import run_supports_manager_directed_work
+
+    initial = V3ChoiceRequest.objects.select_related("run").get(pk=choice_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    if owner_id is not None:
+        assert_run_lease_locked(run.pk, owner_id, fencing_generation)
+    choice = V3ChoiceRequest.objects.select_for_update().select_related("person").get(pk=choice_id)
+    offer = V3StaffWorkOffer.objects.select_for_update().select_related(
+        "offered_by", "offered_to",
+    ).filter(run=run, response_choice=choice, status=V3StaffWorkOffer.Status.PENDING).first()
+    if (offer is None or choice.status != V3ChoiceRequest.Status.ANSWERED
+            or not run_supports_manager_directed_work(run)
+            or choice.person_id != offer.offered_to_id):
+        raise DecisionError("stale_work_offer_response", "Offer response is no longer current")
+    packet = DecisionPacket.model_validate(choice.packet)
+    selected = next((option for option in packet.options
+                     if option.id == (choice.answer or {}).get("answer", {}).get("option_id")), None)
+    if not isinstance(selected, V3StaffWorkOfferOption) or selected.offer_id != offer.code:
+        raise DecisionError("invalid_work_offer_response", "Answer does not identify this recipient's offer")
+    recipient = Person.objects.select_for_update().select_related("location").get(
+        pk=offer.offered_to_id, run=run,
+    )
+    unavailable = choice.source_revision != run.revision
+    commitment = None
+    if selected.action == StaffTaskOfferActionName.ACCEPT:
+        commitment = selected.commitment
+        if not unavailable:
+            try:
+                unavailable = not _start_offered_v3_task(run, offer, recipient, choice, commitment)
+            except (ValueError, TypeError):
+                unavailable = True
+    elif selected.action != StaffTaskOfferActionName.DECLINE:
+        raise DecisionError("invalid_work_offer_response", "Unsupported response to manager work offer")
+    status = (V3StaffWorkOffer.Status.UNAVAILABLE if unavailable else
+              V3StaffWorkOffer.Status.DECLINED
+              if selected.action == StaffTaskOfferActionName.DECLINE else
+              V3StaffWorkOffer.Status.ACCEPTED)
+    response_event = append_event(
+        run, "v3.staff_work.offer_response", at=run.simulation_time,
+        person_id=recipient.pk, actors=(recipient.code, offer.offered_by.code),
+        location_id=recipient.location_id,
+        payload={"offer_id": offer.code, "task_code": offer.task_code,
+                 "task_id": offer.task_id, "response": selected.action.value,
+                 "status": status, "choice_request_id": choice.pk,
+                 "offer_event_sequence": offer.offer_event.sequence},
+        causal_event_sequence=offer.offer_event.sequence,
+    )
+    offer.status = status
+    offer.commitment = commitment if status == V3StaffWorkOffer.Status.ACCEPTED else None
+    offer.response_event = response_event
+    offer.resolved_at = run.simulation_time
+    offer.save(update_fields=["status", "commitment", "response_event", "resolved_at"])
+    choice.status = V3ChoiceRequest.Status.APPLIED
+    choice.save(update_fields=["status"])
+    _advance_decision_state(run)
+    run.revision += 1
+    run.save(update_fields=["revision"])
+    result = {
+        "id": run.pk, "revision": run.revision,
+        "decision_state_version": run.decision_state_version,
+        "simulation_time": run.simulation_time,
+        "applied_choice_id": choice.pk, "offer_id": offer.pk,
+        "offer_status": offer.status,
+    }
+    if command_id is not None:
+        complete_run_command_locked(run, command_id, owner_id, fencing_generation, result)
+    return choice, offer, result
 
 
 def staff_meal_choice_due(staff: Person, at: int) -> bool:
@@ -1697,7 +2271,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -2338,7 +2912,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
@@ -2504,7 +3078,7 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 order.consumption_choice_request = choice
                 timed_eating = (
                     run.bootstrap_ruleset in {"v3.declared_hotel.v3", "v3.declared_hotel.v4",
-                                              "v3.declared_hotel.v5"}
+                                              "v3.declared_hotel.v5", "v3.declared_hotel.v6"}
                     and run.meal_eating_seconds > 0
                 )
                 if timed_eating:

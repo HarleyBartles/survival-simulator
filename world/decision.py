@@ -21,7 +21,7 @@ from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, DecisionP
                          ReceptionServiceWaitActionName, ReceptionServiceWaitOption,
                          PartyMealCancellationOption, PartyMealProposalOption,
                          PartyMealResponseOption,
-                         StaffTaskOfferOption, StaffWorkOption)
+                         StaffTaskOfferOption, StaffWorkOption, V3StaffWorkOfferOption)
 from world.provider_catalog import (DECISION_PROVIDER_CATALOG,
                                     DECISION_PROVIDER_CHAIN_DEADLINE_SECONDS,
                                     DecisionProviderCode, DecisionProviderEvidence,
@@ -134,6 +134,23 @@ def build_decision_body(packet, model):
                 description.append(f"Offered by: {supervisor.name}")
             if option.offer_expires_at is not None:
                 description.append(f"Offer expires at simulated second {option.offer_expires_at}")
+        elif isinstance(option, V3StaffWorkOfferOption):
+            action = option.action.value.replace("_", " ")
+            description = [f"Work offer: {action} {option.label}.",
+                           f"Eligible because: {option.reason}",
+                           f"Estimated duration: {option.estimated_duration_seconds} simulated seconds"]
+            if option.target_person_name:
+                description.append(f"Recipient: {option.target_person_name} ({option.target_job_code.value})")
+            if option.offered_by_person_name:
+                description.append(f"Offered by: {option.offered_by_person_name}")
+            if option.target_location_name:
+                description.append(f"Task location: {option.target_location_name} ({option.target_location_id})")
+            if option.communicated_facts:
+                details = "; ".join(
+                    f"{name.replace('_', ' ')}: {value}"
+                    for name, value in sorted(option.communicated_facts.items())
+                )
+                description.append(f"Facts communicated with this offer: {details}")
         elif isinstance(option, ReceptionInquiryOption):
             description = ["Reception inquiry: travel to reception to ask the offered question.",
                            option.label, f"Eligible because: {option.reason}",

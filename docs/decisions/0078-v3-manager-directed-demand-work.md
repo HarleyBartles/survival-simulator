@@ -23,7 +23,11 @@ In supported first-hotel v3 Runs, the hotel manager and deputy manager may choos
 
 An offer is immediately delivered at the current simulation time. It names its sender, recipient, task, and communicated need. It does not assign ownership or start work. The named recipient receives only the facts communicated by that offer, retains applicable personal choices, and chooses to accept or decline. A decline is durable for that recipient and task and leaves still-valid work available to other qualified staff. The offer and response retain causal links to both decisions and the task outcome.
 
+When the recipient already has a due personal choice, that choice is resolved first while the delivered offer remains pending. The offer response is frozen after the personal choice, so the offer cannot replace or hide a currently due need.
+
 On acceptance, the Run-locked handler rechecks that the demand is still live, the recipient remains qualified and able under their current scheduled or voluntary commitment, and the domain's existing physical, access, travel, interruption, and recovery prerequisites still hold. Scheduled work remains `shift_duty`; off-shift help remains `voluntary` and cannot count as scheduled coverage. A stale or conflicting response records an unavailable outcome without partially starting work. Only first-hotel definition 8 with `v3.declared_hotel.v6` enables this workflow; definitions 1 through 7 retain their persisted behavior.
+
+A break can support an offer only as voluntary help when the task permits voluntary participation and the owning domain still considers the worker able to start. A break never becomes scheduled duty through an offer. Protected or otherwise non-interruptible breaks remain unavailable.
 
 For this slice, the offerable tasks are existing seated meal orders, waiting or paused guest check-ins, and due room-cleaning obligations. Managers and deputies do not create new tasks through this offer path. Reliable immediate delivery is an explicit simulation abstraction; physical communication devices, conversations, and delivery failures remain separate future work.
 

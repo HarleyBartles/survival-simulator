@@ -141,6 +141,24 @@ class RunRuntimeWorker:
                     if guest_result is not None:
                         self.runtime, result = guest_result
                         return result
+                    from world.v3.worker import (
+                        resolve_manager_work_offer_one, resolve_staff_work_offer_one,
+                    )
+
+                    offer_result = resolve_staff_work_offer_one(
+                        run, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                    )
+                    if offer_result is not None:
+                        self.runtime, result = offer_result
+                        return result
+                    manager_result = resolve_manager_work_offer_one(
+                        run, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                    )
+                    if manager_result is not None:
+                        self.runtime, result = manager_result
+                        return result
                     from world.v3.worker import resolve_receptionist_one
 
                     receptionist_result = resolve_receptionist_one(

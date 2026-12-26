@@ -30,6 +30,10 @@ The manager has responsibility for hotel needs and may create an ad hoc task fro
 
 For the v3 manager-directed demand-work slice, managers and deputies may immediately offer any qualified staff member one specific task that already exists because of real demand. This slice does not create work, require a direct-report relationship, or add communication-device mechanics. The offer carries only the need and task facts the recipient needs to decide; acceptance revalidates the owning task's current rules. See [ADR-0078](../../docs/decisions/0078-v3-manager-directed-demand-work.md).
 
+An available break is eligible only as voluntary help for task types and domains that permit it; accepting an offer never converts a break into scheduled duty. Protected or non-interruptible breaks remain unavailable.
+
+If the named recipient already has a due personal choice, resolve it first while leaving the immediately delivered offer pending. Freeze the recipient's offer response after that choice so work cannot replace a due personal need.
+
 Keep one durable offer history per task and recipient. A recipient's decline prevents another offer for that same task, but does not reserve or cancel the task for other staff. Pending offers do not claim work. If the task becomes unavailable or another person accepts first, resolve later offers as unavailable without starting duplicate work. When same-boundary responses compete, the Run-locked domain acceptance determines the single owner and each other response records that the task is no longer available.
 
 ## Housekeeping

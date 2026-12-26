@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START,
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 49
+CONTRACT_VERSION = 50
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
@@ -2071,6 +2071,54 @@ class StaffTaskOfferOption(TypedModel):
         return self
 
 
+class StaffContactTarget(TypedModel):
+    """A stable staff identity and job shown in a manager's work decision."""
+
+    id: str
+    name: str
+    job_code: StaffJobName
+
+
+class V3StaffWorkOfferOption(TypedModel):
+    id: str
+    kind: Literal["v3_staff_work_offer"]
+    action: StaffTaskOfferActionName
+    task_code: StaffWorkName
+    task_id: str
+    offer_id: str | None = None
+    target_person_id: str | None = None
+    target_person_name: str | None = None
+    target_job_code: StaffJobName | None = None
+    offered_by_person_id: str | None = None
+    offered_by_person_name: str | None = None
+    commitment: StaffWorkCommitmentName | None = None
+    target_location_id: str | None = None
+    target_location_name: str | None = None
+    communicated_facts: dict[str, str | int | bool] = Field(default_factory=dict)
+    reason: str
+    label: str
+    estimated_duration_seconds: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def option_matches_offer_action(self):
+        if self.action == StaffTaskOfferActionName.OFFER:
+            if (self.offer_id is not None or self.target_person_id is None
+                    or self.target_person_name is None or self.target_job_code is None
+                    or self.offered_by_person_id is not None
+                    or self.offered_by_person_name is not None or self.commitment is not None):
+                raise ValueError("manager work offers require one typed staff target")
+            if not self.communicated_facts:
+                raise ValueError("manager work offers must communicate why the task is needed")
+        elif (self.offer_id is None or self.target_person_id is None
+              or self.target_person_name is not None or self.target_job_code is not None
+              or self.offered_by_person_id is None or self.offered_by_person_name is None):
+            raise ValueError("recipient choices require one identified pending work offer")
+        if ((self.action == StaffTaskOfferActionName.ACCEPT)
+                != (self.commitment is not None)):
+            raise ValueError("only accepting a work offer carries a duty commitment")
+        return self
+
+
 class RoomVisitPrompt(TypedModel):
     request_id: str
     purpose: RoomVisitPurposeName
@@ -2403,6 +2451,7 @@ class DecisionPacket(TypedModel):
     staff_room_coallocation_outcomes: list[StaffRoomCoallocationOutcome] = Field(default_factory=list)
     staff_room_time_sharing: list[StaffRoomTimeSharingContext] = Field(default_factory=list)
     direct_reports: list[StaffDirectReportContext] = Field(default_factory=list, max_length=20)
+    staff_contacts: list[StaffContactTarget] = Field(default_factory=list, max_length=40)
     pressure_definitions: dict[PressureName, PressureDefinition]
     pressure_deferral_policy: PressureDeferralPolicy
     meal_service_windows: dict[MealWindowName, MealServiceWindowDefinition] = Field(
@@ -2426,7 +2475,8 @@ class DecisionPacket(TypedModel):
     options: list[IntentionChoiceOption | PreServiceMealWaitOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
-                  StaffWorkOption | StaffTaskOfferOption | RoomVisitResponseOption | RoomVisitAccessOption |
+                  StaffWorkOption | StaffTaskOfferOption | V3StaffWorkOfferOption |
+                  RoomVisitResponseOption | RoomVisitAccessOption |
                   HousekeepingCleaningResponseOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
@@ -2442,6 +2492,8 @@ class DecisionPacket(TypedModel):
         data = handler(self)
         if self.contract_version < 41:
             data.pop("pre_service_meal_wait_lead_seconds", None)
+        if self.contract_version < 50:
+            data.pop("staff_contacts", None)
         return data
 
     @model_validator(mode="after")
@@ -2929,6 +2981,29 @@ class DecisionPacket(TypedModel):
                 else:
                     raise ValueError("unsupported task offer action")
                 continue
+            if isinstance(option, V3StaffWorkOfferOption):
+                definition = self.staff_work_definitions.get(option.task_code)
+                if (self.contract_version < 50 or definition is None
+                        or self.person.role != "staff" or self.person.staff_profile is None):
+                    raise ValueError("v3 work offers require a v50 staff packet and declared task")
+                if option.action == StaffTaskOfferActionName.OFFER:
+                    target = next((item for item in self.staff_contacts
+                                   if item.id == option.target_person_id), None)
+                    if (self.person.staff_profile.job_code not in {
+                            StaffJobName.HOTEL_MANAGER, StaffJobName.DEPUTY_MANAGER}
+                            or target is None or target.job_code not in definition.eligible_jobs
+                            or target.id == self.person.id or not option.task_id):
+                        raise ValueError("manager work offers require a qualified contact and existing task")
+                else:
+                    if (option.target_person_id != self.person.id
+                            or self.person.staff_profile.job_code not in definition.eligible_jobs
+                            or not option.offer_id or not option.offered_by_person_id):
+                        raise ValueError("v3 offer responses require the named eligible recipient")
+                    if (option.action == StaffTaskOfferActionName.ACCEPT
+                            and option.commitment not in (StaffWorkCommitmentName.SHIFT_DUTY,
+                                                          StaffWorkCommitmentName.VOLUNTARY)):
+                        raise ValueError("v3 work acceptance must identify duty or voluntary commitment")
+                continue
             if isinstance(option, NoticeReadOption):
                 if self.person.role != "guest" or option.interrupts_activity != expected_interruption:
                     raise ValueError("board reading is guest work and must preserve interruption context")
@@ -3059,6 +3134,19 @@ class DecisionPacket(TypedModel):
         if (len(direct_report_ids) != len(set(direct_report_ids))
                 or set(direct_report_ids) != offer_target_ids):
             raise ValueError("direct-report context must match task offer choices")
+        v3_offer_targets = {
+            option.target_person_id for option in self.options
+            if isinstance(option, V3StaffWorkOfferOption)
+            and option.action == StaffTaskOfferActionName.OFFER
+        }
+        staff_contact_ids = [contact.id for contact in self.staff_contacts]
+        if (len(staff_contact_ids) != len(set(staff_contact_ids))
+                or set(staff_contact_ids) != v3_offer_targets
+                or (self.staff_contacts and self.person.staff_profile is None)
+                or (self.staff_contacts and self.person.staff_profile.job_code not in {
+                    StaffJobName.HOTEL_MANAGER, StaffJobName.DEPUTY_MANAGER
+                })):
+            raise ValueError("manager staff contacts must match v3 offer targets")
         return self
 
     @field_validator("meal_slot_capacity")
