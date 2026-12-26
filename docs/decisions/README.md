@@ -86,6 +86,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072 |
 | [0077](0077-v3-no-response-housekeeping-entry.md) | Handle unanswered v3 housekeeping knocks with private in-room permission | Accepted; amends 0010 and 0023 |
 | [0078](0078-v3-manager-directed-demand-work.md) | Let managers and deputies offer existing v3 demand work | Accepted; amends 0010, 0030 and 0070 |
+| [0079](0079-v3-preserve-unspecified-gender.md) | Preserve unspecified gender in v3 decision context | Accepted; amends 0061 |
 
 ## Writing and changing decisions
 
