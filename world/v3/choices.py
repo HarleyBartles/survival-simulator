@@ -237,7 +237,12 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
 
 def _known_checkin_service_observations(run: Run, person: Person) -> list:
     """Return the owner's source-linked check-in observations available now."""
-    from world.knowledge import EvidenceKind, EvidencePredicate, KnownEvidence
+    from world.knowledge import (
+        EvidenceKind,
+        EvidencePredicate,
+        EvidenceSubjectKind,
+        KnownEvidence,
+    )
 
     candidates = list(Evidence.objects.filter(
         run=run,
@@ -253,6 +258,8 @@ def _known_checkin_service_observations(run: Run, person: Person) -> list:
                 or source.location_id is None
                 or fact.kind != EvidenceKind.OBSERVED.value
                 or fact.source != "v3.guest.checkin_service_started"
+                or fact.subject_kind != EvidenceSubjectKind.EVENT.value
+                or fact.subject_code != f"world-event:{source.sequence}"
                 or fact.learned_at != source.simulation_time
                 or fact.effective_at != source.simulation_time
                 or not isinstance(fact.value, dict)

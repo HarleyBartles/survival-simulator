@@ -10,7 +10,7 @@
 
 **Execution Strategy:** `manual` - a single owner will coordinate one transaction-bound behavior across event production, evidence, choice and history, then obtain a fresh independent exact-diff review.
 
-**Spec:** Accepted [ADR-0012](../../docs/decisions/0012-record-observed-co-presence-as-causal-events.md), [ADR-0019](../../docs/decisions/0019-time-bounded-person-evidence.md), [ADR-0027](../../docs/decisions/0027-event-scoped-evidence-identity.md), [ADR-0048](../../docs/decisions/0048-bounded-person-state-history-projection.md), and [ADR-0071](../../docs/decisions/0071-v3-scheduled-guest-arrival-and-check-in.md).
+**Spec:** Accepted [ADR-0012](../../docs/decisions/0012-record-observed-co-presence-as-causal-events.md), [ADR-0019](../../docs/decisions/0019-time-bounded-person-evidence.md), [ADR-0027](../../docs/decisions/0027-event-scoped-personal-evidence-identity.md), [ADR-0048](../../docs/decisions/0048-bounded-person-state-history-projection.md), and [ADR-0071](../../docs/decisions/0071-v3-scheduled-guest-arrival-and-check-in.md).
 
 ## Global Constraints
 
@@ -31,6 +31,7 @@
 - Room assignment and private check-in details must remain absent from the observation, frozen packet and public event feed.
 - Retrying observation of the same service event must preserve one Evidence record and one owner-history row.
 - A later frozen reception packet must contain only the decision owner's as-of observation evidence.
+- Malformed Evidence with the right predicate but the wrong subject kind or source-event identity must not enter a frozen packet.
 
 ## Acceptance Criteria
 
@@ -46,7 +47,7 @@
 ## Plan
 
 - [x] Add the failing transition-level tests first: a co-present third person is recorded, participants, active travelers and non-present people are not, and room assignment is excluded. Confirm that the missing owner Evidence makes the focused test fail, then restore the behavior with the implementation.
-- [x] Add privacy, replay and recovery tests: owner history and later packet contain the observation, global and other-person reads exclude it, future Evidence is not visible, repeat processing cannot add a later arrival, and an injected failure rolls back the service-start event and observations.
+- [x] Add privacy, replay and recovery tests: owner history and later packet contain the observation, global and other-person reads exclude it, malformed or future Evidence is not visible, repeat processing cannot add a later arrival, and an injected failure rolls back the service-start event and observations.
 - [x] Verify all supported service-start paths execute inside one transaction and wrap the transition atomically. Resolve event-time co-presence from location plus persisted travel state. Use the source event as the Evidence event and owner-scoped identity for idempotency, create a private person-history event causally linked to the source only when the owner fact is first inserted, and create a private batch-completion event even if the observer set is empty.
 - [x] Add the observation predicate and private event-kind filter. Project only same-owner, as-of observations into the later guest reception choice using the existing typed evidence format.
 - [x] Run the focused tests, the full `world.v3` and `world.history` suites with four workers, Django system checks and the no-migration check.

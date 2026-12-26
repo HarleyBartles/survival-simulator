@@ -150,6 +150,29 @@ class V3CheckInAwarenessTests(TestCase):
             effective_at=self.when + 1,
             event=future_source,
         )
+        malformed_source = WorldEvent.objects.create(
+            run=self.run,
+            sequence=future_source.sequence + 1,
+            simulation_time=self.when,
+            kind="v3.guest.checkin_service_started",
+            actors=[self.receptionist.code, self.participant.code],
+            location=self.lobby,
+        )
+        Evidence.objects.create(
+            run=self.run,
+            owner=self.observer,
+            subject_kind=EvidenceSubjectKind.WORLD.value,
+            subject_code="another-event",
+            predicate=EvidencePredicate.CHECKIN_SERVICE_OBSERVED.value,
+            value={"event_kind": malformed_source.kind,
+                   "participants": malformed_source.actors,
+                   "location_code": "lobby"},
+            kind=EvidenceKind.OBSERVED.value,
+            source="v3.guest.checkin_service_started",
+            learned_at=self.when,
+            effective_at=self.when,
+            event=malformed_source,
+        )
         self.assertEqual(fact.value, {
             "event_kind": "v3.guest.checkin_service_started",
             "participants": [self.receptionist.code, self.participant.code],
