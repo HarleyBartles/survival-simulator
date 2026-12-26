@@ -1,6 +1,6 @@
 # ADR-0030: Keep demand-backed role obligations active during a shift
 
-- Status: Accepted, amended by [ADR-0056](0056-meal-window-duty-and-cooking-takeover.md)
+- Status: Accepted, amended by [ADR-0056](0056-meal-window-duty-and-cooking-takeover.md) and [ADR-0078](0078-v3-manager-directed-demand-work.md)
 - Date: 2026-12-11
 - Supersedes: [ADR-0015](0015-explicit-staff-reporting-and-role-work.md)
 - Amends: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0025](0025-recurring-staff-shift-schedules.md), [ADR-0029](0029-durable-demand-backed-meal-service.md)

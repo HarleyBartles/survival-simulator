@@ -1,6 +1,6 @@
 # ADR-0070: Scope supervisor identity to decisions that use it
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0078](0078-v3-manager-directed-demand-work.md)
 - Date: 2026-12-23
 - Supersedes: None
 - Amends: [ADR-0068](0068-v3-voluntary-staff-meals.md)
