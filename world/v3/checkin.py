@@ -1,5 +1,7 @@
 """Durable guest check-in transitions for first-hotel definition 3."""
 
+from django.db import transaction
+
 from world.codex import StaffJobName, staff_duty_context, StaffDutyStateName
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.models import (
@@ -132,6 +134,7 @@ def receptionist_service_commitment(run: Run, receptionist: Person, at: int):
     return None
 
 
+@transaction.atomic
 def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: int,
                    *, commitment=None) -> V3GuestCheckIn:
     """Reserve a ready room and start service after a Receptionist's choice."""
@@ -174,7 +177,7 @@ def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: 
         "reserved_room", "receptionist", "service_commitment", "status",
         "service_started_at", "service_due_at",
     ])
-    append_event(
+    service_started = append_event(
         run, "v3.guest.checkin_service_started", at=at,
         person_id=checkin.guest_id,
         actors=(receptionist.code, checkin.guest.code), location_id=receptionist.location_id,
@@ -182,6 +185,9 @@ def accept_checkin(run: Run, receptionist: Person, checkin: V3GuestCheckIn, at: 
                  "remaining_service_seconds": checkin.remaining_service_seconds,
                  "commitment": commitment},
     )
+    from world.v3.awareness import record_checkin_service_observations
+
+    record_checkin_service_observations(run, service_started)
     return checkin
 
 
