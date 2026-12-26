@@ -92,7 +92,7 @@
 - [x] Verify a scripted Run through unanswered knock, work-key entry, owner-owned allowed response and cleaning start. Confirm persisted choice/response state directly; the response projection is not used as proof of consent. Shared-room, refusal, DND and recovery branches are covered by deterministic tests.
 - [x] Update the roadmap with delivered behavior and evidence limits. The branch is current with `origin/main`; retain this active plan through its completing PR.
 - [x] Obtain a fresh independent review of the exact final diff and fix all actionable findings.
-- [ ] Pass all four required exact-head hosted checks, mark the PR ready, merge it, and verify the main checkout fast-forward.
+- [x] Pass all four required exact-head hosted checks, mark the PR ready, merge it, and verify the main checkout fast-forward.
 
 ### 6. Settle the post-entry timeout through the durable worker boundary
 
@@ -101,7 +101,7 @@
 - [x] Add an integration test that advances a definition-7 silent knock through work-key entry, reconstructs the runtime from SQL, and advances through the permission deadline after the guest has left. Assert the private response becomes departed, cleaning starts once because the room is empty, and the command receipt completes.
 - [x] Make the committed simulation time visible to boundary settlement helpers before invoking them, within the existing atomic Run transaction. Keep every due phase and its event/state changes atomic with the clock update.
 - [x] Prove the new worker-boundary test fails on the current implementation, then passes after the minimal fix. Re-run the relevant housekeeping, restaurant and worker-boundary coverage.
-- [ ] Record Run 25's observed first-hotel path and whether the fixed worker can resume it; distinguish that live provider sample from deterministic boundary/recovery coverage.
+- [x] Run 25 preserved its provider-driven first-hotel path through post-entry guest departure. After the boundary fix merged, the worker resumed the same Run and settled the original permission deadline, marking the response departed and starting empty-room cleaning. This live recovery observation complements deterministic boundary coverage; it does not establish provider quality or cook volunteering.
 
 ## Stop conditions
 
