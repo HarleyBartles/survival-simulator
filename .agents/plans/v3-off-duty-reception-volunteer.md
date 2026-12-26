@@ -87,6 +87,8 @@
 - [x] Verify no same-time loop, repeated choice, duplicate completion, lost room reservation, or stale owner is possible through queue, patience, boundary, privacy and replacement-worker tests.
 - [ ] Run focused boundary/recovery tests, with representative full-day scheduled and volunteer cases.
 
+Run 21 is a bounded live sample with `provider=system_one`, from 17:30 through next-day 07:53:07. It exercised two scheduled check-ins at 18:00 and 18:15, both accepted by receptionist-002 as `shift_duty` and completed at 18:05 and 18:20. It does not demonstrate service paused across shift end, a resumed service, an off-duty volunteer, or a full-day receptionist case; those acceptance items remain open.
+
 ### Task 5: Promote contracts and verify integrated behavior
 
 **Files:** `docs/decisions/0071-v3-scheduled-guest-arrival-and-check-in.md`, `docs/decisions/README.md`, `docs/v3/first-hotel-invariants.md`, `.agents/design-principles.md` if materially changed, `.agents/roadmaps/version-three/roadmap.md`, this plan.
