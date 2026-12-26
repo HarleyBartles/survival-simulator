@@ -44,7 +44,7 @@ class ScenarioPreset(BaseModel):
 
 SCENARIO_CATALOG = (
     ScenarioPreset(
-        code=ScenarioName.FIRST_HOTEL, version="8", label="First hotel",
+        code=ScenarioName.FIRST_HOTEL, version="9", label="First hotel",
         purpose="product", audiences=frozenset({"setup"}), default=True,
     ),
     ScenarioPreset(

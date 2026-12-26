@@ -14,6 +14,8 @@ PERSON_SCOPED_EVENT_KINDS = frozenset({
     "v3.housekeeping.cleaning_started_observed",
     "v3.guest.checkin_service_observed",
     "v3.guest.checkin_service_observation_batch_completed",
+    "v3.guest.arrival_observed",
+    "v3.guest.arrival_observation_batch_completed",
 })
 
 PERSON_SCOPED_EVENT_FILTER = (
@@ -47,6 +49,9 @@ def _event_payload(event, *, causal_event_sequence=None):
 
 def _history_event_payload(event):
     payload = event.payload
+    if event.kind == "v3.guest.arrived" and "noticed_observer_codes" in payload:
+        payload = {key: value for key, value in payload.items()
+                   if key != "noticed_observer_codes"}
     if event.kind == MealServiceEventName.SEAT_QUEUE_JOINED.value:
         payload = {key: value for key, value in payload.items() if key != "people_ahead"}
     elif event.kind in {

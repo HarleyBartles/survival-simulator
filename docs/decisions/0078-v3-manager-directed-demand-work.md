@@ -25,7 +25,7 @@ An offer is immediately delivered at the current simulation time. It names its s
 
 When the recipient already has a due personal choice, that choice is resolved first while the delivered offer remains pending. The offer response is frozen after the personal choice, so the offer cannot replace or hide a currently due need.
 
-On acceptance, the Run-locked handler rechecks that the demand is still live, the recipient remains qualified and able under their current scheduled or voluntary commitment, and the domain's existing physical, access, travel, interruption, and recovery prerequisites still hold. Scheduled work remains `shift_duty`; off-shift help remains `voluntary` and cannot count as scheduled coverage. A stale or conflicting response records an unavailable outcome without partially starting work. Only first-hotel definition 8 with `v3.declared_hotel.v6` enables this workflow; definitions 1 through 7 retain their persisted behavior.
+On acceptance, the Run-locked handler rechecks that the demand is still live, the recipient remains qualified and able under their current scheduled or voluntary commitment, and the domain's existing physical, access, travel, interruption, and recovery prerequisites still hold. Scheduled work remains `shift_duty`; off-shift help remains `voluntary` and cannot count as scheduled coverage. A stale or conflicting response records an unavailable outcome without partially starting work. First-hotel definitions 8/ruleset v6 and 9/ruleset v7 enable this workflow; definitions 1 through 7 retain their persisted behavior.
 
 A break can support an offer only as voluntary help when the task permits voluntary participation and the owning domain still considers the worker able to start. A break never becomes scheduled duty through an offer. Protected or otherwise non-interruptible breaks remain unavailable.
 
@@ -35,6 +35,6 @@ For this slice, the offerable tasks are existing seated meal orders, waiting or 
 
 - The v3 offer record must reference a typed domain task identity, persist the communicated facts and sender/recipient decisions, and survive worker replacement from SQL state.
 - Each existing domain continues to own demand, assignment, physical movement, timing, task progress, and completion. The shared offer layer coordinates choices and provenance without becoming a second work engine.
-- Definition 8 must preserve definition 7's supported behavior while adding manager/deputy offers; earlier Runs are not rewritten.
+- Definitions 8 and 9 preserve definition 7's supported behavior while adding manager/deputy offers; earlier Runs are not rewritten.
 - Tests must cover individual declines, stale and simultaneous acceptances, privacy boundaries, scheduled versus voluntary commitment, and restart recovery. A live model acceptance is not a release gate; deterministic tests and recovery evidence establish the mechanics.
 - The reliable all-staff contact abstraction broadens the earlier direct-report offer example for this v3 slice without making reporting lines, trust, or access equivalent.

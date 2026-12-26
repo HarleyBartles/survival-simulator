@@ -101,7 +101,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9"}
             and guest.location.code == "restaurant")
 
 
@@ -109,7 +109,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -273,6 +273,59 @@ def _known_checkin_service_observations(run: Run, person: Person) -> list:
             subject_id=fact.subject_code,
             predicate=fact.predicate,
             value=fact.value,
+            kind=fact.kind,
+            source=fact.source,
+            learned_at=fact.learned_at,
+            effective_at=fact.effective_at,
+            source_event_sequence=source.sequence,
+        ))
+    return known
+
+
+def _known_guest_arrival_observations(run: Run, person: Person) -> list:
+    """Return only this person's source-linked, as-of scheduled-arrival witnesses."""
+    from world.knowledge import (
+        EvidenceKind,
+        EvidencePredicate,
+        EvidenceSubjectKind,
+        KnownEvidence,
+    )
+    from world.scenarios.manifest import run_supports_first_hotel_arrival_awareness
+
+    if not run_supports_first_hotel_arrival_awareness(run):
+        return []
+    candidates = Evidence.objects.filter(
+        run=run,
+        owner=person,
+        predicate=EvidencePredicate.GUEST_ARRIVAL_OBSERVED.value,
+        learned_at__lte=run.simulation_time,
+    ).select_related("event", "event__location").order_by("-learned_at", "-pk")[:30]
+    known = []
+    for fact in reversed(list(candidates)):
+        source = fact.event
+        value = fact.value
+        if (source is None or source.run_id != run.pk
+                or source.kind != "v3.guest.arrived"
+                or source.location_id is None
+                or fact.kind != EvidenceKind.OBSERVED.value
+                or fact.source != source.kind
+                or fact.subject_kind != EvidenceSubjectKind.EVENT.value
+                or fact.subject_code != f"world-event:{source.sequence}"
+                or fact.learned_at != source.simulation_time
+                or fact.effective_at != source.simulation_time
+                or not isinstance(value, dict)
+                or set(value) != {"person_code", "location_code"}
+                or value.get("person_code") not in source.actors
+                or len(source.actors) != 1
+                or value.get("location_code") != source.location.code
+                or source.location.code != "lobby"
+                or person.code in source.actors):
+            continue
+        known.append(KnownEvidence(
+            subject_kind=fact.subject_kind,
+            subject_id=fact.subject_code,
+            predicate=fact.predicate,
+            value=value,
             kind=fact.kind,
             source=fact.source,
             learned_at=fact.learned_at,
@@ -2267,7 +2320,8 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         intention_definitions=intentions,
         activity_definitions=activity_definitions, setting_definitions=setting_definitions,
         known_evidence=[*water_evidence,
-                        *_known_checkin_service_observations(run, guest)][-30:],
+                        *_known_checkin_service_observations(run, guest),
+                        *_known_guest_arrival_observations(run, guest)][-30:],
         options=options,
     )
     return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"),
@@ -2320,7 +2374,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -2961,7 +3015,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
@@ -3127,7 +3181,8 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 order.consumption_choice_request = choice
                 timed_eating = (
                     run.bootstrap_ruleset in {"v3.declared_hotel.v3", "v3.declared_hotel.v4",
-                                              "v3.declared_hotel.v5", "v3.declared_hotel.v6"}
+                                              "v3.declared_hotel.v5", "v3.declared_hotel.v6",
+                                              "v3.declared_hotel.v7"}
                     and run.meal_eating_seconds > 0
                 )
                 if timed_eating:

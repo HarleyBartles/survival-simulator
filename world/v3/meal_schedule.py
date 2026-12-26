@@ -54,7 +54,7 @@ def resolve_v3_meal_windows(windows=None):
 
 def meal_windows_for_run(run):
     """Return persisted definition-5+ windows, leaving historical Runs unchanged."""
-    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8"}):
+    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9"}):
         return None
     settings = (run.v3_configuration or {}).get("effective_settings", {})
     windows = settings.get("meal_service_windows")
