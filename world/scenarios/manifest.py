@@ -59,25 +59,36 @@ def run_supports_first_hotel_hydration(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"2", "3", "4", "5", "6", "7", "8"})
+            and manifest["definition_version"] in {"2", "3", "4", "5", "6", "7", "8", "9"})
 
 
 def run_supports_first_hotel_checkin(run) -> bool:
-    """Enable scheduled arrivals for first-hotel definitions 3 through 8."""
+    """Enable scheduled arrivals for first-hotel definitions 3 through 9."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"3", "4", "5", "6", "7", "8"})
+            and manifest["definition_version"] in {"3", "4", "5", "6", "7", "8", "9"})
 
 
 def run_supports_first_hotel_meal_windows(run) -> bool:
-    """Enable daily standard-meal service for first-hotel definitions 5 through 8."""
+    """Enable daily standard-meal service for first-hotel definitions 5 through 9."""
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"5", "6", "7", "8"})
+            and manifest["definition_version"] in {"5", "6", "7", "8", "9"})
+
+
+def run_supports_first_hotel_arrival_awareness(run) -> bool:
+    """Enable seeded scheduled-arrival attention only for first-hotel v9/v7 Runs."""
+    manifest = scenario_manifest_payload(run)
+    return bool(
+        manifest is not None and run.execution_version == "v3"
+        and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
+        and manifest["definition_version"] == "9"
+        and run.bootstrap_ruleset == "v3.declared_hotel.v7"
+    )
 
 
 def run_supports_off_duty_cook_volunteer(run) -> bool:
@@ -88,7 +99,7 @@ def run_supports_off_duty_cook_volunteer(run) -> bool:
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
             and run.bootstrap_ruleset in {"v3.declared_hotel.v2", "v3.declared_hotel.v3",
                                           "v3.declared_hotel.v4", "v3.declared_hotel.v5",
-                                          "v3.declared_hotel.v6"})
+                                          "v3.declared_hotel.v6", "v3.declared_hotel.v7"})
 
 
 def run_supports_v3_housekeeping_key_entry(run) -> bool:
@@ -100,7 +111,9 @@ def run_supports_v3_housekeeping_key_entry(run) -> bool:
         and ((manifest["definition_version"] == "7"
               and run.bootstrap_ruleset == "v3.declared_hotel.v5")
              or (manifest["definition_version"] == "8"
-                 and run.bootstrap_ruleset == "v3.declared_hotel.v6"))
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v6")
+             or (manifest["definition_version"] == "9"
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v7"))
     )
 
 
@@ -115,7 +128,9 @@ def run_supports_off_duty_reception_volunteer(run) -> bool:
             or (manifest["definition_version"] == "7"
                 and run.bootstrap_ruleset == "v3.declared_hotel.v5")
             or (manifest["definition_version"] == "8"
-                and run.bootstrap_ruleset == "v3.declared_hotel.v6"))
+                and run.bootstrap_ruleset == "v3.declared_hotel.v6")
+            or (manifest["definition_version"] == "9"
+                and run.bootstrap_ruleset == "v3.declared_hotel.v7"))
 
 
 def run_supports_manager_directed_work(run) -> bool:
@@ -124,6 +139,8 @@ def run_supports_manager_directed_work(run) -> bool:
     return bool(
         manifest is not None and run.execution_version == "v3"
         and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-        and manifest["definition_version"] == "8"
-        and run.bootstrap_ruleset == "v3.declared_hotel.v6"
+        and ((manifest["definition_version"] == "8"
+              and run.bootstrap_ruleset == "v3.declared_hotel.v6")
+             or (manifest["definition_version"] == "9"
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v7"))
     )

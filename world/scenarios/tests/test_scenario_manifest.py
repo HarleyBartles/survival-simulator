@@ -4,6 +4,7 @@ from django.urls import reverse
 from world.models import Run
 from world.scenarios import manifest as scenario_manifest
 from world.scenarios.manifest import run_supports_first_hotel_hydration
+from world.scenarios.manifest import run_supports_first_hotel_arrival_awareness
 from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run
@@ -50,6 +51,61 @@ class ScenarioManifestApiTests(TestCase):
 
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()["scenario_manifest"], pinned)
+
+    def test_scheduled_arrival_awareness_is_pinned_to_definition_nine_and_ruleset_seven(self):
+        definition_nine = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v7",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "9",
+            },
+        )
+        old_definition = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v6",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "8",
+            },
+        )
+        wrong_ruleset = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v6",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "9",
+            },
+        )
+        historical_v2 = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V2, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v7",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "9",
+            },
+        )
+
+        self.assertTrue(run_supports_first_hotel_arrival_awareness(definition_nine))
+        self.assertFalse(run_supports_first_hotel_arrival_awareness(old_definition))
+        self.assertFalse(run_supports_first_hotel_arrival_awareness(wrong_ruleset))
+        self.assertFalse(run_supports_first_hotel_arrival_awareness(historical_v2))
+
+    def test_default_first_hotel_saves_provisional_arrival_attention_values(self):
+        run = create_run(
+            HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
+        )
+        self.assertEqual(run.scenario_manifest["definition_version"], "9")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v7")
+        self.assertEqual(
+            run.v3_configuration["effective_settings"]["guest_arrival_attention"],
+            {"salience_basis_points": 8_000,
+             "engaged_attention_basis_points": 5_000},
+        )
+        self.assertTrue(run_supports_first_hotel_arrival_awareness(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_checkin(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_hydration(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_meal_windows(run))
+        self.assertTrue(scenario_manifest.run_supports_v3_housekeeping_key_entry(run))
+        self.assertTrue(scenario_manifest.run_supports_off_duty_reception_volunteer(run))
+        self.assertTrue(scenario_manifest.run_supports_off_duty_cook_volunteer(run))
+        self.assertTrue(scenario_manifest.run_supports_manager_directed_work(run))
 
     def test_first_hotel_hydration_uses_only_saved_supported_definitions(self):
         version_four = Run.objects.create(
