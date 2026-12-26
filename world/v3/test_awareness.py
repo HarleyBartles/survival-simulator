@@ -150,29 +150,37 @@ class V3CheckInAwarenessTests(TestCase):
             effective_at=self.when + 1,
             event=future_source,
         )
-        malformed_source = WorldEvent.objects.create(
-            run=self.run,
-            sequence=future_source.sequence + 1,
-            simulation_time=self.when,
-            kind="v3.guest.checkin_service_started",
-            actors=[self.receptionist.code, self.participant.code],
-            location=self.lobby,
+        malformed_sources = (
+            (EvidenceSubjectKind.WORLD.value, "world-event:"),
+            (EvidenceSubjectKind.EVENT.value, "wrong-event:"),
         )
-        Evidence.objects.create(
-            run=self.run,
-            owner=self.observer,
-            subject_kind=EvidenceSubjectKind.WORLD.value,
-            subject_code="another-event",
-            predicate=EvidencePredicate.CHECKIN_SERVICE_OBSERVED.value,
-            value={"event_kind": malformed_source.kind,
-                   "participants": malformed_source.actors,
-                   "location_code": "lobby"},
-            kind=EvidenceKind.OBSERVED.value,
-            source="v3.guest.checkin_service_started",
-            learned_at=self.when,
-            effective_at=self.when,
-            event=malformed_source,
-        )
+        for offset, (subject_kind, subject_prefix) in enumerate(malformed_sources, start=1):
+            malformed_source = WorldEvent.objects.create(
+                run=self.run,
+                sequence=future_source.sequence + offset,
+                simulation_time=self.when,
+                kind="v3.guest.checkin_service_started",
+                actors=[self.receptionist.code, self.participant.code],
+                location=self.lobby,
+            )
+            subject_code = (f"world-event:{malformed_source.sequence}"
+                            if subject_kind == EvidenceSubjectKind.WORLD.value
+                            else f"{subject_prefix}{malformed_source.sequence}")
+            Evidence.objects.create(
+                run=self.run,
+                owner=self.observer,
+                subject_kind=subject_kind,
+                subject_code=subject_code,
+                predicate=EvidencePredicate.CHECKIN_SERVICE_OBSERVED.value,
+                value={"event_kind": malformed_source.kind,
+                       "participants": malformed_source.actors,
+                       "location_code": "lobby"},
+                kind=EvidenceKind.OBSERVED.value,
+                source="v3.guest.checkin_service_started",
+                learned_at=self.when,
+                effective_at=self.when,
+                event=malformed_source,
+            )
         self.assertEqual(fact.value, {
             "event_kind": "v3.guest.checkin_service_started",
             "participants": [self.receptionist.code, self.participant.code],
