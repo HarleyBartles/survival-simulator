@@ -3,7 +3,6 @@
 from pathlib import Path
 import json
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -54,7 +53,7 @@ class ApplicationLifecyclePrimaryCheckoutTests(SimpleTestCase):
         self.assertTrue(lifecycle._primary_checkout)
         self.assertEqual(lifecycle._primary_django_port, 8011)
         verify.assert_called_once_with(
-            Path("Z:/survival-simulator"),
+            Path("Z:/survival-simulator").resolve(),
             expected_database_name="survival_simulator_local", django_port=8011,
         )
 
@@ -217,7 +216,7 @@ class ApplicationLifecyclePrimaryCheckoutTests(SimpleTestCase):
                 self.lifecycle._claim_primary_api_process({"DJANGO_PORT": "8011"})
 
     def test_root_api_claim_accepts_exact_base_interpreter_for_autoreloader_descendant(self):
-        base_executable = sys._base_executable
+        base_executable = "C:/Python312/python.exe"
         command = [
             "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
             "127.0.0.1:8011",
@@ -240,7 +239,8 @@ class ApplicationLifecyclePrimaryCheckoutTests(SimpleTestCase):
         )
         with patch.object(self.lifecycle, "_expected_command", return_value=[*command, "--noreload"]), \
              patch.object(self.lifecycle, "_process_tree_state", return_value="running"), \
-             patch("world.mcp.lifecycle.sys._base_executable", base_executable), \
+             patch.object(self.lifecycle, "_verified_primary_base_executable",
+                          return_value=base_executable), \
              patch("world.mcp.lifecycle.psutil.process_iter", return_value=[leader]), \
              patch("world.mcp.lifecycle.psutil.net_connections", return_value=[listener]), \
              patch("world.mcp.lifecycle.primary_database_process_overrides_match", return_value=True):
@@ -249,23 +249,39 @@ class ApplicationLifecyclePrimaryCheckoutTests(SimpleTestCase):
         self.assertEqual([member["pid"] for member in identity["members"]], [1000, 1001])
 
     def test_primary_dispatcher_process_identity_accepts_venv_base_interpreter_child(self):
-        with patch("world.mcp.lifecycle.sys._base_executable", sys._base_executable):
+        with patch.object(self.lifecycle, "_verified_primary_base_executable",
+                          return_value="C:/Python312/python.exe"):
             self.assertTrue(self.lifecycle._process_executable_matches(
-                sys._base_executable, "Z:/survival-simulator/.venv/Scripts/python.exe",
+                "C:/Python312/python.exe", "Z:/survival-simulator/.venv/Scripts/python.exe",
                 role="dispatcher", leader=False,
             ))
+        self.assertFalse(self.lifecycle._process_executable_matches(
+            "C:/Unrelated/python.exe", "Z:/survival-simulator/.venv/Scripts/python.exe",
+            role="dispatcher", leader=False,
+        ))
 
-    def test_primary_descendant_base_interpreter_requires_root_venv_runtime(self):
-        expected = str(self.lifecycle.root / ".venv" / "Scripts" / "python.exe")
-        with patch("world.mcp.lifecycle.sys.executable", "C:/OtherVenv/python.exe"), \
-             patch("world.mcp.lifecycle.sys._base_executable", sys._base_executable):
-            self.assertFalse(self.lifecycle._process_executable_matches(
-                sys._base_executable, expected, role="dispatcher", leader=False,
-            ))
-            self.assertFalse(self.lifecycle._process_executable_matches(
-                "C:/Unrelated/python.exe", "Z:/survival-simulator/.venv/Scripts/python.exe",
-                role="dispatcher", leader=False,
-            ))
+    def test_verified_primary_base_interpreter_requires_matching_venv_runtime(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            venv = root / ".venv"
+            venv.mkdir()
+            (venv / "pyvenv.cfg").write_text(
+                "executable = C:/Python312/python.exe\n", encoding="utf-8",
+            )
+            self.lifecycle.root = root
+            expected = str(venv / "Scripts" / "python.exe")
+            with patch("world.mcp.lifecycle.sys.executable", expected), \
+                 patch("world.mcp.lifecycle.sys._base_executable", "C:/Python312/python.exe"):
+                self.assertEqual(
+                    self.lifecycle._verified_primary_base_executable(expected),
+                    "C:/Python312/python.exe",
+                )
+                self.assertIsNone(self.lifecycle._verified_primary_base_executable(
+                    str(venv / "Other" / "python.exe"),
+                ))
+            with patch("world.mcp.lifecycle.sys.executable", expected), \
+                 patch("world.mcp.lifecycle.sys._base_executable", "C:/Different/python.exe"):
+                self.assertIsNone(self.lifecycle._verified_primary_base_executable(expected))
 
     def test_root_start_stops_stale_api_before_migrating_and_launching_services(self):
         legacy_api = {
