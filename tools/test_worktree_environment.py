@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 from subprocess import CompletedProcess
 from unittest.mock import Mock
 
@@ -113,6 +114,125 @@ def test_new_environment_generates_private_credentials_and_distinct_ports(
         json.loads((root / ".worktree-local.json").read_text(encoding="utf-8"))
         == manifest
     )
+
+
+def test_primary_checkout_environment_uses_existing_env_and_compose_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "survival-simulator"
+    root.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    (root / ".env").write_text(
+        "DB_NAME=survival_simulator_local\nDB_PORT=33337\nDB_USER=simulator\n"
+        "DB_PASSWORD=private\n",
+        encoding="utf-8",
+    )
+    (root / "compose.yaml").write_text("services: {db: {image: mysql:8.4}}\n", encoding="utf-8")
+    original_run = lifecycle._run
+
+    def fake_run(args, cwd, **kwargs):
+        if args[:3] == ["docker", "compose", "--project-directory"]:
+            return CompletedProcess(
+                args=[], returncode=0,
+                stdout=json.dumps({
+                    "name": "survival-simulator",
+                    "services": {"db": {
+                        "environment": {"MYSQL_DATABASE": "survival_simulator_local"},
+                        "ports": [{"published": "33337", "target": 3306}],
+                    }},
+                }),
+                stderr="",
+            )
+        return original_run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "_run", fake_run)
+
+    values = lifecycle.verified_primary_checkout_environment(
+        root,
+        expected_database_name="survival_simulator_local",
+        django_port=8011,
+    )
+
+    assert values == {
+        "DB_NAME": "survival_simulator_local",
+        "DB_PORT": "33337",
+        "DJANGO_PORT": "8011",
+        "COMPOSE_PROJECT_NAME": "survival-simulator",
+    }
+    assert "DB_PASSWORD" not in values
+
+
+def test_primary_checkout_rejects_compose_configuration_that_targets_another_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "survival-simulator"
+    root.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    (root / ".env").write_text(
+        "DB_NAME=survival_simulator_local\nDB_PORT=33337\nDB_USER=simulator\n"
+        "DB_PASSWORD=private\n",
+        encoding="utf-8",
+    )
+    (root / "compose.yaml").write_text("services: {db: {image: mysql:8.4}}\n", encoding="utf-8")
+    original_run = lifecycle._run
+
+    def fake_run(args, cwd, **kwargs):
+        if args[:3] == ["docker", "compose", "--project-directory"]:
+            return CompletedProcess(
+                args=[], returncode=0,
+                stdout=json.dumps({
+                    "name": "survival-simulator",
+                    "services": {"db": {
+                        "environment": {"MYSQL_DATABASE": "other_database"},
+                        "ports": [{"published": "33337", "target": 3306}],
+                    }},
+                }),
+                stderr="",
+            )
+        return original_run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "_run", fake_run)
+
+    with pytest.raises(lifecycle.WorktreeEnvironmentError,
+                       match=".env and Compose identity do not match"):
+        lifecycle.verified_primary_checkout_environment(
+            root, expected_database_name="survival_simulator_local", django_port=8011,
+        )
+
+
+def test_primary_checkout_rejects_linked_worktree_identity_before_reading_environment(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "linked-worktree"
+    root.mkdir()
+    (root / ".git").write_text("gitdir: ../repo.git/worktrees/linked-worktree\n", encoding="utf-8")
+
+    with pytest.raises(lifecycle.WorktreeEnvironmentError,
+                       match="not the primary Git checkout"):
+        lifecycle.verified_primary_checkout_environment(
+            root, expected_database_name="survival_simulator_local", django_port=8011,
+        )
+
+
+def test_primary_database_process_overrides_are_compared_without_returning_values(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / ".env").write_text(
+        "DB_NAME=survival_simulator_local\nDB_HOST=127.0.0.1\nDB_PORT=33337\n"
+        "DB_USER=simulator\nDB_PASSWORD=private\n",
+        encoding="utf-8",
+    )
+
+    assert lifecycle.primary_database_process_overrides_match(root, {})
+    assert lifecycle.primary_database_process_overrides_match(root, {
+        "DB_NAME": "survival_simulator_local", "DB_HOST": "127.0.0.1",
+        "DB_PORT": "33337", "DB_USER": "simulator", "DB_PASSWORD": "private",
+    })
+    assert not lifecycle.primary_database_process_overrides_match(root, {
+        "DB_PASSWORD": "different-secret",
+    })
 
 
 def test_new_environment_reserves_ports_recorded_by_registered_sibling(

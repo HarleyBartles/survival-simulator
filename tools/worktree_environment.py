@@ -788,6 +788,88 @@ def verified_worktree_environment(root: Path) -> dict[str, str]:
     }
 
 
+def is_primary_checkout_root(root: Path) -> bool:
+    """Return whether root is the repository's non-linked primary checkout."""
+    resolved_root = root.resolve()
+    git_dir = resolved_root / ".git"
+    if not git_dir.is_dir():
+        return False
+    identity = _identity(resolved_root)
+    return Path(str(identity["git_common_dir"])).resolve() == git_dir.resolve()
+
+
+def verified_primary_checkout_environment(
+    root: Path, *, expected_database_name: str, django_port: int
+) -> dict[str, str]:
+    """Read the existing primary checkout identity without creating a worktree marker."""
+    resolved_root = root.resolve()
+    if not is_primary_checkout_root(resolved_root):
+        raise WorktreeEnvironmentError("The configured root is not the primary Git checkout")
+    if (type(django_port) is not int or not 1 <= django_port <= 65535
+            or not expected_database_name or len(expected_database_name) > 128):
+        raise WorktreeEnvironmentError("The primary checkout database or API identity is invalid")
+    env_path = _env_path(resolved_root)
+    compose_path = resolved_root / "compose.yaml"
+    if not env_path.is_file() or not compose_path.is_file():
+        raise WorktreeEnvironmentError("The primary checkout environment is incomplete")
+    try:
+        values = _parse_env(env_path)
+        database_name = values["DB_NAME"]
+        database_port = int(values["DB_PORT"])
+        if (database_name != expected_database_name or not 1 <= database_port <= 65535
+                or not values.get("DB_USER") or not values.get("DB_PASSWORD")):
+            raise ValueError("database settings are invalid")
+        rendered = _run(
+            ["docker", "compose", "--project-directory", str(resolved_root),
+             "--env-file", str(env_path), "--file", str(compose_path),
+             "config", "--format", "json"],
+            resolved_root,
+            timeout=30,
+            env=_managed_environment(resolved_root),
+        )
+        if rendered.returncode != 0:
+            raise ValueError("Compose configuration is unavailable")
+        compose = json.loads(rendered.stdout)
+        project_name = compose["name"]
+        db_service = compose["services"]["db"]
+        compose_database_name = db_service["environment"]["MYSQL_DATABASE"]
+        published_ports = db_service.get("ports", [])
+        port_matches = [
+            port for port in published_ports
+            if int(port["target"]) == 3306
+            and int(port["published"]) == database_port
+            and port.get("host_ip", "127.0.0.1") == "127.0.0.1"
+        ]
+        if (not isinstance(project_name, str) or not project_name
+                or compose_database_name != database_name or len(port_matches) != 1):
+            raise ValueError("Compose identity does not match the root environment")
+    except (OSError, UnicodeError, KeyError, TypeError, ValueError, json.JSONDecodeError,
+            subprocess.TimeoutExpired) as error:
+        raise WorktreeEnvironmentError(
+            "The primary checkout .env and Compose identity do not match"
+        ) from error
+    return {
+        "DB_NAME": database_name,
+        "DB_PORT": str(database_port),
+        "DJANGO_PORT": str(django_port),
+        "COMPOSE_PROJECT_NAME": project_name,
+    }
+
+
+def primary_database_process_overrides_match(
+    root: Path, process_environment: dict[str, str]
+) -> bool:
+    """Compare inherited DB overrides without returning or logging their values."""
+    try:
+        expected = _parse_env(_env_path(root))
+        return all(
+            key not in process_environment or process_environment[key] == expected.get(key)
+            for key in ("DB_NAME", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD")
+        )
+    except (OSError, UnicodeError, TypeError, ValueError):
+        return False
+
+
 def worktree_database_name(root: Path) -> str:
     """Return the database identity derived from this registered Git worktree."""
     return str(_identity(root)["database_name"])

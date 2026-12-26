@@ -1,24 +1,25 @@
 # Local MCP Run inspection
 
-This runbook configures the stdio MCP server as an agent control surface for one local Survival Simulator worktree. It can manage that worktree's database, Django API, durable Run dispatcher, and persisted Runs. It does not manage the Vite browser frontend or start a decision provider directly.
+This runbook configures the stdio MCP server as an agent control surface for one local Survival Simulator checkout. The stable local target is the non-linked primary checkout at `Z:\survival-simulator`; generated linked worktrees remain available for isolated sessions. The MCP can manage the selected checkout's database, Django API, durable Run dispatcher, and persisted Runs. It does not manage the Vite browser frontend or start a decision provider directly.
 
 ## Requirements
 
 - Install the worktree requirements, including the pinned MCP SDK and `psutil` process identity dependency.
-- Bootstrap the worktree once through its standard environment setup so its generated `.env`, ownership marker, virtual environment, and database project exist.
-- Read `DJANGO_PORT` and `DB_NAME` from that worktree's ignored `.env` file. Do not copy values from another checkout.
+- For a generated worktree, bootstrap it once through its standard environment setup so its generated `.env`, ownership marker, virtual environment, and database project exist.
+- For the primary checkout, use the existing `.env`, `.venv`, Compose project, and database volume. The MCP validates the exact Compose labels/config path/working directory/host port and checks `SELECT DATABASE()` through that environment before migrations. It does not create a generated-worktree marker.
+- Read `DB_NAME` and `DB_PORT` from the selected checkout's ignored `.env` file. The API port is an explicit MCP setting; the primary checkout currently uses `8011`. Never copy values from another checkout.
 
 ## Configure an MCP client
 
-Register a stdio server with the worktree's Python and working directory. Supply these three explicit environment values:
+Register a stdio server with the selected checkout's Python and working directory. Supply these three explicit environment values:
 
 ```text
 SURVIVAL_MCP_API_BASE_URL=http://127.0.0.1:<DJANGO_PORT>
 SURVIVAL_MCP_EXPECTED_DATABASE_NAME=<DB_NAME>
-SURVIVAL_MCP_WORKTREE_ROOT=<absolute-worktree-root>
+SURVIVAL_MCP_WORKTREE_ROOT=<absolute-checkout-root>
 ```
 
-Launch `python -m world.mcp` from the worktree root. MCP startup validates the explicit loopback API origin, registered worktree root, and expected database name without requiring Django to be running. The API origin must not use credentials, a URL path, or a non-loopback host. Keep the stdio server connected while using lifecycle tools.
+Launch `python -m world.mcp` from the selected checkout root. MCP startup validates the explicit loopback API origin, checkout root, and expected database name without requiring Django to be running. For a primary-checkout migration, first-start API adoption is limited to a process tree whose executable, command, working directory, listener and database environment match the root configuration. Root API and dispatcher descendants may use the exact base interpreter reported by the root `.venv`; unrelated interpreters are rejected. The API origin must not use credentials, a URL path, or a non-loopback host. Keep the stdio server connected while using lifecycle tools. After changing the Codex MCP entry, restart Codex or use a supported MCP reload so the client launches the configured checkout's server and refreshes its tool catalogue.
 
 ## Tools
 
