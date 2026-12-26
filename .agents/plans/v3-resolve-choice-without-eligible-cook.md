@@ -57,6 +57,6 @@
 - [x] Re-run resolver, housekeeping, sleep, cook-volunteer and restaurant focused coverage; review relevant ADRs and MCP contract.
 - [x] Merge the sleep-eligibility correction through PR #394 after all four required hosted checks passed.
 - [x] Add a focused generic-resolve test for a current frozen cook choice when all cooks are unavailable; excluding frozen choices was mutation-verified to route the command to housekeeping and fail the test.
-- [ ] Obtain fresh independent exact-head review and all required checks for the frozen-choice coverage follow-up before integration.
+- [x] Obtain fresh independent exact-head review and all required checks for the frozen-choice coverage follow-up before integration. PR #407 passed all four required checks and merged.
 
 **Stop conditions:** Stop if the fix requires changing which person owns a choice, changing cook duty/volunteer eligibility, waking or interrupting staff automatically, or resolving an option without an existing provider answer. Treat active sleep as the existing non-interruptible activity contract, not a new policy choice.
