@@ -154,19 +154,25 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
             raise ValueError("active water journey is missing its durable deadline")
         water_timers.append((journey_id, due_at))
     housekeeping_timers = []
-    for visit_id, status, arrived_at, access_deadline_at, cleaning_due_at, exit_due_at in (
+    for visit_id, status, arrived_at, access_deadline_at, entry_response_deadline_at, cleaning_due_at, exit_due_at in (
             run.v3_housekeeping_visits.filter(
                 status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                             V3HousekeepingVisit.Status.ACCESS_PENDING,
+                            V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
                             V3HousekeepingVisit.Status.CLEANING,
-                            V3HousekeepingVisit.Status.EXITING),
+                            V3HousekeepingVisit.Status.EXITING,
+                            V3HousekeepingVisit.Status.DND_EXITING),
             ).values_list("pk", "status", "arrived_at", "access_deadline_at",
+                          "entry_response_deadline_at",
                           "cleaning_due_at", "exit_due_at")):
         if status == V3HousekeepingVisit.Status.TRAVELLING:
             phase, due_at = "arrive", arrived_at
         elif status == V3HousekeepingVisit.Status.ACCESS_PENDING:
             phase, due_at = "expire_access", access_deadline_at
-        elif status == V3HousekeepingVisit.Status.EXITING:
+        elif status == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING:
+            phase, due_at = "expire_entry_permission", entry_response_deadline_at
+        elif status in (V3HousekeepingVisit.Status.EXITING,
+                        V3HousekeepingVisit.Status.DND_EXITING):
             phase, due_at = "exit_room", exit_due_at
         else:
             phase, due_at = "complete_cleaning", cleaning_due_at
@@ -234,12 +240,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6"}
+        and preset.version in {"3", "4", "5", "6", "7"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -282,7 +288,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -290,7 +296,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v4" if checkin_enabled and preset.version == "6"
+        bootstrap_ruleset=("v3.declared_hotel.v5" if checkin_enabled and preset.version == "7"
+                           else "v3.declared_hotel.v4" if checkin_enabled and preset.version == "6"
                            else "v3.declared_hotel.v3"),
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
@@ -452,7 +459,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7"}:
         _seed_initial_meal_schedule_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
@@ -797,6 +804,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             from world.v3.housekeeping import (
                 arrive_at_room,
                 complete_cleaning,
+                expire_entry_permission,
                 expire_visit_access,
                 finish_housekeeper_exit,
             )
@@ -809,8 +817,13 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 expected_status = {
                     "arrive": V3HousekeepingVisit.Status.TRAVELLING,
                     "expire_access": V3HousekeepingVisit.Status.ACCESS_PENDING,
+                    "expire_entry_permission": V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
                     "complete_cleaning": V3HousekeepingVisit.Status.CLEANING,
-                    "exit_room": V3HousekeepingVisit.Status.EXITING,
+                    "exit_room": (
+                        V3HousekeepingVisit.Status.DND_EXITING
+                        if visit_state == V3HousekeepingVisit.Status.DND_EXITING
+                        else V3HousekeepingVisit.Status.EXITING
+                    ),
                 }.get(phase)
                 if expected_status is None:
                     raise ValueError(f"unsupported housekeeping phase {phase!r}")
@@ -822,6 +835,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     visit = arrive_at_room(visit_id, at)
                 elif phase == "expire_access":
                     visit = expire_visit_access(visit_id, at)
+                elif phase == "expire_entry_permission":
+                    visit = expire_entry_permission(visit_id, at)
                 elif phase == "complete_cleaning":
                     visit = complete_cleaning(visit_id, at)
                 elif phase == "exit_room":

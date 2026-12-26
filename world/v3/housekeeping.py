@@ -10,6 +10,7 @@ from world.models import (
     Run,
     V3GuestRoomAssignment,
     V3HousekeepingConsent,
+    V3HousekeepingEntryResponse,
     V3HousekeepingObligation,
     V3HousekeepingVisit,
     WorldEvent,
@@ -76,16 +77,27 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
     dnd_room_ids = set(V3GuestRoomAssignment.objects.filter(
         run=run, do_not_disturb=True,
     ).values_list("room_id", flat=True))
-    blocked_obligations = set(V3HousekeepingVisit.objects.filter(
+    dnd_blocked_obligations = set(V3HousekeepingVisit.objects.filter(
         run=run, status=V3HousekeepingVisit.Status.DND_BLOCKED,
         obligation_id__in=[task.pk for task in due_candidates],
     ).values_list("obligation_id", flat=True))
+    from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
+    suppressed_obligations = set()
+    if run_supports_v3_housekeeping_key_entry(run):
+        suppressed_obligations.update(V3HousekeepingVisit.objects.filter(
+            run=run,
+            status__in=(V3HousekeepingVisit.Status.REFUSED,
+                        V3HousekeepingVisit.Status.EXPIRED,
+                        V3HousekeepingVisit.Status.STOPPED),
+            obligation_id__in=[task.pk for task in due_candidates],
+        ).values_list("obligation_id", flat=True))
     candidates = [
         task for task in due_candidates
-        if task.room_id not in dnd_room_ids or task.pk not in blocked_obligations
+        if task.pk not in suppressed_obligations
+        and (task.room_id not in dnd_room_ids or task.pk not in dnd_blocked_obligations)
     ]
     if not candidates:
-        if due_candidates and all(task.room_id in dnd_room_ids for task in due_candidates):
+        if due_candidates:
             return []
         raise HousekeepingRuleError("there is no due unoccupied guest room")
     distances = _reachable_distances(run, housekeeper.location_id)
@@ -160,7 +172,7 @@ def arrive_at_room(visit_id: int, at: int) -> V3HousekeepingVisit:
         append_event(
             run, "v3.housekeeping.dnd_blocked", at=at,
             person_id=visit.housekeeper_id,
-            actors=tuple([visit.housekeeper.code, *(person.code for person in occupants)]),
+            actors=(visit.housekeeper.code,),
             location_id=visit.obligation.room_id,
             payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
                      "sign_checked_before_access": True,
@@ -179,7 +191,7 @@ def arrive_at_room(visit_id: int, at: int) -> V3HousekeepingVisit:
         append_event(
             run, "v3.housekeeping.access_requested", at=at,
             person_id=visit.housekeeper_id,
-            actors=tuple([visit.housekeeper.code, *(person.code for person in occupants)]),
+            actors=(visit.housekeeper.code,),
             location_id=visit.obligation.room_id,
             payload={"visit_id": visit.pk, "access_deadline_at": visit.access_deadline_at},
         )
@@ -232,23 +244,20 @@ def respond_to_visit(visit_id: int, occupant_id: int, action: str,
         _release_obligation(visit.obligation_id)
     elif not visit.consents.exclude(status=V3HousekeepingConsent.Status.ALLOWED).exists():
         _begin_cleaning(visit, at)
-    response_event = append_event(
-        run, "v3.housekeeping.access_responded", at=at,
-        person_id=occupant_id,
-        actors=(consent.occupant.code, visit.housekeeper.code),
-        location_id=visit.obligation.room_id,
-        causal_event_sequence=request_event_sequence,
-        payload={"visit_id": visit.pk, "response": action,
-                 "visit_status": visit.status,
-                 "cleaning_due_at": visit.cleaning_due_at},
-    )
+    if action == "refuse":
+        append_event(
+            run, "v3.housekeeping.access_refused", at=at,
+            person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+            location_id=visit.obligation.room_id,
+            causal_event_sequence=request_event_sequence,
+            payload={"visit_id": visit.pk, "outcome": "permission_not_granted"},
+        )
     if action == "allow" and visit.status == V3HousekeepingVisit.Status.CLEANING:
         append_event(
             run, "v3.housekeeping.cleaning_started", at=at,
-            person_id=visit.housekeeper_id,
-            actors=(visit.housekeeper.code, consent.occupant.code),
+            person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
             location_id=visit.obligation.room_id,
-            causal_event_sequence=response_event.sequence,
+            causal_event_sequence=request_event_sequence,
             payload={"visit_id": visit.pk,
                      "cleaning_due_at": visit.cleaning_due_at,
                      "occupant_consent_required": True},
@@ -264,20 +273,318 @@ def expire_visit_access(visit_id: int, at: int) -> V3HousekeepingVisit:
     if (visit.status != V3HousekeepingVisit.Status.ACCESS_PENDING
             or visit.access_deadline_at != at):
         raise HousekeepingRuleError("consent expires only at its original deadline")
+    occupants = list(Person.objects.select_for_update().filter(
+        run=run, location_id=visit.obligation.room_id,
+        role=Person.Role.GUEST,
+    ).order_by("code"))
     visit.consents.filter(status__in=(V3HousekeepingConsent.Status.PENDING,
                                       V3HousekeepingConsent.Status.IGNORED)).update(
         status=V3HousekeepingConsent.Status.EXPIRED,
     )
-    visit.status = V3HousekeepingVisit.Status.EXPIRED
-    visit.save(update_fields=["status"])
-    _release_obligation(visit.obligation_id)
-    append_event(
+    event = append_event(
         run, "v3.housekeeping.access_expired", at=at,
         person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
         location_id=visit.obligation.room_id,
         payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id},
     )
+    dnd = _room_dnd_enabled(run, visit.obligation.room_id, occupants)
+    if dnd:
+        visit.status = V3HousekeepingVisit.Status.DND_BLOCKED
+        visit.save(update_fields=["status"])
+        _release_obligation(visit.obligation_id)
+        append_event(
+            run, "v3.housekeeping.dnd_blocked", at=at,
+            person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+            location_id=visit.obligation.room_id,
+            causal_event_sequence=event.sequence,
+            payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
+                     "sign_checked_before_access": True,
+                     "knock_attempted": True,
+                     "work_outcome": "not_done_dnd"},
+        )
+        return visit
+
+    from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
+    definition7 = run_supports_v3_housekeeping_key_entry(run)
+    has_any_answer = visit.consents.filter(
+        status=V3HousekeepingConsent.Status.ALLOWED,
+    ).exists()
+    has_explicit_refusal = visit.consents.filter(
+        status=V3HousekeepingConsent.Status.REFUSED,
+    ).exists()
+    if definition7 and not has_any_answer and not has_explicit_refusal:
+        # Total silence permits entry with the work key, but not cleaning.
+        housekeeper = Person.objects.select_for_update().get(pk=visit.housekeeper_id)
+        housekeeper.location_id = visit.obligation.room_id
+        housekeeper.save(update_fields=["location"])
+        if occupants:
+            visit.status = V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING
+            visit.entry_response_deadline_at = at + ROOM_VISIT_RESPONSE_WINDOW_SECONDS
+            visit.save(update_fields=["status", "entry_response_deadline_at"])
+        if occupants:
+            V3HousekeepingEntryResponse.objects.bulk_create([
+                V3HousekeepingEntryResponse(visit=visit, occupant=occupant)
+                for occupant in occupants
+            ])
+        key_event = append_event(
+            run, "v3.housekeeping.work_key_used", at=at,
+            person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+            location_id=visit.obligation.room_id,
+            causal_event_sequence=event.sequence,
+            payload={"visit_id": visit.pk,
+                     **({"entry_response_deadline_at": visit.entry_response_deadline_at}
+                        if occupants else {})},
+        )
+        if not occupants:
+            _begin_cleaning(visit, at)
+            append_event(
+                run, "v3.housekeeping.cleaning_started", at=at,
+                person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+                location_id=visit.obligation.room_id,
+                causal_event_sequence=key_event.sequence,
+                payload={"visit_id": visit.pk, "cleaning_due_at": visit.cleaning_due_at,
+                         "occupant_consent_required": False,
+                         "room_empty_at_entry": True},
+            )
+        return visit
+
+    if definition7 and has_explicit_refusal:
+        visit.status = V3HousekeepingVisit.Status.REFUSED
+        visit.save(update_fields=["status"])
+        _release_obligation(visit.obligation_id)
+        append_event(
+            run, "v3.housekeeping.access_refused", at=at,
+            person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+            location_id=visit.obligation.room_id,
+            causal_event_sequence=event.sequence,
+            payload={"visit_id": visit.pk, "outcome": "permission_not_granted"},
+        )
+        return visit
+
+    visit.status = V3HousekeepingVisit.Status.EXPIRED
+    visit.save(update_fields=["status"])
+    _release_obligation(visit.obligation_id)
     return visit
+
+
+@transaction.atomic
+def respond_to_entry_permission(visit_id: int, occupant_id: int, action: str,
+                                at: int) -> V3HousekeepingVisit:
+    """Apply one guest's private permission decision after work-key entry."""
+    initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().select_related(
+        "obligation__room", "housekeeper",
+    ).get(pk=visit_id, run=run)
+    occupant = Person.objects.select_for_update().get(pk=occupant_id, run=run)
+    response = V3HousekeepingEntryResponse.objects.select_for_update().filter(
+        visit=visit, occupant=occupant,
+    ).first()
+    if (at != run.simulation_time
+            or visit.status != V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING
+            or visit.entry_response_deadline_at is None
+            or at >= visit.entry_response_deadline_at
+            or response is None or response.status != V3HousekeepingEntryResponse.Status.PENDING
+            or occupant.role != Person.Role.GUEST
+            or occupant.location_id != visit.obligation.room_id):
+        raise HousekeepingRuleError("in-room permission is no longer answerable")
+    if action not in {"allow_cleaning", "ask_to_leave"}:
+        raise HousekeepingRuleError("in-room permission must allow cleaning or ask the housekeeper to leave")
+
+    _mark_departed_entry_responses(visit)
+    if _room_dnd_enabled(run, visit.obligation.room_id):
+        _cancel_pending_entry_responses(visit)
+        dnd_event = _record_post_entry_dnd(run, visit, at, _dnd_cause_event(run, visit))
+        _begin_housekeeper_exit(
+            visit, at, dnd=True, causal_event_sequence=dnd_event.sequence,
+        )
+        return visit
+    response.status = (V3HousekeepingEntryResponse.Status.ALLOWED
+                       if action == "allow_cleaning"
+                       else V3HousekeepingEntryResponse.Status.ASKED_TO_LEAVE)
+    response.responded_at = at
+    response.save(update_fields=["status", "responded_at"])
+    if action == "ask_to_leave":
+        _cancel_pending_entry_responses(visit)
+        _begin_housekeeper_exit(
+            visit, at, dnd=False,
+            causal_event_sequence=_work_key_event(visit).sequence,
+        )
+        return visit
+
+    _mark_departed_entry_responses(visit)
+    current_occupant_ids = set(Person.objects.filter(
+        run=run, role=Person.Role.GUEST, location_id=visit.obligation.room_id,
+    ).values_list("pk", flat=True))
+    permitted_ids = set(visit.entry_responses.filter(
+        status=V3HousekeepingEntryResponse.Status.ALLOWED,
+        occupant_id__in=current_occupant_ids,
+    ).values_list("occupant_id", flat=True))
+    if current_occupant_ids == permitted_ids:
+        _start_consented_cleaning(visit, at, _work_key_event(visit).sequence)
+    return visit
+
+
+@transaction.atomic
+def expire_entry_permission(visit_id: int, at: int) -> V3HousekeepingVisit:
+    """Settle the in-room response window without treating silence as permission."""
+    initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().select_related(
+        "obligation__room", "housekeeper",
+    ).get(pk=visit_id, run=run)
+    if (visit.status != V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING
+            or visit.entry_response_deadline_at != at or at != run.simulation_time):
+        raise HousekeepingRuleError("in-room permission expires only at its original deadline")
+    _mark_departed_entry_responses(visit)
+    occupants = list(Person.objects.select_for_update().filter(
+        run=run, role=Person.Role.GUEST, location_id=visit.obligation.room_id,
+    ).order_by("code"))
+    if _room_dnd_enabled(run, visit.obligation.room_id, occupants):
+        _cancel_pending_entry_responses(visit)
+        event = _record_post_entry_dnd(run, visit, at, _dnd_cause_event(run, visit))
+        _begin_housekeeper_exit(
+            visit, at, dnd=True, causal_event_sequence=event.sequence,
+        )
+        return visit
+
+    pending = visit.entry_responses.filter(
+        status=V3HousekeepingEntryResponse.Status.PENDING,
+    )
+    pending.update(status=V3HousekeepingEntryResponse.Status.EXPIRED)
+    current_ids = {person.pk for person in occupants}
+    allowed_ids = set(visit.entry_responses.filter(
+        status=V3HousekeepingEntryResponse.Status.ALLOWED,
+        occupant_id__in=current_ids,
+    ).values_list("occupant_id", flat=True))
+    if not current_ids or current_ids == allowed_ids:
+        _start_consented_cleaning(
+            visit, at, _work_key_event(visit).sequence,
+            no_occupants=not current_ids,
+        )
+        return visit
+
+    event = append_event(
+        run, "v3.housekeeping.entry_permission_expired", at=at,
+        person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+        location_id=visit.obligation.room_id,
+        causal_event_sequence=_work_key_event(visit).sequence,
+        payload={"visit_id": visit.pk, "outcome": "permission_not_granted"},
+    )
+    _cancel_pending_entry_responses(visit)
+    _begin_housekeeper_exit(visit, at, dnd=False, causal_event_sequence=event.sequence)
+    return visit
+
+
+@transaction.atomic
+def exit_key_entry_for_dnd(visit_id: int, at: int, *, causal_event_sequence: int) -> None:
+    """Send a housekeeper out when a guest enables DND before cleaning permission."""
+    initial = V3HousekeepingVisit.objects.select_related("run").get(pk=visit_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    visit = V3HousekeepingVisit.objects.select_for_update().select_related(
+        "obligation__room", "housekeeper",
+    ).get(pk=visit_id, run=run)
+    if visit.status != V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING:
+        return
+    if not _room_dnd_enabled(run, visit.obligation.room_id):
+        return
+    _mark_departed_entry_responses(visit)
+    _cancel_pending_entry_responses(visit)
+    event = _record_post_entry_dnd(run, visit, at, causal_event_sequence)
+    _begin_housekeeper_exit(
+        visit, at, dnd=True, causal_event_sequence=event.sequence,
+    )
+
+
+def _start_consented_cleaning(visit: V3HousekeepingVisit, at: int,
+                              causal_event_sequence: int, *, no_occupants: bool = False) -> None:
+    _begin_cleaning(visit, at)
+    append_event(
+        visit.run, "v3.housekeeping.cleaning_started", at=at,
+        person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+        location_id=visit.obligation.room_id,
+        causal_event_sequence=causal_event_sequence,
+        payload={"visit_id": visit.pk, "cleaning_due_at": visit.cleaning_due_at,
+                 "occupant_consent_required": not no_occupants,
+                 "room_empty_at_start": no_occupants},
+    )
+
+
+def _begin_housekeeper_exit(visit: V3HousekeepingVisit, at: int, *, dnd: bool,
+                            causal_event_sequence: int) -> None:
+    route, travel_seconds = _shortest_route(
+        visit.run, visit.obligation.room_id, visit.run.locations.get(code="lobby").pk,
+    )
+    if route is None or travel_seconds <= 0:
+        raise HousekeepingRuleError("the cleaner cannot safely exit the guest room")
+    visit.status = (V3HousekeepingVisit.Status.DND_EXITING if dnd
+                    else V3HousekeepingVisit.Status.EXITING)
+    visit.entry_response_deadline_at = None
+    visit.exit_due_at = at + travel_seconds
+    visit.save(update_fields=["status", "entry_response_deadline_at", "exit_due_at"])
+    append_event(
+        visit.run, ("v3.housekeeping.dnd_exit_requested" if dnd
+                    else "v3.housekeeping.permission_exit_requested"),
+        at=at, person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+        location_id=visit.obligation.room_id,
+        causal_event_sequence=causal_event_sequence,
+        payload={"visit_id": visit.pk, "exit_due_at": visit.exit_due_at},
+    )
+
+
+def _room_dnd_enabled(run: Run, room_id: int, occupants=None) -> bool:
+    assignments = V3GuestRoomAssignment.objects.filter(
+        run=run, room_id=room_id, do_not_disturb=True,
+    )
+    if occupants is None:
+        assignments = assignments.filter(person__location_id=room_id)
+    else:
+        occupant_ids = [person.pk for person in occupants]
+        if not occupant_ids:
+            return False
+        assignments = assignments.filter(person_id__in=occupant_ids)
+    return assignments.exists()
+
+
+def _cancel_pending_entry_responses(visit: V3HousekeepingVisit) -> None:
+    visit.entry_responses.filter(
+        status=V3HousekeepingEntryResponse.Status.PENDING,
+    ).update(status=V3HousekeepingEntryResponse.Status.CANCELLED)
+
+
+def _mark_departed_entry_responses(visit: V3HousekeepingVisit) -> None:
+    visit.entry_responses.filter(
+        status=V3HousekeepingEntryResponse.Status.PENDING,
+    ).exclude(occupant__location_id=visit.obligation.room_id).update(
+        status=V3HousekeepingEntryResponse.Status.DEPARTED,
+    )
+
+
+def _work_key_event(visit: V3HousekeepingVisit) -> WorldEvent:
+    event = visit.run.events.filter(
+        kind="v3.housekeeping.work_key_used", payload__visit_id=visit.pk,
+    ).order_by("sequence").first()
+    if event is None:
+        raise HousekeepingRuleError("in-room permission has no durable work-key event")
+    return event
+
+
+def _dnd_cause_event(run: Run, visit: V3HousekeepingVisit) -> int:
+    event = run.events.filter(
+        kind="v3.sleep.started", person__location_id=visit.obligation.room_id,
+    ).order_by("-sequence").first()
+    return event.sequence if event is not None else _work_key_event(visit).sequence
+
+
+def _record_post_entry_dnd(run: Run, visit: V3HousekeepingVisit, at: int,
+                           causal_event_sequence: int) -> WorldEvent:
+    return append_event(
+        run, "v3.housekeeping.dnd_enabled_after_entry", at=at,
+        person_id=visit.housekeeper_id, actors=(visit.housekeeper.code,),
+        location_id=visit.obligation.room_id,
+        causal_event_sequence=causal_event_sequence,
+        payload={"visit_id": visit.pk, "outcome": "cleaning_not_started"},
+    )
 
 
 @transaction.atomic
@@ -329,10 +636,54 @@ def active_cleaning_visit_for_occupant(run: Run, occupant: Person) -> V3Housekee
     ).filter(
         run=run, status=V3HousekeepingVisit.Status.CLEANING,
         obligation__room_id=occupant.location_id,
-        obligation__room__v3_guest_assignments__person=occupant,
         housekeeper__location_id=occupant.location_id,
     ).order_by("cleaning_started_at", "pk").first()
+    if visit is not None:
+        from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
+        if (not run_supports_v3_housekeeping_key_entry(run)
+                and not V3GuestRoomAssignment.objects.filter(
+                    run=run, person=occupant, room_id=occupant.location_id,
+                ).exists()):
+            return None
     if visit is not None and run.events.filter(
+            person=occupant, kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
+            payload__visit_id=visit.pk,
+    ).exists():
+        return None
+    return visit
+
+
+@transaction.atomic
+def active_housekeeping_visit_for_occupant(run: Run,
+                                           occupant: Person) -> V3HousekeepingVisit | None:
+    """Find a key-entry permission or active-cleaning decision for this guest."""
+    if occupant.role != Person.Role.GUEST or occupant.location_id is None:
+        return None
+    visit = V3HousekeepingVisit.objects.select_related(
+        "obligation__room", "housekeeper",
+    ).filter(
+        run=run,
+        status__in=(V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+                    V3HousekeepingVisit.Status.CLEANING),
+        obligation__room_id=occupant.location_id,
+        housekeeper__location_id=occupant.location_id,
+    ).order_by("started_at", "pk").first()
+    if visit is None:
+        return None
+    if visit.status == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING:
+        if visit.entry_responses.filter(
+                occupant=occupant,
+                status=V3HousekeepingEntryResponse.Status.PENDING,
+        ).exists():
+            return visit
+        return None
+    from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
+    if (not run_supports_v3_housekeeping_key_entry(run)
+            and not V3GuestRoomAssignment.objects.filter(
+                run=run, person=occupant, room_id=occupant.location_id,
+            ).exists()):
+        return None
+    if run.events.filter(
             person=occupant, kind="v3.housekeeping.guest_allowed_cleaning_to_continue",
             payload__visit_id=visit.pk,
     ).exists():
@@ -423,30 +774,41 @@ def finish_housekeeper_exit(visit_id: int, at: int) -> V3HousekeepingVisit:
     visit = V3HousekeepingVisit.objects.select_for_update().select_related(
         "obligation__room", "housekeeper",
     ).get(pk=visit_id, run=run)
-    if (visit.status != V3HousekeepingVisit.Status.EXITING
+    if (visit.status not in (V3HousekeepingVisit.Status.EXITING,
+                             V3HousekeepingVisit.Status.DND_EXITING)
             or visit.exit_due_at != at):
         raise HousekeepingRuleError("cleaner exits only at the requested due time")
+    dnd_exit = visit.status == V3HousekeepingVisit.Status.DND_EXITING
     lobby = run.locations.get(code="lobby")
     housekeeper = Person.objects.select_for_update().get(pk=visit.housekeeper_id, run=run)
     housekeeper.location = lobby
     housekeeper.save(update_fields=["location"])
-    visit.status = V3HousekeepingVisit.Status.STOPPED
+    visit.status = (V3HousekeepingVisit.Status.DND_BLOCKED if dnd_exit
+                    else V3HousekeepingVisit.Status.STOPPED)
     visit.exit_due_at = None
     visit.save(update_fields=["status", "exit_due_at"])
     _release_obligation(visit.obligation_id)
     stop_event = run.events.filter(
         kind="v3.housekeeping.cleaner_stop_requested", payload__visit_id=visit.pk,
     ).order_by("-sequence").first()
-    if stop_event is None:
-        raise HousekeepingRuleError("cleaner exit has no durable guest stop request")
+    exit_event = stop_event or run.events.filter(
+        kind__in=("v3.housekeeping.permission_exit_requested",
+                  "v3.housekeeping.dnd_exit_requested"),
+        payload__visit_id=visit.pk,
+    ).order_by("-sequence").first()
+    if exit_event is None:
+        raise HousekeepingRuleError("cleaner exit has no durable exit request")
     append_event(
-        run, "v3.housekeeping.cleaner_exited_after_stop", at=at,
+        run, ("v3.housekeeping.dnd_exit_completed" if dnd_exit
+              else "v3.housekeeping.cleaner_exited_after_stop" if stop_event is not None
+              else "v3.housekeeping.permission_exit_completed"), at=at,
         person_id=housekeeper.pk,
         actors=(housekeeper.code,), location_id=lobby.pk,
         payload={"visit_id": visit.pk, "obligation_id": visit.obligation_id,
                  "room_available": True,
-                 "choice_request_id": stop_event.payload.get("choice_request_id")},
-        causal_event_sequence=stop_event.sequence,
+                 **({"choice_request_id": stop_event.payload.get("choice_request_id")}
+                    if stop_event is not None else {})},
+        causal_event_sequence=exit_event.sequence,
     )
     return visit
 
@@ -459,7 +821,9 @@ def _begin_cleaning(visit: V3HousekeepingVisit, at: int) -> None:
     visit.status = V3HousekeepingVisit.Status.CLEANING
     visit.cleaning_started_at = at
     visit.cleaning_due_at = at + duration
-    visit.save(update_fields=["status", "cleaning_started_at", "cleaning_due_at"])
+    visit.entry_response_deadline_at = None
+    visit.save(update_fields=["status", "cleaning_started_at", "cleaning_due_at",
+                              "entry_response_deadline_at"])
     V3HousekeepingObligation.objects.filter(pk=visit.obligation_id).update(
         status=V3HousekeepingObligation.Status.CLEANING,
     )
@@ -501,15 +865,20 @@ def sync_housekeeping_timers(runtime, run: Run) -> None:
     visits = run.v3_housekeeping_visits.filter(status__in=(
         V3HousekeepingVisit.Status.TRAVELLING,
         V3HousekeepingVisit.Status.ACCESS_PENDING,
+        V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
         V3HousekeepingVisit.Status.CLEANING,
         V3HousekeepingVisit.Status.EXITING,
+        V3HousekeepingVisit.Status.DND_EXITING,
     ))
     for visit in visits:
         if visit.status == V3HousekeepingVisit.Status.TRAVELLING:
             phase, due_at = "arrive", visit.arrived_at
         elif visit.status == V3HousekeepingVisit.Status.ACCESS_PENDING:
             phase, due_at = "expire_access", visit.access_deadline_at
-        elif visit.status == V3HousekeepingVisit.Status.EXITING:
+        elif visit.status == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING:
+            phase, due_at = "expire_entry_permission", visit.entry_response_deadline_at
+        elif visit.status in (V3HousekeepingVisit.Status.EXITING,
+                              V3HousekeepingVisit.Status.DND_EXITING):
             phase, due_at = "exit_room", visit.exit_due_at
         else:
             phase, due_at = "complete_cleaning", visit.cleaning_due_at

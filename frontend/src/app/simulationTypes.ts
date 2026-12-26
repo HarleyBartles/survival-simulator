@@ -19,7 +19,7 @@ export interface Person {
   staff_schedule?: { status?: string; next_shift_at?: number | null; next_shift_label?: string; duty_state?: string; shift_label?: string; break_available?: boolean; next_break_start?: number; next_break_end?: number }
   staff_task?: { code?: string; label?: string; meaning?: string; status?: string; room?: string; target?: string; review_at?: number }
   staff_task_offers?: Array<{ id: string; meaning: string; target?: string; candidate_count: number; offered_by_name: string; offer_expires_at?: number }>
-  room_visit?: { id: string; visit_id?: number; person_id?: number; room: string; status: string; role: string; response: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
+  room_visit?: { id: string; visit_id?: number; person_id?: number; room: string; status: string; role: string; response?: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
   water_journey?: { id: number; status: string; source_location_code: string; started_at: number; deadline_at?: number | null; remaining_seconds: number }
   meal_service_wait?: { id: number; status: 'travelling' | 'waiting'; started_at: number; deadline_at: number; service_open_at: number; remaining_seconds: number }
   latest_water_outcome?: { journey_id: number; status: 'arrived' | 'complete' | 'interrupted' | 'failed'; source_location_code: string; completed_at?: number | null }
@@ -215,6 +215,7 @@ export interface PersonEventHistoryRecord extends HistoryRecord { kind: string; 
 
 export interface PersonDetail extends Record<string, unknown> {
   id: number | string
+  room_visit?: { id: string; visit_id?: number; person_id?: number; room: string; status: string; role: string; response?: string; requested_at: number; deadline_at?: number; requester_name?: string; latest_outcome?: { outcome: string } }
   meal_history: MealHistoryRecord[]
   reception_service_history: ReceptionHistoryRecord[]
   known_understanding: UnderstandingRecord[]

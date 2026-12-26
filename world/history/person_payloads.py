@@ -1,4 +1,5 @@
 from world.codex import PressureDeferralEventName, StaffWorkEventName
+from world.history.event_history import _history_event_payload
 
 
 STAFF_TASK_OFFER_EVENT_NAMES = frozenset({
@@ -53,12 +54,13 @@ def _person_activity_history_payload(item, *, include_id=False):
     return payload
 
 
-def _person_event_history_payload(event, *, include_payload=True):
+def _person_event_history_payload(event, *, include_payload=True, sequence=None,
+                                  causal_event_sequence=None):
     payload = {
-        "sequence": event.sequence,
+        "sequence": event.sequence if sequence is None else sequence,
         "time": event.simulation_time,
         "kind": event.kind,
-        "causal_event_sequence": event.causal_event_sequence,
+        "causal_event_sequence": causal_event_sequence,
         "causal_decision_id": event.causal_decision_id,
         "is_staff_task_offer_event": event.kind in STAFF_TASK_OFFER_EVENT_NAMES,
         "is_pressure_deferral_event": event.kind in {
@@ -67,5 +69,5 @@ def _person_event_history_payload(event, *, include_payload=True):
         },
     }
     if include_payload:
-        payload["payload"] = event.payload
+        payload["payload"] = _history_event_payload(event)
     return payload

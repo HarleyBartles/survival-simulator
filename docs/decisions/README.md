@@ -17,7 +17,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0007](0007-sourced-family-sightings-and-temporary-care.md) | Record sourced family sightings and temporary care | Accepted |
 | [0008](0008-purposeful-leisure-after-downtime.md) | Offer purposeful leisure after downtime | Accepted |
 | [0009](0009-separate-room-knowledge-and-entry-permission.md) | Separate room knowledge from entry permission | Accepted, amended by 0010 |
-| [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted, amended by 0023 |
+| [0010](0010-shared-staff-tasks-and-housekeeping-entry.md) | Shared staff tasks and housekeeping entry | Accepted, amended by 0023 and 0077 |
 | [0011](0011-location-offerings-as-data.md) | Define place activities as scenario data | Accepted |
 | [0012](0012-record-observed-co-presence-as-causal-events.md) | Record visible co-presence as person-specific event observations | Accepted |
 | [0013](0013-use-exclusively-owned-run-state.md) | Use exclusively owned mutable state within a simulation run | Accepted |
@@ -30,7 +30,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0020](0020-person-specific-current-understanding.md) | Derive person-specific current understanding from explicit evidence | Accepted, amended by 0027 |
 | [0021](0021-choose-intention-and-first-activity-together.md) | Choose an intention and first activity together | Superseded by 0049 |
 | [0022](0022-record-engine-owned-activity-outcomes.md) | Record engine-owned activity outcomes and recovery | Accepted |
-| [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted |
+| [0023](0023-persist-scoped-room-visit-requests.md) | Persist scoped room-visit requests and private responses | Accepted, amended by 0077 |
 | [0024](0024-shared-spatial-geometry-for-simulation-and-display.md) | Derive spatial simulation and display from shared geometry | Accepted |
 | [0025](0025-recurring-staff-shift-schedules.md) | Represent recurring staff shifts as typed schedules | Accepted |
 | [0026](0026-local-system-one-with-hosted-jev-fallback.md) | Use local System One first with hosted Jev fallback | Accepted; amended by 0057 |
@@ -84,6 +84,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amends 0072 |
 | [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amends 0056, 0068 and 0073 |
 | [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072 |
+| [0077](0077-v3-no-response-housekeeping-entry.md) | Handle unanswered v3 housekeeping knocks with private in-room permission | Accepted; amends 0010 and 0023 |
 
 ## Writing and changing decisions
 

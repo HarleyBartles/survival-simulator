@@ -17,6 +17,7 @@ from world.people.knowledge_reads import (
     _knowledge,
 )
 from world.people.history_projections import person_detail_history_fields
+from world.people.room_visit_projection import active_room_visit_for_person
 from world.reception.projections import guest_check_in_state_for_person
 from world.people.staff_profile_projections import (
     _staff_profile_payload,
@@ -100,6 +101,9 @@ def serialize_person(run, code, *, bounded_history=False):
     }
     result.update(history_projection)
     if run.execution_version == Run.ExecutionVersion.V3:
+        room_visit = active_room_visit_for_person(run, person)
+        if room_visit is not None:
+            result["room_visit"] = room_visit
         wait = V3MealServiceWait.objects.filter(
             run=run, person=person,
             status__in=(V3MealServiceWait.Status.TRAVELLING,

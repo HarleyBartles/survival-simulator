@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START,
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 48
+CONTRACT_VERSION = 49
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
@@ -598,6 +598,7 @@ class RoomVisitResponseStatusName(StrEnum):
 
 
 class HousekeepingCleaningResponseActionName(StrEnum):
+    ALLOW_CLEANING = "allow_cleaning"
     ASK_TO_LEAVE = "ask_to_leave"
     LET_FINISH = "let_finish"
 
@@ -2097,7 +2098,9 @@ class HousekeepingCleaningContext(TypedModel):
     visit_id: StrictInt = Field(gt=0)
     room_code: StrictStr
     housekeeper_code: StrictStr
-    cleaning_due_at: StrictInt = Field(gt=0)
+    phase: Literal["permission", "cleaning"] = "cleaning"
+    response_deadline_at: StrictInt | None = Field(default=None, gt=0)
+    cleaning_due_at: StrictInt | None = Field(default=None, gt=0)
 
 
 class HousekeepingCleaningResponseOption(TypedModel):
@@ -2523,12 +2526,29 @@ class DecisionPacket(TypedModel):
                             if isinstance(option, HousekeepingCleaningResponseOption)]
         if cleaning_options:
             context = self.active_housekeeping_cleaning
-            if (self.contract_version < 44 or self.person.role != "guest"
-                    or context is None or self.person.location_id != context.room_code
+            expected_actions = (
+                {HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
+                 HousekeepingCleaningResponseActionName.ALLOW_CLEANING}
+                if context is not None and context.phase == "permission"
+                else {HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
+                      HousekeepingCleaningResponseActionName.LET_FINISH}
+            )
+            valid_context = bool(
+                context is not None
+                and ((context.phase == "permission"
+                      and context.response_deadline_at is not None
+                      and context.cleaning_due_at is None)
+                     or (context.phase == "cleaning"
+                         and context.response_deadline_at is None
+                         and context.cleaning_due_at is not None))
+            )
+            minimum_contract_version = (
+                49 if context is not None and context.phase == "permission" else 44
+            )
+            if (self.contract_version < minimum_contract_version or self.person.role != "guest"
+                    or not valid_context or self.person.location_id != context.room_code
                     or {option.visit_id for option in cleaning_options} != {context.visit_id}
-                    or {option.action for option in cleaning_options}
-                    != {HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
-                        HousekeepingCleaningResponseActionName.LET_FINISH}):
+                    or {option.action for option in cleaning_options} != expected_actions):
                 raise ValueError("cleaning responses must match this guest's active room visit")
         elif self.active_housekeeping_cleaning is not None:
             raise ValueError("active cleaning context requires its guest decision options")

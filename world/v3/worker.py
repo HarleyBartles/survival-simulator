@@ -243,10 +243,16 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
             run=run, status=V3HousekeepingVisit.Status.ACCESS_PENDING,
         ).order_by("access_deadline_at").values_list("access_deadline_at", flat=True).first(),
         V3HousekeepingVisit.objects.filter(
+            run=run, status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        ).order_by("entry_response_deadline_at").values_list(
+            "entry_response_deadline_at", flat=True,
+        ).first(),
+        V3HousekeepingVisit.objects.filter(
             run=run, status=V3HousekeepingVisit.Status.CLEANING,
         ).order_by("cleaning_due_at").values_list("cleaning_due_at", flat=True).first(),
         V3HousekeepingVisit.objects.filter(
-            run=run, status=V3HousekeepingVisit.Status.EXITING,
+            run=run, status__in=(V3HousekeepingVisit.Status.EXITING,
+                                 V3HousekeepingVisit.Status.DND_EXITING),
         ).order_by("exit_due_at").values_list("exit_due_at", flat=True).first(),
     ]
     housekeeping_due = [due for due in housekeeping_due if due is not None]
@@ -636,9 +642,9 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
 
 
 def _guest_can_stop_cleaning(person: Person, run: Run) -> bool:
-    from world.v3.housekeeping import active_cleaning_visit_for_occupant
+    from world.v3.housekeeping import active_housekeeping_visit_for_occupant
 
-    return active_cleaning_visit_for_occupant(run, person) is not None
+    return active_housekeeping_visit_for_occupant(run, person) is not None
 
 
 def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
@@ -659,8 +665,10 @@ def resolve_housekeeper_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             run=run,
             status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                         V3HousekeepingVisit.Status.ACCESS_PENDING,
+                        V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
                         V3HousekeepingVisit.Status.CLEANING,
-                        V3HousekeepingVisit.Status.EXITING),
+                        V3HousekeepingVisit.Status.EXITING,
+                        V3HousekeepingVisit.Status.DND_EXITING),
         ).values_list("housekeeper_id", flat=True))
         active_owners.update(run.v3_water_journeys.filter(
             status__in=("travelling", "drinking"),

@@ -645,8 +645,10 @@ class V3HousekeepingVisit(models.Model):
     class Status(models.TextChoices):
         TRAVELLING = "travelling", "Travelling to room"
         ACCESS_PENDING = "access_pending", "Waiting for occupant consent"
+        ENTRY_PERMISSION_PENDING = "entry_permission_pending", "Waiting for in-room permission"
         CLEANING = "cleaning", "Cleaning"
         EXITING = "exiting", "Leaving after a guest stop request"
+        DND_EXITING = "dnd_exiting", "Leaving after Do Not Disturb was enabled"
         COMPLETED = "completed", "Completed"
         REFUSED = "refused", "Refused"
         EXPIRED = "expired", "Consent expired"
@@ -662,20 +664,29 @@ class V3HousekeepingVisit(models.Model):
     started_at = models.PositiveBigIntegerField()
     arrived_at = models.PositiveBigIntegerField()
     access_deadline_at = models.PositiveBigIntegerField(null=True, blank=True)
+    entry_response_deadline_at = models.PositiveBigIntegerField(null=True, blank=True)
     cleaning_started_at = models.PositiveBigIntegerField(null=True, blank=True)
     cleaning_due_at = models.PositiveBigIntegerField(null=True, blank=True)
     exit_due_at = models.PositiveBigIntegerField(null=True, blank=True)
     completed_at = models.PositiveBigIntegerField(null=True, blank=True)
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.TRAVELLING)
+    status = models.CharField(max_length=32, choices=Status.choices, default=Status.TRAVELLING)
 
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(arrived_at__gte=F("started_at")),
                                    name="v3_housekeeping_visit_arrival_after_start"),
             models.CheckConstraint(
-                condition=(Q(status="exiting", exit_due_at__isnull=False)
-                           | (~Q(status="exiting") & Q(exit_due_at__isnull=True))),
+                condition=(Q(status__in=("exiting", "dnd_exiting"), exit_due_at__isnull=False)
+                           | (~Q(status__in=("exiting", "dnd_exiting"))
+                              & Q(exit_due_at__isnull=True))),
                 name="v3_housekeeping_exit_deadline_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status="entry_permission_pending",
+                             entry_response_deadline_at__isnull=False)
+                           | (~Q(status="entry_permission_pending")
+                              & Q(entry_response_deadline_at__isnull=True))),
+                name="v3_housekeeping_entry_deadline_matches_status",
             ),
         ]
 
@@ -698,6 +709,36 @@ class V3HousekeepingConsent(models.Model):
         constraints = [
             models.UniqueConstraint(fields=("visit", "occupant"),
                                     name="v3_housekeeping_consent_occupant_unique"),
+        ]
+
+
+class V3HousekeepingEntryResponse(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ALLOWED = "allowed", "Allowed cleaning"
+        ASKED_TO_LEAVE = "asked_to_leave", "Asked housekeeper to leave"
+        EXPIRED = "expired", "Response deadline expired"
+        DEPARTED = "departed", "Guest left before responding"
+        CANCELLED = "cancelled", "Visit ended before responding"
+
+    visit = models.ForeignKey(V3HousekeepingVisit, on_delete=models.CASCADE,
+                              related_name="entry_responses")
+    occupant = models.ForeignKey("Person", on_delete=models.PROTECT,
+                                 related_name="v3_housekeeping_entry_responses")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    responded_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("visit", "occupant"),
+                                    name="v3_housekeeping_entry_occupant_unique"),
+            models.CheckConstraint(
+                condition=(Q(status__in=("allowed", "asked_to_leave"),
+                             responded_at__isnull=False)
+                           | (Q(status__in=("pending", "expired", "departed", "cancelled"))
+                              & Q(responded_at__isnull=True))),
+                name="v3_housekeeping_entry_response_time_matches_status",
+            ),
         ]
 
 

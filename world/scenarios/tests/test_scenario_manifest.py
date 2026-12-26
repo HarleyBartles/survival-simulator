@@ -4,6 +4,7 @@ from django.urls import reverse
 from world.models import Run
 from world.scenarios import manifest as scenario_manifest
 from world.scenarios.manifest import run_supports_first_hotel_hydration
+from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run
 
@@ -152,7 +153,7 @@ class ScenarioManifestApiTests(TestCase):
         self.assertFalse(helper(historical_v2))
         self.assertFalse(helper(other_scenario))
 
-    def test_off_duty_reception_volunteer_is_only_enabled_for_definition_six_ruleset_four(self):
+    def test_off_duty_reception_volunteer_matches_the_pinned_ruleset(self):
         helper = getattr(scenario_manifest, "run_supports_off_duty_reception_volunteer", None)
         self.assertTrue(callable(helper))
         definition_six = Run.objects.create(
@@ -176,10 +177,53 @@ class ScenarioManifestApiTests(TestCase):
                 "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
             },
         )
+        definition_seven = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v5",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+            },
+        )
 
         self.assertTrue(helper(definition_six))
+        self.assertTrue(helper(definition_seven))
         self.assertFalse(helper(definition_five))
         self.assertFalse(helper(wrong_ruleset))
+
+    def test_key_entry_requires_definition_seven_and_ruleset_five(self):
+        definition_seven = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v5",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+            },
+        )
+        old_definition = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v4",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
+            },
+        )
+        wrong_ruleset = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v4",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+            },
+        )
+        historical_v2 = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V2, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v5",
+            scenario_manifest={
+                "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+            },
+        )
+
+        self.assertTrue(run_supports_v3_housekeeping_key_entry(definition_seven))
+        self.assertFalse(run_supports_v3_housekeeping_key_entry(old_definition))
+        self.assertFalse(run_supports_v3_housekeeping_key_entry(wrong_ruleset))
+        self.assertFalse(run_supports_v3_housekeeping_key_entry(historical_v2))
 
     def test_off_duty_cook_volunteer_supports_v2_and_v3_rulesets(self):
         helper = getattr(scenario_manifest, "run_supports_off_duty_cook_volunteer", None)

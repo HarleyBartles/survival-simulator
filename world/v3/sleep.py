@@ -6,7 +6,7 @@ from django.db import transaction
 
 from world.v3.hunger import _draw_decimal, _stable_integer
 from world.models import (Person, Run, V3ChoiceRequest, V3GuestRoomAssignment,
-                          V3SleepEpisode)
+                          V3HousekeepingVisit, V3SleepEpisode)
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 
 
@@ -232,14 +232,28 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
     if not travel_seconds:
         person.fatigue_growth_remainder = 0
         person.save(update_fields=["fatigue_growth_remainder"])
+        dnd_enabled = False
         if person.role == Person.Role.GUEST:
             assignment = V3GuestRoomAssignment.objects.select_for_update().get(run=run, person=person)
             if not assignment.do_not_disturb:
                 assignment.do_not_disturb = True
                 assignment.save(update_fields=["do_not_disturb"])
-        append_event(run, "v3.sleep.started", at=selected_at, person_id=person.pk,
-                     actors=(person.code,), location_id=person.location_id,
-                     payload={"episode_id": episode.pk, "wake_predicted_at": wake_at})
+            dnd_enabled = assignment.do_not_disturb
+        sleep_event = append_event(
+            run, "v3.sleep.started", at=selected_at, person_id=person.pk,
+            actors=(person.code,), location_id=person.location_id,
+            payload={"episode_id": episode.pk, "wake_predicted_at": wake_at},
+        )
+        if dnd_enabled:
+            from world.v3.housekeeping import exit_key_entry_for_dnd
+            for visit_id in V3HousekeepingVisit.objects.filter(
+                    run=run, obligation__room_id=person.location_id,
+                    status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+            ).values_list("pk", flat=True):
+                exit_key_entry_for_dnd(
+                    visit_id, selected_at,
+                    causal_event_sequence=sleep_event.sequence,
+                )
     from world.v3.beliefs import persist_applied_scene_beliefs
     persist_applied_scene_beliefs(choice)
     choice.status = V3ChoiceRequest.Status.APPLIED
@@ -356,9 +370,20 @@ def arrive_for_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
                                 "initial_fatigue_remainder",
                                 "wake_due_at", "status", "dnd_was_enabled"])
     from world.v3.events import append_event
-    append_event(run, "v3.sleep.started", at=at, person_id=person.pk,
-                 actors=(person.code,), location_id=person.location_id,
-                 payload={"episode_id": episode.pk, "wake_predicted_at": episode.wake_due_at})
+    sleep_event = append_event(
+        run, "v3.sleep.started", at=at, person_id=person.pk,
+        actors=(person.code,), location_id=person.location_id,
+        payload={"episode_id": episode.pk, "wake_predicted_at": episode.wake_due_at},
+    )
+    if person.role == Person.Role.GUEST:
+        from world.v3.housekeeping import exit_key_entry_for_dnd
+        for visit_id in V3HousekeepingVisit.objects.filter(
+                run=run, obligation__room_id=person.location_id,
+                status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        ).values_list("pk", flat=True):
+            exit_key_entry_for_dnd(
+                visit_id, at, causal_event_sequence=sleep_event.sequence,
+            )
     return episode
 
 

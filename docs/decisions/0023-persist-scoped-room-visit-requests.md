@@ -4,6 +4,7 @@
 - Date: 2026-12-10
 - Supersedes: None
 - Amends: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md)
+- Amended by: [ADR-0077](0077-v3-no-response-housekeeping-entry.md)
 
 ## Context
 

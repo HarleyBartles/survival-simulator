@@ -3,7 +3,7 @@
 from django.db.models import Prefetch
 
 from world.activity_status import OPEN_ACTIVITY_STATUSES
-from world.history.event_history import _event_payload
+from world.history.event_history import public_event_payloads, public_run_events
 from world.codex import (
     SECONDS_PER_DAY,
 )
@@ -139,10 +139,9 @@ def serialize_run(run):
     decision_input_signals = []
     if latest_boundary and latest_boundary.status != Boundary.Status.APPLIED:
         pending, decision_input_signals = _pending_decisions_projection(latest_boundary)
-    events = [
-        _event_payload(event)
-        for event in run.events.select_related("location").order_by("-sequence")[:150]
-    ][::-1]
+    public_events = list(public_run_events(run).select_related("location")
+                         .order_by("-public_sequence")[:150])[::-1]
+    events = public_event_payloads(public_events)
     meal_service = _meal_service_projection(
         run=run,
         locations=locations,
@@ -226,7 +225,7 @@ def serialize_run(run):
         "reception_service": reception_service_projection(run),
         "counts": {
             "people": len(people),
-            "events": run.events.count(),
+            "events": public_run_events(run).count(),
             "evidence": run.evidence.count(),
             "activities": run.activities.count(),
         },
