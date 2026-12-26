@@ -85,9 +85,10 @@
 - [x] Run tests before implementation and confirm the old worker/boundary logic fails the intended cases.
 - [x] Update next-boundary scheduling and snapshot reconstruction based on persisted commitment.
 - [x] Verify no same-time loop, repeated choice, duplicate completion, lost room reservation, or stale owner is possible through queue, patience, boundary, privacy and replacement-worker tests.
-- [ ] Run focused boundary/recovery tests, with representative full-day scheduled and volunteer cases.
+- [x] Confirm the live scheduled shift-end pause and fresh explicit resume path. Run 24 (`provider=system_one`, seed 2026122703) started at 17:26. A 17:56 check-in was accepted by receptionist-001 as `shift_duty`, paused at the 18:00 day-shift end with 60 seconds remaining, resumed by receptionist-002 after a fresh `shift_duty` choice, and completed at 18:01. This bounded Run does not establish full-day scheduled/volunteer behavior or off-duty receptionist acceptance.
+- [ ] Run representative full-day scheduled and volunteer cases, including an off-duty receptionist accepting real queued check-in demand.
 
-Run 21 is a bounded live sample with `provider=system_one`, from 17:30 through next-day 07:53:07. It exercised two scheduled check-ins at 18:00 and 18:15, both accepted by receptionist-002 as `shift_duty` and completed at 18:05 and 18:20. It does not demonstrate service paused across shift end, a resumed service, an off-duty volunteer, or a full-day receptionist case; those acceptance items remain open.
+Run 21 is a bounded live sample with `provider=system_one`, from 17:30 through next-day 07:53:07. It exercised two scheduled check-ins at 18:00 and 18:15, both accepted by receptionist-002 as `shift_duty` and completed at 18:05 and 18:20. Run 23 (`provider=system_one`, seed 2026122702) started at 18:26; its 18:56 request was accepted by swing-shift receptionist-002 and completed at 19:01, within that schedule's 20:00 end. Run 24 (`provider=system_one`, seed 2026122703) proves the day-shift boundary: receptionist-001 accepted a 17:56 check-in, paused at 18:00 with 60 seconds remaining, then receptionist-002 explicitly resumed it and completed at 18:01. Runs 23 and 24 are bounded, not full-day evidence. Off-duty receptionist acceptance and representative full-day scheduled/volunteer cases remain open.
 
 ### Task 5: Promote contracts and verify integrated behavior
 
