@@ -62,7 +62,7 @@ from world.models import (
     V3CookWorkDeferral, V3MealServiceWait, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
     V3GuestRoomAssignment, V3HousekeepingObligation, V3HousekeepingVisit,
     V3PersonBelief, V3WaterJourney,
-    V3StaffWorkOffer,
+    V3StaffWorkOffer, V3GuestMealScheduleQuestion,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
 from world.provider_attempt_history import (
@@ -101,7 +101,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10"}
             and guest.location.code == "restaurant")
 
 
@@ -109,7 +109,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -2286,6 +2286,25 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             label="Stay in the lobby and reconsider later",
         ),
     ]
+    from world.scenarios.manifest import run_supports_first_hotel_direct_reception_communication
+    from world.v3.reception_communication import (
+        current_meal_schedule_fact, eligible_meal_schedule_receptionists,
+    )
+    if (run_supports_first_hotel_direct_reception_communication(run)
+            and current_meal_schedule_fact(run, guest) is None):
+        declined_receptionist_ids = set(V3GuestMealScheduleQuestion.objects.filter(
+            run=run, guest=guest, status=V3GuestMealScheduleQuestion.Status.DECLINED,
+        ).values_list("receptionist_id", flat=True))
+        for receptionist in eligible_meal_schedule_receptionists(run):
+            if receptionist.pk in declined_receptionist_ids:
+                continue
+            options.append(GuestCheckInOption(
+                id=f"ask-meal-hours:{receptionist.code}", kind="guest_checkin",
+                action="ask_meal_hours", recipient_person_id=receptionist.code,
+                recipient_person_name=receptionist.name,
+                reason="You can ask this receptionist, who is here with you, about restaurant meal hours.",
+                label=f"Ask {receptionist.name} about restaurant meal hours",
+            ))
     intention = IntentionName.SEEK_RECEPTION_SERVICE
     water_options, water_evidence, water_source_codes = _water_options(run, guest)
     options.extend(water_options)
@@ -2374,7 +2393,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -3015,7 +3034,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
@@ -3307,7 +3326,7 @@ def apply_guest_checkin_choice(choice_id: int, *, owner_id=None, fencing_generat
                     checkin = request_checkin(run, choice.person, run.simulation_time)
                     arrival.next_checkin_prompt_at = None
                     arrival.save(update_fields=["next_checkin_prompt_at"])
-                else:
+                elif selected.action == "defer":
                     arrival.next_checkin_prompt_at = selected.review_at
                     arrival.save(update_fields=["next_checkin_prompt_at"])
                     append_event(
@@ -3316,6 +3335,13 @@ def apply_guest_checkin_choice(choice_id: int, *, owner_id=None, fencing_generat
                         location_id=choice.person.location_id,
                         payload={"review_at": selected.review_at},
                     )
+                else:
+                    from world.v3.reception_communication import create_meal_schedule_question
+                    create_meal_schedule_question(
+                        run, choice.person, selected.recipient_person_id, choice,
+                    )
+                    arrival.next_checkin_prompt_at = None
+                    arrival.save(update_fields=["next_checkin_prompt_at"])
                 persist_applied_scene_beliefs(choice)
                 choice.status = V3ChoiceRequest.Status.APPLIED
                 choice.save(update_fields=["status"])

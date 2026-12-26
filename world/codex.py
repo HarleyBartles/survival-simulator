@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START,
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 50
+CONTRACT_VERSION = 51
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
@@ -309,6 +309,7 @@ class IntentionName(StrEnum):
     REDUCE_PERCEIVED_DANGER = "reduce_perceived_danger"
     HANDLE_MEAL_WAIT = "handle_meal_wait"
     HANDLE_NOTICE = "handle_notice"
+    HANDLE_RECEPTION_COMMUNICATION = "handle_reception_communication"
     DO_WORK = "do_work"
     RESPOND_TO_TASK = "respond_to_task"
     HANDLE_ROOM_VISIT = "handle_room_visit"
@@ -1573,6 +1574,8 @@ INTENTION_DEFINITIONS = {
         label="Handle the current meal wait", meaning="Choose a valid next action for this active meal wait."),
     IntentionName.HANDLE_NOTICE: IntentionDefinition(
         label="Handle a notice", meaning="Choose a currently available notice or communication action."),
+    IntentionName.HANDLE_RECEPTION_COMMUNICATION: IntentionDefinition(
+        label="Respond to a guest's question", meaning="Choose whether to communicate a known hotel fact to a co-present guest."),
     IntentionName.DO_WORK: IntentionDefinition(
         label="Do available work", meaning="Choose a currently eligible work action."),
     IntentionName.RESPOND_TO_TASK: IntentionDefinition(
@@ -1775,7 +1778,9 @@ class GuestCheckInSituation(TypedModel):
 class GuestCheckInOption(TypedModel):
     id: StrictStr
     kind: Literal["guest_checkin"]
-    action: Literal["request", "defer"]
+    action: Literal["request", "defer", "ask_meal_hours"]
+    recipient_person_id: StrictStr | None = None
+    recipient_person_name: StrictStr | None = None
     review_at: StrictInt | None = Field(default=None, ge=0)
     reason: StrictStr
     label: StrictStr
@@ -1785,7 +1790,26 @@ class GuestCheckInOption(TypedModel):
     def defer_has_a_review_boundary(self):
         if (self.action == "defer") != (self.review_at is not None):
             raise ValueError("check-in deferral must name its review boundary")
+        recipient_present = (self.recipient_person_id is not None
+                             and self.recipient_person_name is not None)
+        if ((self.action == "ask_meal_hours" and not recipient_present)
+                or (self.action != "ask_meal_hours"
+                    and (self.recipient_person_id is not None
+                         or self.recipient_person_name is not None))):
+            raise ValueError("meal-hours questions must name one receptionist")
         return self
+
+
+class GuestMealScheduleResponseOption(TypedModel):
+    id: StrictStr
+    kind: Literal["guest_meal_schedule_response"]
+    question_id: StrictInt = Field(gt=0)
+    guest_person_id: StrictStr
+    guest_person_name: StrictStr
+    action: Literal["answer", "decline"]
+    reason: StrictStr
+    label: StrictStr
+    estimated_duration_seconds: Literal[0] = 0
 
 
 MEAL_SEAT_WAIT_POLICY = MealSeatWaitPolicy(minimum_seconds=300, maximum_seconds=1_800)
@@ -2480,7 +2504,7 @@ class DecisionPacket(TypedModel):
                   HousekeepingCleaningResponseOption |
                   PartyMealProposalOption | PartyMealResponseOption | PartyMealCancellationOption |
                   ReceptionInquiryOption | ReceptionServiceWaitOption | StaffRoomOfferOption |
-                  GuestCheckInOption |
+                  GuestCheckInOption | GuestMealScheduleResponseOption |
                   StaffRoomReleaseOption | StaffRoomCoallocationOption |
                   StaffAccommodationRequestOption | StaffRoomTimeSharingOption |
                   StaffRoomTimeSharingRequestOption] = Field(
@@ -3063,6 +3087,12 @@ class DecisionPacket(TypedModel):
                     raise ValueError("guest check-in choice must match this unassigned lobby guest")
                 if ((option.action == "defer") != (option.review_at is not None)):
                     raise ValueError("check-in deferral must match a review time")
+                continue
+            if isinstance(option, GuestMealScheduleResponseOption):
+                if (self.contract_version < 51 or self.person.role != "staff"
+                        or self.person.staff_profile is None
+                        or self.person.staff_profile.job_code != StaffJobName.RECEPTIONIST):
+                    raise ValueError("meal-schedule responses require a v51 Receptionist packet")
                 continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:
