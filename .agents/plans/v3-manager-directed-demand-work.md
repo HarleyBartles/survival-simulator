@@ -83,11 +83,11 @@
 
 **Files:** Update the Stage 6 row and successor sequence in `.agents/roadmaps/version-three/roadmap.md`, the completed implementation plan, ADR index, and any affected staff-work spec.
 
-- [ ] Run the required focused tests and repository gate for the source/doc delta; verify migrations are current and a new v8/v6 Run starts.
-- [ ] Review the implementation against all relevant ADRs and v2 invariants; correct any contract mismatch.
+- [x] Run focused tests and the repository gate; verify migrations are current and a new v8/v6 Run starts.
+- [x] Review the implementation against all relevant ADRs and v2 invariants; correct any contract mismatch.
 - [x] Obtain fresh independent read-only review of the exact final diff and address the active-cook finding.
-- [ ] Publish a draft PR into `main`, verify all four required hosted contexts on the exact head, make it ready, and merge after independent review and checks pass.
-- [ ] Fast-forward the main checkout, then refresh the roadmap and next active capability from the merged state.
+- [x] Publish a PR into `main`, verify all four required hosted contexts on the exact head, and merge after independent review and checks pass.
+- [x] Fast-forward the main checkout and refresh the roadmap from the merged state; broader handover and remaining staff routines stay future work pending a separate scope.
 
 ## Recovery and Stop Conditions
 
