@@ -4,9 +4,10 @@ from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 
+from world.codex import IntentionName
 from world.models import (
     Run, RunCommand, V3ChoiceRequest, V3HousekeepingConsent,
-    V3HousekeepingObligation, V3HousekeepingVisit, V3SleepEpisode,
+    V3HousekeepingObligation, V3HousekeepingVisit, V3SleepEpisode, WorldEvent,
 )
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run
@@ -89,6 +90,52 @@ class BoundedRunListApiTests(TestCase):
         self.assertNotIn("locations", body)
         self.assertNotIn("events", body)
 
+    def test_run_summary_omits_private_housekeeping_permission_responses(self):
+        guest = self.second.people.get(role="guest")
+        guest.intention = IntentionName.HANDLE_ROOM_VISIT.value
+        guest.save(update_fields=["intention"])
+        public_event_count = self.second.events.count()
+        latest_sequence = self.second.events.order_by("-sequence").values_list(
+            "sequence", flat=True,
+        ).first() or 0
+        WorldEvent.objects.create(
+            run=self.second, person=guest, sequence=latest_sequence + 1,
+            simulation_time=self.second.simulation_time,
+            kind="v3.housekeeping.entry_permission_responded", actors=[guest.code],
+            payload={"response": "ask_to_leave"},
+        )
+        WorldEvent.objects.create(
+            run=self.second, person=guest, sequence=latest_sequence + 2,
+            simulation_time=self.second.simulation_time, kind="v3.intention.selected",
+            actors=[guest.code], payload={"intention_code": "handle_room_visit",
+                                         "feasible_action_ids": ["housekeeping-allow:1"]},
+        )
+        WorldEvent.objects.create(
+            run=self.second, person=guest, sequence=latest_sequence + 3,
+            simulation_time=self.second.simulation_time, kind="v3.intention.completed",
+            actors=[guest.code], payload={"intention_code": "handle_room_visit",
+                                         "reason": "room_visit_handled"},
+        )
+        WorldEvent.objects.create(
+            run=self.second, sequence=latest_sequence + 4,
+            simulation_time=self.second.simulation_time,
+            kind="v3.housekeeping.dnd_exit_requested",
+            payload={"visit_id": 1, "exit_due_at": self.second.simulation_time + 10},
+        )
+
+        response = self.client.get(reverse("runs:mcp-summary", args=[self.second.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertNotIn(guest.code, str(body["recent_events"]))
+        self.assertNotIn("entry_permission_responded", str(body["recent_events"]))
+        self.assertNotIn("dnd_exit", str(body["recent_events"]))
+        self.assertIn("v3.housekeeping.exit_requested", str(body["recent_events"]))
+        self.assertNotIn("handle_room_visit", str(body["recent_events"]))
+        self.assertIsNone(next(person for person in body["people_preview"]
+                               if person["code"] == guest.code)["intention"])
+        self.assertEqual(body["counts"]["events"], public_event_count + 1)
+
     def test_run_summary_is_local_only(self):
         response = self.client.get(
             reverse("runs:mcp-summary", args=[self.second.pk]),
@@ -167,6 +214,7 @@ class BoundedRunListApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["room_visit"], {
+            "id": str(visit.pk),
             "visit_id": visit.pk,
             "person_id": guest.pk,
             "role": "occupant",

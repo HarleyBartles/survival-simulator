@@ -10,7 +10,7 @@ Expose six bounded tools:
 
 1. `list_runs` with bounded filters and pagination.
 2. `get_run` with Run identity, status, simulation time, revision, pending decisions, and a concise summary.
-3. `get_person` with that person's situation, pressures, activities, available decisions, and their own pending or ignored housekeeping consent request, if they are an occupant. Do not expose another occupant's request or room state.
+3. `get_person` with that person's situation, pressures, activities, available decisions, and active room visit when they are an occupant or the housekeeper. An occupant may see only their own access/cleaning response. Do not expose another occupant's request or response.
 4. `get_history` with bounded pagination over Run events or one person's causal history.
 5. `advance_run` to submit one existing advance command and return its command ID and actual queued status.
 6. `get_command` to read queued, running, complete, or failed status and the saved result when complete.

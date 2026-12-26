@@ -14,14 +14,16 @@ from world.models import (
     Boundary, Connection, Evidence, Location, Person, RestaurantTable, Run, RunCommand,
     RunRuntimeLease,
     V3ScheduledGuestArrival,
-    V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent, V3SleepEpisode,
+    V3ChoiceRequest, V3GuestRoomAssignment, V3HousekeepingConsent,
+    V3HousekeepingEntryResponse, V3SleepEpisode,
     V3GuestCheckIn, V3GuestCheckInDeferral, V3HousekeepingObligation, V3HousekeepingVisit,
     V3RestaurantOrder, V3WaterJourney,
     WorldEvent,
 )
 from world.knowledge import EvidenceKind, EvidenceSubjectKind
-from world.codex import ChoiceAnswer, DecisionPacket, StaffJobName
+from world.codex import ChoiceAnswer, DecisionPacket, IntentionName, StaffJobName
 from world.decision import DecisionError, build_decision_body
+from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError, acquire_run_lease, claim_next_run_command,
     release_run_lease, submit_run_command,
@@ -38,9 +40,13 @@ from world.v3.housekeeping import (
     complete_cleaning,
     eligible_room_obligations,
     expire_visit_access,
+    expire_entry_permission,
+    finish_housekeeper_exit,
+    exit_key_entry_for_dnd,
     select_room_obligation,
     start_room_visit,
     respond_to_visit,
+    respond_to_entry_permission,
 )
 from world.v3.persistence import (
     collect_runtime_snapshot,
@@ -255,13 +261,13 @@ class V3RunCreationTests(TestCase):
         self.assertIn("pressure_deferral", kinds)
         self.assertTrue(any(option_id.startswith("accept-checkin:") for option_id in ids))
 
-    def test_default_definition_six_persists_versioned_daily_meal_windows_and_volunteer_ruleset(self):
+    def test_default_definition_seven_persists_versioned_daily_meal_windows_and_volunteer_ruleset(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "6")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v4")
+        self.assertEqual(run.scenario_manifest["definition_version"], "7")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v5")
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
@@ -375,12 +381,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_six_persists_staggered_solo_arrivals(self):
+    def test_default_definition_seven_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "6")
+        self.assertEqual(run.scenario_manifest["definition_version"], "7")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -398,17 +404,17 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v6"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v7"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_six_keeps_single_guest_in_house(self):
+    def test_default_definition_seven_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "6")
+        self.assertEqual(run.scenario_manifest["definition_version"], "7")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
@@ -4310,14 +4316,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "6",
+            "definition_version": "7",
         })
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v4")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v5")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 12)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
@@ -5445,7 +5451,7 @@ class V3RestaurantTests(TestCase):
         owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
             frozen = freeze_cook_choice(run.pk, cook.pk)
-            self.assertEqual(frozen.packet["contract_version"], 48)
+            self.assertEqual(frozen.packet["contract_version"], 49)
             self.assertIsNone(frozen.packet["person"]["staff_profile"]["reports_to"])
             answered = resolve_frozen_choice(
                 frozen.pk,
@@ -5831,6 +5837,132 @@ class V3HousekeepingTests(TestCase):
         visit = start_room_visit(claimed.pk, self.housekeeper.pk, self.start_at)
         return visit, arrive_at_room(visit.pk, visit.arrived_at)
 
+    def test_run_projection_omits_private_post_entry_response_event(self):
+        from world.v3.projections import serialize_run
+
+        response = WorldEvent.objects.create(
+            run=self.run, person=self.guest, sequence=999, simulation_time=self.start_at,
+            kind="v3.housekeeping.entry_permission_responded", actors=[self.guest.code],
+            payload={"response": "ask_to_leave"},
+        )
+
+        projection = serialize_run(self.run)
+
+        self.assertNotIn(response.sequence, {event["sequence"] for event in projection["events"]})
+        self.assertEqual(projection["counts"]["events"], self.run.events.exclude(
+            kind="v3.housekeeping.entry_permission_responded",
+        ).count())
+
+    def test_run_projection_does_not_expose_shared_room_responses(self):
+        from world.v3.projections import serialize_run
+
+        def create_shared_run(seed):
+            run = _create_run(
+                HotelStart("first_hotel", self.start_at, 4, 4, 1),
+                HotelSettings(room_cleaning_seconds=30, seed=seed),
+                scenario_definition_version="7",
+            )
+            guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+            room = guests[0].location
+            guests[1].location = room
+            guests[1].save(update_fields=["location"])
+            housekeeper = run.people.get(job_code="housekeeper")
+            housekeeper.location = run.locations.get(code="lobby")
+            housekeeper.save(update_fields=["location"])
+            obligation = run.v3_housekeeping_obligations.get(room=room)
+            run.v3_housekeeping_obligations.exclude(pk=obligation.pk).update(
+                status=V3HousekeepingObligation.Status.COMPLETED,
+                completed_at=self.start_at,
+            )
+            return run, guests, housekeeper, obligation
+
+        initial_run, initial_guests, housekeeper, obligation = create_shared_run(2140)
+        visit = start_room_visit(
+            claim_room_obligation(initial_run.pk, housekeeper.pk, self.start_at).pk,
+            housekeeper.pk, self.start_at,
+        )
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+        respond_to_visit(arrived.pk, initial_guests[0].pk, "allow", arrived.arrived_at + 1)
+        initial_projection = serialize_run(initial_run)
+        initial_people = {item["id"]: item for item in initial_projection["people"]}
+        initial_owner_detail = self.client.get(reverse("people:detail", args=[
+            initial_run.pk, initial_guests[0].code,
+        ]))
+        initial_other_detail = self.client.get(reverse("people:detail", args=[
+            initial_run.pk, initial_guests[1].code,
+        ]))
+
+        self.assertEqual(initial_run.v3_housekeeping_visits.get().status,
+                         V3HousekeepingVisit.Status.ACCESS_PENDING)
+        self.assertEqual(initial_owner_detail.json()["room_visit"]["response"],
+                         V3HousekeepingConsent.Status.ALLOWED)
+        self.assertEqual(initial_other_detail.json()["room_visit"]["response"],
+                         V3HousekeepingConsent.Status.PENDING)
+        for guest in initial_guests:
+            room_visit = initial_people[guest.code]["room_visit"]
+            self.assertEqual(room_visit["status"], V3HousekeepingVisit.Status.ACCESS_PENDING)
+            self.assertNotIn("response", room_visit)
+
+        entry_run, entry_guests, entry_housekeeper, entry_obligation = create_shared_run(2141)
+        visit = start_room_visit(
+            claim_room_obligation(entry_run.pk, entry_housekeeper.pk, self.start_at).pk,
+            entry_housekeeper.pk, self.start_at,
+        )
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+        entered = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+        at = entered.entry_response_deadline_at - 1
+        entry_run.simulation_time = at
+        entry_run.save(update_fields=["simulation_time"])
+        respond_to_entry_permission(entered.pk, entry_guests[0].pk, "allow_cleaning", at)
+        entry_guests[0].intention = IntentionName.HANDLE_ROOM_VISIT.value
+        entry_guests[0].save(update_fields=["intention"])
+        entry_projection = serialize_run(entry_run)
+        entry_people = {item["id"]: item for item in entry_projection["people"]}
+        entry_owner_detail = self.client.get(reverse("people:detail", args=[
+            entry_run.pk, entry_guests[0].code,
+        ]))
+        entry_other_detail = self.client.get(reverse("people:detail", args=[
+            entry_run.pk, entry_guests[1].code,
+        ]))
+        entry_owner_mcp = self.client.get(reverse("people:mcp-summary", args=[
+            entry_run.pk, entry_guests[0].code,
+        ]))
+
+        self.assertEqual(entered.entry_responses.get(occupant=entry_guests[0]).status,
+                         V3HousekeepingEntryResponse.Status.ALLOWED)
+        self.assertEqual(entered.entry_responses.get(occupant=entry_guests[1]).status,
+                         V3HousekeepingEntryResponse.Status.PENDING)
+        self.assertEqual(entry_owner_detail.json()["room_visit"]["response"],
+                         V3HousekeepingEntryResponse.Status.ALLOWED)
+        self.assertEqual(entry_other_detail.json()["room_visit"]["response"],
+                         V3HousekeepingEntryResponse.Status.PENDING)
+        self.assertEqual(entry_owner_mcp.status_code, 200)
+        self.assertEqual(entry_owner_mcp.json()["room_visit"]["response"],
+                         V3HousekeepingEntryResponse.Status.ALLOWED)
+        self.assertIsNone(entry_people[entry_guests[0].code]["intention_label"])
+        for guest in entry_guests:
+            room_visit = entry_people[guest.code]["room_visit"]
+            self.assertEqual(room_visit["status"],
+                             V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING)
+            self.assertNotIn("response", room_visit)
+
+        entered.status = V3HousekeepingVisit.Status.DND_EXITING
+        entered.entry_response_deadline_at = None
+        entered.exit_due_at = at + 30
+        entered.save(update_fields=["status", "entry_response_deadline_at", "exit_due_at"])
+        exit_projection = serialize_run(entry_run)
+        exit_people = {item["id"]: item for item in exit_projection["people"]}
+        owner_exit_detail = self.client.get(reverse("people:detail", args=[
+            entry_run.pk, entry_guests[0].code,
+        ]))
+        for guest in entry_guests:
+            self.assertEqual(exit_people[guest.code]["room_visit"]["status"],
+                             V3HousekeepingVisit.Status.EXITING)
+        self.assertEqual(exit_people[entry_housekeeper.code]["room_visit"]["status"],
+                         V3HousekeepingVisit.Status.EXITING)
+        self.assertEqual(owner_exit_detail.json()["room_visit"]["status"],
+                         V3HousekeepingVisit.Status.DND_EXITING)
+
     def test_guest_action_phase_drops_cleaning_context_after_selecting_thirst(self):
         run = create_run(
             HotelStart("first_hotel", self.start_at, 1, 4, 1),
@@ -5906,6 +6038,378 @@ class V3HousekeepingTests(TestCase):
         self.assertEqual(expired.status, V3HousekeepingVisit.Status.EXPIRED)
         self.assertEqual(consent.status, V3HousekeepingConsent.Status.EXPIRED)
         self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+
+    def test_definition7_silent_timeout_enters_and_waits_for_private_guest_permission(self):
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.scenario = "first_hotel"
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        visit, arrived = self.begin_visit()
+
+        entered = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+
+        self.assertEqual(entered.status, "entry_permission_pending")
+        self.assertEqual(entered.cleaning_due_at, None)
+        self.assertEqual(entered.entry_response_deadline_at,
+                         arrived.access_deadline_at + ROOM_VISIT_RESPONSE_WINDOW_SECONDS)
+        for kind in ("v3.housekeeping.access_requested", "v3.housekeeping.access_expired",
+                     "v3.housekeeping.work_key_used"):
+            event = self.run.events.get(kind=kind, payload__visit_id=entered.pk)
+            self.assertNotIn(self.guest.code, json.dumps({
+                "actors": event.actors, "payload": event.payload,
+            }))
+        self.housekeeper.refresh_from_db()
+        self.obligation.refresh_from_db()
+        self.assertEqual(self.housekeeper.location_id, self.obligation.room_id)
+        self.assertEqual(self.obligation.status, V3HousekeepingObligation.Status.CLAIMED)
+        with self.assertRaisesMessage(HousekeepingRuleError, "consent expires only"):
+            expire_visit_access(entered.pk, arrived.access_deadline_at)
+        self.assertEqual(self.run.events.filter(
+            kind="v3.housekeeping.work_key_used", payload__visit_id=entered.pk,
+        ).count(), 1)
+
+    def test_definition7_guest_permission_starts_cleaning_only_after_key_entry(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+        entry_deadline = arrived.access_deadline_at
+        entered = expire_visit_access(arrived.pk, entry_deadline)
+        self.run.simulation_time = entry_deadline
+        self.run.save(update_fields=["simulation_time"])
+
+        cleaning = respond_to_entry_permission(
+            entered.pk, self.guest.pk, "allow_cleaning", entry_deadline,
+        )
+
+        self.assertEqual(cleaning.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(cleaning.cleaning_started_at, entry_deadline)
+        self.assertEqual(cleaning.entry_responses.get(occupant=self.guest).status,
+                         V3HousekeepingEntryResponse.Status.ALLOWED)
+        self.assertTrue(self.run.events.filter(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=cleaning.pk,
+        ).exists())
+        with self.assertRaisesMessage(HousekeepingRuleError, "no longer answerable"):
+            respond_to_entry_permission(
+                entered.pk, self.guest.pk, "allow_cleaning", entry_deadline,
+            )
+        self.assertEqual(self.run.events.filter(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=cleaning.pk,
+        ).count(), 1)
+
+    def test_definition7_permission_deadline_is_reconstructed_from_sql(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+        entered = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+        self.run.simulation_time = arrived.access_deadline_at
+        self.run.save(update_fields=["simulation_time"])
+        owner = uuid4()
+        generation = acquire_run_lease(self.run.pk, owner)
+        try:
+            restored = runtime_from_sql_snapshot(
+                self.run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertIn(
+                (entered.pk, "expire_entry_permission", entered.entry_response_deadline_at),
+                restored._scheduled_housekeeping,
+            )
+        finally:
+            release_run_lease(self.run.pk, owner, generation)
+
+    def test_definition7_every_current_guest_in_a_shared_room_must_allow_cleaning(self):
+        run = _create_run(
+            HotelStart("first_hotel", self.start_at, 4, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=2131),
+            scenario_definition_version="7",
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        room = guests[0].location
+        guests[1].location = room
+        guests[1].save(update_fields=["location"])
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        obligation = run.v3_housekeeping_obligations.get(room=room)
+        run.v3_housekeeping_obligations.exclude(pk=obligation.pk).update(
+            status=V3HousekeepingObligation.Status.COMPLETED,
+            completed_at=self.start_at,
+        )
+        visit = start_room_visit(
+            claim_room_obligation(run.pk, housekeeper.pk, self.start_at).pk,
+            housekeeper.pk, self.start_at,
+        )
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+        entry_deadline = arrived.access_deadline_at
+        entered = expire_visit_access(arrived.pk, entry_deadline)
+        run.simulation_time = entry_deadline
+        run.save(update_fields=["simulation_time"])
+
+        occupant_choice = freeze_guest_choice(run.pk, guests[1].pk)
+        self.assertEqual(
+            occupant_choice.packet["active_housekeeping_cleaning"]["phase"], "permission",
+        )
+        self.assertNotIn(guests[0].code, json.dumps(occupant_choice.packet))
+        allow_option = next(
+            item for item in occupant_choice.packet["options"]
+            if item["id"] == f"housekeeping-allow:{visit.pk}"
+        )
+        occupant_choice.status = V3ChoiceRequest.Status.ANSWERED
+        occupant_choice.answer = {"answer": {"option_id": allow_option["id"]}}
+        occupant_choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(occupant_choice.pk)
+        waiting = V3HousekeepingVisit.objects.get(pk=visit.pk)
+
+        self.assertEqual(waiting.status, V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING)
+        self.assertEqual(waiting.entry_responses.get(occupant=guests[1]).status,
+                         V3HousekeepingEntryResponse.Status.ALLOWED)
+        cleaning = respond_to_entry_permission(
+            entered.pk, guests[0].pk, "allow_cleaning", entry_deadline,
+        )
+        from world.v3.housekeeping import active_housekeeping_visit_for_occupant
+        self.assertEqual(
+            active_housekeeping_visit_for_occupant(run, guests[1]).pk, cleaning.pk,
+        )
+
+        self.assertEqual(cleaning.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(cleaning.cleaning_started_at, entry_deadline)
+
+    def test_definition7_unanswered_in_room_permission_sends_housekeeper_out(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+        first_deadline = arrived.access_deadline_at
+        entered = expire_visit_access(arrived.pk, first_deadline)
+        second_deadline = entered.entry_response_deadline_at
+        self.run.simulation_time = second_deadline
+        self.run.save(update_fields=["simulation_time"])
+
+        exiting = expire_entry_permission(entered.pk, second_deadline)
+
+        self.assertEqual(exiting.status, V3HousekeepingVisit.Status.EXITING)
+        self.assertIsNone(exiting.cleaning_due_at)
+        self.assertEqual(exiting.entry_responses.get(occupant=self.guest).status,
+                         V3HousekeepingEntryResponse.Status.EXPIRED)
+        with self.assertRaisesMessage(HousekeepingRuleError, "in-room permission expires"):
+            expire_entry_permission(exiting.pk, second_deadline)
+        finished = finish_housekeeper_exit(exiting.pk, exiting.exit_due_at)
+        self.assertEqual(finished.status, V3HousekeepingVisit.Status.STOPPED)
+        self.assertEqual(eligible_room_obligations(
+            self.run.pk, self.housekeeper.pk, second_deadline,
+        ), [])
+        self.assertFalse(self.run.events.filter(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=finished.pk,
+        ).exists())
+
+    def test_definition7_empty_room_after_second_window_can_be_cleaned(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+        entered = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+        deadline = entered.entry_response_deadline_at
+        self.guest.location = self.run.locations.get(code="lobby")
+        self.guest.save(update_fields=["location"])
+        self.run.simulation_time = deadline
+        self.run.save(update_fields=["simulation_time"])
+
+        cleaning = expire_entry_permission(entered.pk, deadline)
+
+        self.assertEqual(cleaning.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(cleaning.cleaning_started_at, deadline)
+        event = self.run.events.get(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=cleaning.pk,
+        )
+        self.assertTrue(event.payload["room_empty_at_start"])
+
+    def test_definition7_guest_can_ask_housekeeper_to_leave_before_cleaning(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+        entered = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+        at = arrived.access_deadline_at + 1
+        self.run.simulation_time = at
+        self.run.save(update_fields=["simulation_time"])
+
+        exiting = respond_to_entry_permission(
+            entered.pk, self.guest.pk, "ask_to_leave", at,
+        )
+
+        self.assertEqual(exiting.status, V3HousekeepingVisit.Status.EXITING)
+        self.assertEqual(exiting.entry_responses.get(occupant=self.guest).status,
+                         V3HousekeepingEntryResponse.Status.ASKED_TO_LEAVE)
+        self.assertFalse(self.run.events.filter(kind__in=(
+            "v3.housekeeping.access_prompt_delivered",
+            "v3.housekeeping.access_responded",
+            "v3.housekeeping.key_entry_observed",
+            "v3.housekeeping.entry_permission_responded",
+            "v3.housekeeping.cleaning_started_observed",
+        )).exists())
+        housekeeper_history = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, self.housekeeper.code, "events",
+        ]), {"limit": 100})
+        self.assertEqual(housekeeper_history.status_code, 200)
+        self.assertNotIn("v3.housekeeping.entry_permission_responded",
+                         str(housekeeper_history.json()["records"]))
+        self.assertFalse(self.run.events.filter(
+            kind="v3.housekeeping.entry_permission_responded",
+        ).exists())
+        self.assertIsNone(exiting.cleaning_due_at)
+        exit_at = exiting.exit_due_at
+        finished = finish_housekeeper_exit(exiting.pk, exit_at)
+        self.assertEqual(finished.status, V3HousekeepingVisit.Status.STOPPED)
+
+    def test_definition7_dnd_after_key_entry_exits_without_cleaning_and_reconsiders_later(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "7",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v5"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+        entered = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+        at = arrived.access_deadline_at + 1
+        self.run.simulation_time = at
+        self.run.save(update_fields=["simulation_time"])
+        self.guest.v3_room_assignment.do_not_disturb = True
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        from world.v3.events import append_event
+        sleep_event = append_event(
+            self.run, "v3.sleep.started", at=at, person_id=self.guest.pk,
+            actors=(self.guest.code,), location_id=self.obligation.room_id,
+            payload={"test": "dnd-enablement"},
+        )
+
+        exit_key_entry_for_dnd(
+            entered.pk, at, causal_event_sequence=sleep_event.sequence,
+        )
+        exiting = V3HousekeepingVisit.objects.get(pk=entered.pk)
+        self.assertEqual(exiting.status, V3HousekeepingVisit.Status.DND_EXITING)
+        self.assertIsNone(exiting.cleaning_due_at)
+        exit_at = exiting.exit_due_at
+        finished = finish_housekeeper_exit(exiting.pk, exit_at)
+        self.assertEqual(finished.status, V3HousekeepingVisit.Status.DND_BLOCKED)
+        self.assertEqual(eligible_room_obligations(
+            self.run.pk, self.housekeeper.pk, exit_at,
+        ), [])
+
+        self.guest.v3_room_assignment.do_not_disturb = False
+        self.guest.v3_room_assignment.save(update_fields=["do_not_disturb"])
+        self.assertEqual(
+            [item.pk for item in eligible_room_obligations(
+                self.run.pk, self.housekeeper.pk, exit_at,
+            )],
+            [self.obligation.pk],
+        )
+
+    def test_definition7_refusal_in_shared_room_blocks_key_entry(self):
+        run = _create_run(
+            HotelStart("first_hotel", self.start_at, 4, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=2130),
+            scenario_definition_version="7",
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        room = guests[0].location
+        guests[1].location = room
+        guests[1].save(update_fields=["location"])
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        obligation = run.v3_housekeeping_obligations.get(room=room)
+        run.v3_housekeeping_obligations.exclude(pk=obligation.pk).update(
+            status=V3HousekeepingObligation.Status.COMPLETED,
+            completed_at=self.start_at,
+        )
+        visit = start_room_visit(
+            claim_room_obligation(run.pk, housekeeper.pk, self.start_at).pk,
+            housekeeper.pk, self.start_at,
+        )
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+
+        refused = respond_to_visit(arrived.pk, guests[0].pk, "refuse", arrived.arrived_at + 1)
+
+        self.assertEqual(refused.status, V3HousekeepingVisit.Status.REFUSED)
+        self.assertEqual(refused.consents.get(occupant=guests[1]).status,
+                         V3HousekeepingConsent.Status.PENDING)
+        self.assertFalse(run.events.filter(
+            kind="v3.housekeeping.work_key_used", payload__visit_id=visit.pk,
+        ).exists())
+        self.assertEqual(obligation.status, V3HousekeepingObligation.Status.AVAILABLE)
+        self.assertEqual(
+            eligible_room_obligations(run.pk, housekeeper.pk, arrived.arrived_at), [],
+        )
+
+    def test_definition7_partial_shared_room_consent_does_not_use_the_key(self):
+        run = _create_run(
+            HotelStart("first_hotel", self.start_at, 4, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=2132),
+            scenario_definition_version="7",
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        room = guests[0].location
+        guests[1].location = room
+        guests[1].save(update_fields=["location"])
+        housekeeper = run.people.get(job_code="housekeeper")
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        obligation = run.v3_housekeeping_obligations.get(room=room)
+        run.v3_housekeeping_obligations.exclude(pk=obligation.pk).update(
+            status=V3HousekeepingObligation.Status.COMPLETED,
+            completed_at=self.start_at,
+        )
+        visit = start_room_visit(
+            claim_room_obligation(run.pk, housekeeper.pk, self.start_at).pk,
+            housekeeper.pk, self.start_at,
+        )
+        arrived = arrive_at_room(visit.pk, visit.arrived_at)
+        respond_to_visit(arrived.pk, guests[0].pk, "allow", arrived.arrived_at + 1)
+
+        expired = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+
+        self.assertEqual(expired.status, V3HousekeepingVisit.Status.EXPIRED)
+        self.assertFalse(run.events.filter(
+            kind="v3.housekeeping.work_key_used", payload__visit_id=visit.pk,
+        ).exists())
+        self.assertFalse(expired.entry_responses.exists())
+        self.assertEqual(V3HousekeepingObligation.objects.get(pk=obligation.pk).status,
+                         V3HousekeepingObligation.Status.AVAILABLE)
+
+    def test_definition6_unanswered_timeout_keeps_the_saved_expiration_behavior(self):
+        self.run.scenario = "first_hotel"
+        self.run.scenario_manifest = {
+            "schema_version": 1, "scenario_code": "first_hotel", "definition_version": "6",
+        }
+        self.run.bootstrap_ruleset = "v3.declared_hotel.v4"
+        self.run.save(update_fields=["scenario", "scenario_manifest", "bootstrap_ruleset"])
+        _, arrived = self.begin_visit()
+
+        expired = expire_visit_access(arrived.pk, arrived.access_deadline_at)
+
+        self.assertEqual(expired.status, V3HousekeepingVisit.Status.EXPIRED)
+        self.assertFalse(self.run.events.filter(
+            kind="v3.housekeeping.work_key_used", payload__visit_id=expired.pk,
+        ).exists())
+        self.assertFalse(expired.entry_responses.exists())
 
     def test_sleeping_guest_dnd_blocks_arrival_without_consent_request(self):
         claimed = claim_room_obligation(self.run.pk, self.housekeeper.pk, self.start_at)
@@ -6053,8 +6557,9 @@ class V3HousekeepingTests(TestCase):
             visit.refresh_from_db()
             self.assertEqual(visit.status, V3HousekeepingVisit.Status.ACCESS_PENDING)
             self.assertEqual(visit.run.simulation_time, visit.arrived_at)
-            detail = self.client.get(reverse("runs:detail", args=[self.run.pk])).json()
-            guest_view = next(person for person in detail["people"] if person["id"] == self.guest.code)
+            guest_view = self.client.get(reverse("people:detail", args=[
+                self.run.pk, self.guest.code,
+            ])).json()
             self.assertEqual(guest_view["room_visit"]["role"], "occupant")
             self.assertEqual(guest_view["room_visit"]["response"], "pending")
             self.assertEqual(guest_view["room_visit"]["visit_id"], visit.pk)
@@ -6101,16 +6606,14 @@ class V3HousekeepingTests(TestCase):
         access_request = self.run.events.get(
             kind="v3.housekeeping.access_requested", payload__visit_id=visit.pk,
         )
-        access_response = self.run.events.get(
-            person=self.guest, kind="v3.housekeeping.access_responded",
-            payload__visit_id=visit.pk,
-        )
-        self.assertEqual(access_response.causal_event_sequence, access_request.sequence)
+        self.assertFalse(self.run.events.filter(
+            kind="v3.housekeeping.access_responded", payload__visit_id=visit.pk,
+        ).exists())
         cleaning_started = self.run.events.get(
             person=self.housekeeper, kind="v3.housekeeping.cleaning_started",
             payload__visit_id=visit.pk,
         )
-        self.assertEqual(cleaning_started.causal_event_sequence, access_response.sequence)
+        self.assertEqual(cleaning_started.causal_event_sequence, access_request.sequence)
         self.assertEqual(work_events[0].payload["choice_request_id"], accepted_choice.pk)
         self.assertEqual(
             [event.kind for event in work_events],
@@ -6229,9 +6732,13 @@ class V3HousekeepingTests(TestCase):
             self.assertEqual(visit.status, V3HousekeepingVisit.Status.EXITING)
             self.assertGreater(exit_due, self.run.simulation_time)
             self.assertEqual(self.housekeeper.location_id, visit.obligation.room_id)
-            detail = self.client.get(reverse("runs:detail", args=[self.run.pk])).json()
-            guest_view = next(person for person in detail["people"] if person["id"] == self.guest.code)
-            self.assertEqual(guest_view["room_visit"]["response"], "exiting")
+            guest_view = self.client.get(reverse("people:detail", args=[
+                self.run.pk, self.guest.code,
+            ])).json()
+            self.assertEqual(guest_view["room_visit"]["status"],
+                             V3HousekeepingVisit.Status.EXITING)
+            self.assertEqual(guest_view["room_visit"]["response"],
+                             V3HousekeepingVisit.Status.EXITING)
             worker.close()
             worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
             self.assertGreater(worker.generation, first_generation)
@@ -6296,6 +6803,12 @@ class V3HousekeepingTests(TestCase):
             option_ids,
             {f"housekeeping-stop:{visit.pk}", f"housekeeping-continue:{visit.pk}"},
         )
+        legacy_packet = dict(choice.packet, contract_version=48)
+        legacy_context = dict(legacy_packet["active_housekeeping_cleaning"])
+        legacy_context.pop("phase")
+        legacy_context.pop("response_deadline_at")
+        legacy_packet["active_housekeeping_cleaning"] = legacy_context
+        self.assertEqual(DecisionPacket.model_validate(legacy_packet).contract_version, 48)
         self.assertFalse(any(option_id.startswith("sleep:") for option_id in option_ids))
         choice.status = V3ChoiceRequest.Status.ANSWERED
         choice.answer = {"answer": {

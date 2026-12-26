@@ -3,9 +3,9 @@
 from world.activity_status import OPEN_ACTIVITY_STATUSES
 from world.codex import INTENTION_DEFINITIONS, NEED_MODEL_FIELDS
 from world.models import (
-    Activity, Person, Run, V3ChoiceRequest, V3HousekeepingConsent,
-    V3HousekeepingVisit, V3SleepEpisode,
+    Activity, Person, Run, V3ChoiceRequest, V3SleepEpisode,
 )
+from world.people.room_visit_projection import active_room_visit_for_person
 from world.v3.choices import next_choice_available
 
 
@@ -34,15 +34,6 @@ def mcp_person_summary(run: Run, person_code: str) -> dict | None:
         run=run, person=person,
         status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
     ).order_by("-selected_at", "-pk").first()
-    room_consent = V3HousekeepingConsent.objects.filter(
-        occupant=person,
-        visit__run=run,
-        visit__status=V3HousekeepingVisit.Status.ACCESS_PENDING,
-        status__in=(V3HousekeepingConsent.Status.PENDING,
-                    V3HousekeepingConsent.Status.IGNORED),
-    ).select_related("visit__obligation__room", "visit__housekeeper").order_by(
-        "-visit_id",
-    ).first()
     intention = person.intention or None
     definition = INTENTION_DEFINITIONS.get(intention) if intention else None
     result = {
@@ -82,18 +73,7 @@ def mcp_person_summary(run: Run, person_code: str) -> dict | None:
             "wake_reason": sleep.wake_reason,
         },
     }
-    if room_consent is not None:
-        visit = room_consent.visit
-        result["room_visit"] = {
-            "visit_id": visit.pk,
-            "person_id": person.pk,
-            "role": "occupant",
-            "room_id": visit.obligation.room.code,
-            "room": visit.obligation.room.name,
-            "status": visit.status,
-            "response": room_consent.status,
-            "requested_at": visit.arrived_at,
-            "deadline_at": visit.access_deadline_at,
-            "requester_name": visit.housekeeper.name,
-        }
+    room_visit = active_room_visit_for_person(run, person)
+    if room_visit is not None:
+        result["room_visit"] = room_visit
     return result

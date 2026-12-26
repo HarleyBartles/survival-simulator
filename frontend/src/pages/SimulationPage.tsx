@@ -163,7 +163,7 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
 
   const party = person.party_code ? person.party_code.replace('party-', 'Party ') : null
   const activity = person.activity
-  const roomVisit = person.room_visit
+  const roomVisit = executionVersion === 'v3' ? detail?.room_visit : person.room_visit
   const roomVisitId = roomVisit?.visit_id
   const roomVisitPersonId = roomVisit?.person_id
   const mealSeatWait = detail?.meal_seat_wait
@@ -295,8 +295,9 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
         <strong>{roomVisit.role === 'requester' ? roomVisit.room : `At ${roomVisit.room}`}</strong>
         <span>{roomVisit.role === 'requester'
           ? `${roomVisit.status.replaceAll('_', ' ')} · deadline ${formatClock(roomVisit.deadline_at)}`
-          : `${roomVisit.response.replaceAll('_', ' ')} · from ${roomVisit.requester_name}`}</span>
-        {roomVisit.role === 'occupant' && ['pending', 'ignored'].includes(roomVisit.response)
+          : `${(roomVisit.response || roomVisit.status).replaceAll('_', ' ')} · from ${roomVisit.requester_name}`}</span>
+        {roomVisit.role === 'occupant' && roomVisit.status === 'access_pending'
+          && ['pending', 'ignored'].includes(roomVisit.response || '')
           && <div className="room-visit-actions">
             {executionVersion === 'v3' && roomVisitId !== undefined && roomVisitPersonId !== undefined
               ? <>
@@ -311,11 +312,11 @@ function PersonPanel({ person, detail, onClose, runId, onDetailUpdate, onHouseke
               : <span>This {executionVersion === 'v2' ? 'historical ' : ''}
                 housekeeping request is read only.</span>}
           </div>}
-        {roomVisit.role === 'occupant' && roomVisit.response === 'cleaning'
+        {roomVisit.role === 'occupant' && roomVisit.status === 'cleaning'
           && <div className="room-visit-actions">
             <span>Cleaning is underway. Your guest's next person choice can ask the housekeeper to leave or let them finish. Use Resolve next person choice to apply it.</span>
           </div>}
-        {roomVisit.role === 'occupant' && roomVisit.response === 'exiting'
+        {roomVisit.role === 'occupant' && ['exiting', 'dnd_exiting'].includes(roomVisit.status)
           && <span>The housekeeper is leaving. Your room is available after they exit.</span>}
         {roomVisit.latest_outcome && <span>Latest outcome: {roomVisit.latest_outcome.outcome.replaceAll('_', ' ')}</span>}
       </div>}

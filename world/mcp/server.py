@@ -115,7 +115,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
 
     @server.tool()
     async def get_person(run_id: int, person_code: str) -> dict[str, Any]:
-        """Read one person's situation, pressures, activities, decisions, and scoped room visit."""
+        """Read one person's situation, decisions and active room visit, including only their own response."""
         if not 1 <= run_id <= MAX_ID or not PERSON_CODE.fullmatch(person_code):
             raise ToolError("invalid_request: run_id or person_code is invalid")
         try:

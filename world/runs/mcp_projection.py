@@ -1,5 +1,7 @@
 """Small local MCP projections that avoid full Run/person payloads."""
 
+from world.history.event_history import public_event_kind, public_run_events
+from world.codex import IntentionName
 from world.models import Run, V3ChoiceRequest
 from world.time_format import clock_label
 from world.v3.choices import next_choice_available
@@ -9,7 +11,8 @@ def mcp_run_summary(run: Run) -> dict:
     if run.execution_version != Run.ExecutionVersion.V3:
         raise ValueError("MCP Run summaries support v3 Runs only")
     people = list(run.people.select_related("location").order_by("code")[:20])
-    events = list(run.events.select_related("location").order_by("-sequence")[:5])
+    events = list(public_run_events(run).select_related("location")
+                  .order_by("-public_sequence")[:5])
     decisions = list(V3ChoiceRequest.objects.filter(
         run=run,
         source_revision=run.revision,
@@ -35,7 +38,7 @@ def mcp_run_summary(run: Run) -> dict:
         "pending_decisions_truncated": pending_decisions_truncated,
         "counts": {
             "people": run.people.count(),
-            "events": run.events.count(),
+            "events": public_run_events(run).count(),
             "activities": run.activities.count(),
             "evidence": run.evidence.count(),
         },
@@ -43,12 +46,13 @@ def mcp_run_summary(run: Run) -> dict:
             "code": person.code,
             "role": person.role,
             "location": person.location.name,
-            "intention": person.intention or None,
+            "intention": (None if person.intention == IntentionName.HANDLE_ROOM_VISIT.value
+                          else person.intention or None),
         } for person in people],
         "recent_events": [{
-            "sequence": event.sequence,
+            "sequence": event.public_sequence,
             "time": event.simulation_time,
-            "kind": event.kind,
+            "kind": public_event_kind(event),
             "actors": event.actors,
         } for event in reversed(events)],
     }

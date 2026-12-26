@@ -98,7 +98,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7"}
             and guest.location.code == "restaurant")
 
 
@@ -106,7 +106,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -625,7 +625,7 @@ def next_choice_available(run: Run) -> bool:
             run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE,
     ).exists():
         return True
-    from world.v3.housekeeping import active_cleaning_visit_for_occupant
+    from world.v3.housekeeping import active_housekeeping_visit_for_occupant
     from world.v3.sleep import sleep_choice_due, sleep_route_available
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
@@ -645,7 +645,7 @@ def next_choice_available(run: Run) -> bool:
         has_water_choice = bool(_water_options(run, guest)[0])
         if (guest.pk not in active_sleepers and guest.pk not in active_water_people
                 and guest.pk not in active_service_waiters
-                and active_cleaning_visit_for_occupant(run, guest) is not None):
+                and active_housekeeping_visit_for_occupant(run, guest) is not None):
             return True
         if (guest.pk not in active_sleepers and guest.pk not in active_water_people
                 and guest.pk not in active_checkin_guests
@@ -719,8 +719,10 @@ def next_choice_available(run: Run) -> bool:
     active_housekeepers = set(run.v3_housekeeping_visits.filter(status__in=(
         V3HousekeepingVisit.Status.TRAVELLING,
         V3HousekeepingVisit.Status.ACCESS_PENDING,
+        V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
         V3HousekeepingVisit.Status.CLEANING,
         V3HousekeepingVisit.Status.EXITING,
+        V3HousekeepingVisit.Status.DND_EXITING,
     )).values_list("housekeeper_id", flat=True))
     active_housekeepers.update(active_water_people)
     if not run.v3_housekeeping_obligations.filter(
@@ -956,8 +958,10 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
         run=staff.run, housekeeper=staff,
         status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                     V3HousekeepingVisit.Status.ACCESS_PENDING,
+                    V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
                     V3HousekeepingVisit.Status.CLEANING,
-                    V3HousekeepingVisit.Status.EXITING),
+                    V3HousekeepingVisit.Status.EXITING,
+                    V3HousekeepingVisit.Status.DND_EXITING),
     ).exists()
 
 
@@ -1074,8 +1078,10 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
             run=run, housekeeper=housekeeper,
             status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                         V3HousekeepingVisit.Status.ACCESS_PENDING,
+                        V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
                         V3HousekeepingVisit.Status.CLEANING,
-                        V3HousekeepingVisit.Status.EXITING),
+                        V3HousekeepingVisit.Status.EXITING,
+                        V3HousekeepingVisit.Status.DND_EXITING),
     ).exists():
         raise DecisionError("housekeeper_busy", "Housekeeper already has an active room visit")
     obligations = eligible_room_obligations(run.pk, housekeeper.pk, run.simulation_time)
@@ -1691,7 +1697,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -1733,9 +1739,9 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                         V3MealServiceWait.Status.WAITING),
     ).exists()):
         raise DecisionError("guest_choice_unavailable", "Guest is travelling to or waiting for meal service")
-    from world.v3.housekeeping import active_cleaning_visit_for_occupant
-    stop_visit = (active_cleaning_visit_for_occupant(run, guest)
-                  if guest is not None else None)
+    from world.v3.housekeeping import active_housekeeping_visit_for_occupant
+    housekeeping_visit = (active_housekeeping_visit_for_occupant(run, guest)
+                          if guest is not None else None)
     active_meal = (guest is not None and V3RestaurantOrder.objects.filter(
         run=run, person=guest,
         status__in=(V3RestaurantOrder.Status.TRAVELLING,
@@ -1779,8 +1785,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                             V3WaterJourney.Status.DRINKING),
             ).exists()
             or not (hunger_candidate or fatigue_candidate or thirst_candidate
-                    or stop_visit is not None)
-            or (active_meal and stop_visit is None)):
+                    or housekeeping_visit is not None)
+            or (active_meal and housekeeping_visit is None)):
         raise DecisionError("guest_choice_unavailable", "Guest has no current restaurant journey choice")
     state = PersonState(
         id=guest.code, name=guest.name, role="guest", age=guest.age,
@@ -1813,24 +1819,44 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     hunger_due = hunger_candidate
     fatigue_due = fatigue_candidate
     options = []
-    if stop_visit is not None:
-        options.extend((
-            HousekeepingCleaningResponseOption(
-                id=f"housekeeping-stop:{stop_visit.pk}",
-                kind="housekeeping_cleaning_response", visit_id=stop_visit.pk,
-                action=HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
-                reason=(f"{stop_visit.housekeeper.name} is cleaning your room. "
-                        "You can ask them to leave before using the room."),
-                label="Ask the housekeeper to leave", estimated_duration_seconds=0,
-            ),
-            HousekeepingCleaningResponseOption(
-                id=f"housekeeping-continue:{stop_visit.pk}",
-                kind="housekeeping_cleaning_response", visit_id=stop_visit.pk,
-                action=HousekeepingCleaningResponseActionName.LET_FINISH,
-                reason="The housekeeper can finish the current room cleaning.",
-                label="Let the housekeeper finish", estimated_duration_seconds=0,
-            ),
-        ))
+    if housekeeping_visit is not None:
+        if housekeeping_visit.status == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING:
+            options.extend((
+                HousekeepingCleaningResponseOption(
+                    id=f"housekeeping-allow:{housekeeping_visit.pk}",
+                    kind="housekeeping_cleaning_response", visit_id=housekeeping_visit.pk,
+                    action=HousekeepingCleaningResponseActionName.ALLOW_CLEANING,
+                    reason=(f"{housekeeping_visit.housekeeper.name} entered with a work key "
+                            "after nobody answered. You can let the housekeeper clean."),
+                    label="Allow cleaning", estimated_duration_seconds=0,
+                ),
+                HousekeepingCleaningResponseOption(
+                    id=f"housekeeping-stop:{housekeeping_visit.pk}",
+                    kind="housekeeping_cleaning_response", visit_id=housekeeping_visit.pk,
+                    action=HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
+                    reason=(f"{housekeeping_visit.housekeeper.name} entered with a work key "
+                            "after nobody answered. You can ask them to leave."),
+                    label="Ask the housekeeper to leave", estimated_duration_seconds=0,
+                ),
+            ))
+        else:
+            options.extend((
+                HousekeepingCleaningResponseOption(
+                    id=f"housekeeping-stop:{housekeeping_visit.pk}",
+                    kind="housekeeping_cleaning_response", visit_id=housekeeping_visit.pk,
+                    action=HousekeepingCleaningResponseActionName.ASK_TO_LEAVE,
+                    reason=(f"{housekeeping_visit.housekeeper.name} is cleaning your room. "
+                            "You can ask them to leave before using the room."),
+                    label="Ask the housekeeper to leave", estimated_duration_seconds=0,
+                ),
+                HousekeepingCleaningResponseOption(
+                    id=f"housekeeping-continue:{housekeeping_visit.pk}",
+                    kind="housekeeping_cleaning_response", visit_id=housekeeping_visit.pk,
+                    action=HousekeepingCleaningResponseActionName.LET_FINISH,
+                    reason="The housekeeper can finish the current room cleaning.",
+                    label="Let the housekeeper finish", estimated_duration_seconds=0,
+                ),
+            ))
     options.extend(water_options)
     if hunger_due:
         meal = _meal_service_choice(run, guest, hunger_due)
@@ -1948,10 +1974,17 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         known_evidence=[*water_evidence, *_relevant_room_evidence(run, guest, options),
                         *_relevant_meal_schedule_evidence(run, guest, options)],
         active_housekeeping_cleaning=(HousekeepingCleaningContext(
-            visit_id=stop_visit.pk, room_code=stop_visit.obligation.room.code,
-            housekeeper_code=stop_visit.housekeeper.code,
-            cleaning_due_at=stop_visit.cleaning_due_at,
-        ) if stop_visit is not None and any(
+            visit_id=housekeeping_visit.pk, room_code=housekeeping_visit.obligation.room.code,
+            housekeeper_code=housekeeping_visit.housekeeper.code,
+            phase=("permission" if housekeeping_visit.status
+                   == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING else "cleaning"),
+            response_deadline_at=(housekeeping_visit.entry_response_deadline_at
+                                  if housekeeping_visit.status
+                                  == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING else None),
+            cleaning_due_at=(housekeeping_visit.cleaning_due_at
+                             if housekeeping_visit.status
+                             == V3HousekeepingVisit.Status.CLEANING else None),
+        ) if housekeeping_visit is not None and any(
             isinstance(option, HousekeepingCleaningResponseOption) for option in options
         ) else None),
         options=options,
@@ -2305,7 +2338,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
@@ -2357,19 +2390,37 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 else:
                     raise DecisionError("invalid_guest_choice", "Wait choice names an unknown action")
             elif isinstance(selected, HousekeepingCleaningResponseOption):
-                if not V3HousekeepingVisit.objects.filter(
-                        pk=selected.visit_id, run=run,
-                        status=V3HousekeepingVisit.Status.CLEANING,
-                        obligation__room__v3_guest_assignments__person_id=choice.person_id,
-                ).exists():
+                from world.v3.housekeeping import respond_to_entry_permission
+                visit = V3HousekeepingVisit.objects.filter(
+                    pk=selected.visit_id, run=run,
+                ).first()
+                if visit is None:
                     raise DecisionError("housekeeping_cleaning_unavailable",
-                                        "Guest has no current cleaner working in their room")
-                if selected.action == HousekeepingCleaningResponseActionName.ASK_TO_LEAVE:
+                                        "Guest has no current housekeeper in their room")
+                from world.scenarios.manifest import run_supports_v3_housekeeping_key_entry
+                if (not run_supports_v3_housekeeping_key_entry(run)
+                        and not V3GuestRoomAssignment.objects.filter(
+                            run=run, person_id=choice.person_id,
+                            room_id=visit.obligation.room_id,
+                        ).exists()):
+                    raise DecisionError("housekeeping_cleaning_unavailable",
+                                        "Guest has no current cleaner in their assigned room")
+                if (visit.status == V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING
+                        and selected.action
+                        in (HousekeepingCleaningResponseActionName.ALLOW_CLEANING,
+                            HousekeepingCleaningResponseActionName.ASK_TO_LEAVE)):
+                    visit = respond_to_entry_permission(
+                        selected.visit_id, choice.person_id,
+                        selected.action.value, run.simulation_time,
+                    )
+                elif (visit.status == V3HousekeepingVisit.Status.CLEANING
+                      and selected.action == HousekeepingCleaningResponseActionName.ASK_TO_LEAVE):
                     visit = request_cleaning_stop(
                         selected.visit_id, choice.person_id, run.simulation_time,
                         choice_request_id=choice.pk,
                     )
-                elif selected.action == HousekeepingCleaningResponseActionName.LET_FINISH:
+                elif (visit.status == V3HousekeepingVisit.Status.CLEANING
+                      and selected.action == HousekeepingCleaningResponseActionName.LET_FINISH):
                     visit = let_cleaning_finish(
                         selected.visit_id, choice.person_id, run.simulation_time,
                         choice_request_id=choice.pk,
@@ -2452,7 +2503,8 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 guest = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
                 order.consumption_choice_request = choice
                 timed_eating = (
-                    run.bootstrap_ruleset in {"v3.declared_hotel.v3", "v3.declared_hotel.v4"}
+                    run.bootstrap_ruleset in {"v3.declared_hotel.v3", "v3.declared_hotel.v4",
+                                              "v3.declared_hotel.v5"}
                     and run.meal_eating_seconds > 0
                 )
                 if timed_eating:

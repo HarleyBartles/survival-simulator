@@ -2,11 +2,10 @@
 
 from django.utils import timezone
 
-from world.codex import INTENTION_DEFINITIONS, NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
-from world.history.event_history import _event_payload
+from world.codex import INTENTION_DEFINITIONS, IntentionName, NEED_MODEL_FIELDS, STAFF_JOB_DEFINITIONS
+from world.history.event_history import public_event_payloads, public_run_events
 from world.map_layout import marker_grid_for
 from world.models import (
-    V3HousekeepingConsent,
     V3HousekeepingVisit,
     V3RestaurantOrder,
     V3WaterJourney,
@@ -20,29 +19,32 @@ from world.v3.choices import next_choice_available
 from world.reception.projections import reception_service_projection
 
 
+def _shared_room_visit_status(status):
+    if status == V3HousekeepingVisit.Status.DND_EXITING:
+        return V3HousekeepingVisit.Status.EXITING
+    return status
+
+
 def serialize_run(run):
     people = list(run.people.select_related("location").order_by("id"))
-    access_requests = {
-        consent.occupant_id: consent
-        for consent in V3HousekeepingConsent.objects.filter(
-            visit__run=run, visit__status=V3HousekeepingVisit.Status.ACCESS_PENDING,
-            status__in=(V3HousekeepingConsent.Status.PENDING,
-                        V3HousekeepingConsent.Status.IGNORED),
-        ).select_related("visit__obligation__room", "visit__housekeeper", "occupant")
-    }
     active_visits = {
         visit.housekeeper_id: visit
         for visit in V3HousekeepingVisit.objects.filter(
             run=run, status__in=(V3HousekeepingVisit.Status.TRAVELLING,
                                  V3HousekeepingVisit.Status.ACCESS_PENDING,
+                                 V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
                                  V3HousekeepingVisit.Status.CLEANING,
-                                 V3HousekeepingVisit.Status.EXITING),
+                                 V3HousekeepingVisit.Status.EXITING,
+                                 V3HousekeepingVisit.Status.DND_EXITING),
         ).select_related("obligation__room", "housekeeper")
     }
     guest_cleaning_visits = {}
     for visit in run.v3_housekeeping_visits.filter(
-            status__in=(V3HousekeepingVisit.Status.CLEANING,
-                        V3HousekeepingVisit.Status.EXITING),
+            status__in=(V3HousekeepingVisit.Status.ACCESS_PENDING,
+                        V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+                        V3HousekeepingVisit.Status.CLEANING,
+                        V3HousekeepingVisit.Status.EXITING,
+                        V3HousekeepingVisit.Status.DND_EXITING),
     ).select_related("obligation__room", "housekeeper"):
         for guest in people:
             if guest.role == "guest" and guest.location_id == visit.obligation.room_id:
@@ -120,7 +122,8 @@ def serialize_run(run):
             "conditions": person.conditions,
             "party_code": person.party_code or None,
             "intention_label": (INTENTION_DEFINITIONS[person.intention].label
-                                if person.intention in INTENTION_DEFINITIONS else None),
+                                if person.intention != IntentionName.HANDLE_ROOM_VISIT.value
+                                and person.intention in INTENTION_DEFINITIONS else None),
         }
         if person.job_code:
             definition = STAFF_JOB_DEFINITIONS[person.job_code]
@@ -151,24 +154,12 @@ def serialize_run(run):
                 "source_location_code": latest_water.source_location.code,
                 "completed_at": latest_water.completed_at,
             }
-        consent = access_requests.get(person.pk)
         visit = active_visits.get(person.pk)
         occupant_visit = guest_cleaning_visits.get(person.pk)
-        if consent is not None:
-            request = consent.visit
-            item["room_visit"] = {
-                "id": str(request.pk), "visit_id": request.pk,
-                "person_id": person.pk, "role": "occupant",
-                "room_id": request.obligation.room.code,
-                "room": request.obligation.room.name,
-                "status": request.status,
-                "response": consent.status,
-                "requested_at": request.arrived_at,
-                "deadline_at": request.access_deadline_at,
-                "requester_name": request.housekeeper.name,
-            }
-        elif visit is not None:
-            deadline = (visit.access_deadline_at if visit.access_deadline_at is not None
+        if visit is not None:
+            deadline = (visit.entry_response_deadline_at
+                        if visit.entry_response_deadline_at is not None
+                        else visit.access_deadline_at if visit.access_deadline_at is not None
                         else visit.cleaning_due_at if visit.cleaning_due_at is not None
                         else visit.arrived_at)
             item["room_visit"] = {
@@ -176,21 +167,25 @@ def serialize_run(run):
                 "person_id": person.pk, "role": "requester",
                 "room_id": visit.obligation.room.code,
                 "room": visit.obligation.room.name,
-                "status": visit.status, "response": "",
+                "status": _shared_room_visit_status(visit.status),
                 "requested_at": visit.started_at, "deadline_at": deadline,
             }
         elif occupant_visit is not None:
-            deadline = (occupant_visit.exit_due_at
-                        if occupant_visit.status == V3HousekeepingVisit.Status.EXITING
-                        else occupant_visit.cleaning_due_at)
+            deadline = {
+                V3HousekeepingVisit.Status.ACCESS_PENDING: occupant_visit.access_deadline_at,
+                V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING:
+                    occupant_visit.entry_response_deadline_at,
+                V3HousekeepingVisit.Status.CLEANING: occupant_visit.cleaning_due_at,
+                V3HousekeepingVisit.Status.EXITING: occupant_visit.exit_due_at,
+                V3HousekeepingVisit.Status.DND_EXITING: occupant_visit.exit_due_at,
+            }.get(occupant_visit.status)
             item["room_visit"] = {
                 "id": str(occupant_visit.pk), "visit_id": occupant_visit.pk,
                 "person_id": person.pk, "role": "occupant",
                 "room_id": occupant_visit.obligation.room.code,
                 "room": occupant_visit.obligation.room.name,
-                "status": occupant_visit.status,
-                "response": occupant_visit.status,
-                "requested_at": occupant_visit.cleaning_started_at or occupant_visit.started_at,
+                "status": _shared_room_visit_status(occupant_visit.status),
+                "requested_at": occupant_visit.arrived_at,
                 "deadline_at": deadline,
                 "requester_name": occupant_visit.housekeeper.name,
             }
@@ -215,7 +210,9 @@ def serialize_run(run):
             "in_use": len(diners),
             "capacity": table.seat_capacity,
         })
-    events = list(run.events.select_related("location").order_by("sequence"))[-150:]
+    public_events = list(public_run_events(run).select_related("location")
+                         .order_by("-public_sequence")[:150])[::-1]
+    events = public_event_payloads(public_events)
     lease = RunRuntimeLease.objects.filter(run=run).first()
     now = timezone.now()
     lease_status = (
@@ -251,7 +248,7 @@ def serialize_run(run):
         "simulation_time": run.simulation_time,
         "revision": run.revision,
         "counts": {
-            "people": len(people), "events": run.events.count(),
+            "people": len(people), "events": public_run_events(run).count(),
             "activities": run.activities.count(), "evidence": run.evidence.count(),
         },
         "pending_decisions": [],
@@ -267,7 +264,7 @@ def serialize_run(run):
         "reception_service": reception_service_projection(run),
         "locations": projected_locations,
         "connections": connections,
-        "events": [_event_payload(event) for event in events],
+        "events": events,
         "staff_tasks": [],
         "decision_input_signals": [],
         "meal_service": {

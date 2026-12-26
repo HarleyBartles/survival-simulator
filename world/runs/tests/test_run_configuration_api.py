@@ -211,7 +211,7 @@ class RunConfigurationApiTests(TestCase):
         setup = response.json()
         self.assertEqual(setup["schema_version"], 3)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "6",
+            "code": "first_hotel", "label": "First hotel", "version": "7",
         })
         self.assertEqual(setup["settings"]["meal_preparation_seconds"], {
             "default": 300, "min": 1, "max": 32767,
@@ -233,7 +233,7 @@ class RunConfigurationApiTests(TestCase):
         self.assertEqual(response.status_code, 201, response.json())
         run = Run.objects.get(pk=response.json()["id"])
         self.assertEqual((run.meal_preparation_seconds, run.meal_eating_seconds), (300, 600))
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v4")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v5")
         self.assertEqual(
             (run.v3_configuration["effective_settings"]["meal_preparation_seconds"],
              run.v3_configuration["effective_settings"]["meal_eating_seconds"]),
@@ -321,7 +321,7 @@ class RunConfigurationApiTests(TestCase):
         })
         self.assertEqual(setup["schema_version"], 3)
         self.assertEqual(setup["scenario"], {
-            "code": "first_hotel", "label": "First hotel", "version": "6",
+            "code": "first_hotel", "label": "First hotel", "version": "7",
         })
         self.assertEqual(setup["settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},

@@ -121,6 +121,130 @@ class RunEventHistoryApiTests(TestCase):
         self.assertNotIn(recipient.code, response.content.decode())
         self.assertNotIn("physical_exposure_candidates", event)
 
+    def test_housekeeping_person_events_are_scoped_and_exit_reason_is_redacted(self):
+        location = Location.objects.create(
+            run=self.run, code="response-room", name="Response room", x=0, y=0,
+            map_geometry={"x": 0, "y": 0, "width": 80, "height": 55},
+        )
+        occupant = Person.objects.create(
+            run=self.run, code="occupant-1", name="Occupant", role=Person.Role.GUEST,
+            age=30, gender="unspecified", location=location,
+        )
+        other_occupant = Person.objects.create(
+            run=self.run, code="occupant-2", name="Other occupant", role=Person.Role.GUEST,
+            age=30, gender="unspecified", location=location,
+        )
+        private_kinds = (
+            "v3.housekeeping.access_prompt_delivered",
+            "v3.housekeeping.access_responded",
+            "v3.housekeeping.key_entry_observed",
+            "v3.housekeeping.entry_permission_responded",
+            "v3.housekeeping.cleaning_started_observed",
+        )
+        person_private_kinds = private_kinds + (
+            "v3.intention.selected",
+            "v3.intention.completed",
+        )
+        private_events = [WorldEvent.objects.create(
+            run=self.run, person=occupant, sequence=7 + index, simulation_time=420,
+            kind=kind, actors=[occupant.code, other_occupant.code],
+            payload={"response": "ask_to_leave", "private_marker": kind},
+        ) for index, kind in enumerate(private_kinds)]
+        exit_event = WorldEvent.objects.create(
+            run=self.run, person=other_occupant, sequence=12, simulation_time=421,
+            kind="v3.housekeeping.permission_exit_requested",
+            actors=[other_occupant.code],
+            payload={"visit_id": 5, "reason": "guest_asked_housekeeper_to_leave",
+                     "choice_request_id": 9},
+        )
+        previous_public = self.run.events.get(sequence=6)
+        previous_public.actors = [other_occupant.code]
+        previous_public.save(update_fields=["actors"])
+        intention_selected = WorldEvent.objects.create(
+            run=self.run, person=occupant, sequence=13, simulation_time=422,
+            kind="v3.intention.selected", actors=[occupant.code],
+            payload={"intention_code": "handle_room_visit",
+                     "feasible_action_ids": ["housekeeping-allow:5", "housekeeping-stop:5"]},
+        )
+        intention_completed = WorldEvent.objects.create(
+            run=self.run, person=occupant, sequence=14, simulation_time=422,
+            kind="v3.intention.completed", actors=[occupant.code],
+            payload={"intention_code": "handle_room_visit", "reason": "room_visit_handled"},
+        )
+        following_event = WorldEvent.objects.create(
+            run=self.run, person=other_occupant, sequence=15, simulation_time=423,
+            kind="v3.housekeeping.public_followup", actors=[other_occupant.code],
+            causal_event_sequence=exit_event.sequence,
+        )
+
+        global_feed = self.get_page(limit=100)
+        owner_feed = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, occupant.code, "events",
+        ]), {"limit": 100})
+        other_feed = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, other_occupant.code, "events",
+        ]), {"limit": 100})
+        other_detail = self.client.get(reverse("people:detail", args=[
+            self.run.pk, other_occupant.code,
+        ]))
+        detail = serialize_run(self.run)
+
+        self.assertEqual(global_feed.status_code, 200)
+        self.assertFalse(set(person_private_kinds) & {
+            event["kind"] for event in global_feed.json()["events"]
+        })
+        self.assertNotIn("ask_to_leave", global_feed.content.decode())
+        self.assertNotIn(occupant.code, global_feed.content.decode())
+        self.assertFalse(set(person_private_kinds) & {event["kind"] for event in detail["events"]})
+        public_exit = next(event for event in global_feed.json()["events"]
+                           if event["kind"] == "v3.housekeeping.exit_requested")
+        self.assertEqual(public_exit["sequence"], 7)
+        self.assertNotIn("reason", public_exit["payload"])
+        self.assertNotIn("choice_request_id", public_exit["payload"])
+        public_followup = next(event for event in global_feed.json()["events"]
+                               if event["kind"] == following_event.kind)
+        self.assertEqual(public_followup["sequence"], 8)
+        self.assertEqual(public_followup["causal_event_sequence"], 7)
+        private_exit_history = next(
+            event for event in other_detail.json()["events"]
+            if event["kind"] == exit_event.kind
+        )
+        self.assertEqual(private_exit_history["sequence"], 2)
+        self.assertNotIn("reason", private_exit_history["payload"])
+        self.assertNotIn("choice_request_id", private_exit_history["payload"])
+        self.assertEqual(detail["counts"]["events"], self.run.events.exclude(
+            kind__in=person_private_kinds,
+        ).count())
+        owner_records = owner_feed.json()["records"]
+        owner_sequences = [event["sequence"] for event in owner_records]
+        self.assertEqual(owner_sequences, [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual({event["kind"] for event in owner_records[-2:]}, {
+            intention_selected.kind, intention_completed.kind,
+        })
+        self.assertFalse(set(person_private_kinds) & {
+            event["kind"] for event in other_feed.json()["records"]
+        })
+        self.assertEqual([event["sequence"] for event in other_feed.json()["records"]], [1, 2, 3])
+        other_followup = other_feed.json()["records"][-1]
+        self.assertEqual(other_followup["kind"], following_event.kind)
+        self.assertEqual(other_followup["causal_event_sequence"], 2)
+
+        public_page = self.get_page(limit=1)
+        self.assertEqual(public_page.json()["events"][0]["sequence"], 8)
+        self.assertEqual(public_page.json()["next_before_sequence"], 8)
+        next_public_page = self.get_page(limit=1, before_sequence=8)
+        self.assertEqual(next_public_page.json()["events"][0]["sequence"], 7)
+
+        owner_page = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, occupant.code, "events",
+        ]), {"limit": 2})
+        self.assertEqual([event["sequence"] for event in owner_page.json()["records"]], [6, 7])
+        self.assertEqual(owner_page.json()["next_cursor"], 6)
+        next_owner_page = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, occupant.code, "events",
+        ]), {"limit": 2, "before_sequence": 6})
+        self.assertEqual([event["sequence"] for event in next_owner_page.json()["records"]], [4, 5])
+
     def test_invalid_parameters_and_missing_run_return_api_errors(self):
         for params in ({"limit": "0"}, {"limit": "101"}, {"limit": "nope"},
                        {"before_sequence": "0"}, {"before_sequence": "4.5"}):
@@ -293,6 +417,25 @@ class PersonStateAtApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["known"])
         self.assertEqual(response.json()["reason"], "cursor_beyond_declared_coverage")
+
+    def test_public_cursor_maps_across_filtered_legacy_event_without_exposing_raw_gap(self):
+        self.terminal.sequence = 7
+        self.terminal.save(update_fields=["sequence"])
+        self.waiting.sequence = 6
+        self.waiting.save(update_fields=["sequence"])
+        self.add_event(
+            5, 260, "v3.housekeeping.access_responded", self.kitchen,
+            {"response": "allow"},
+        )
+        self.run.history_coverage_through_sequence = 7
+        self.run.save(update_fields=["history_coverage_through_sequence"])
+
+        response = self.get_state(at=300, through_sequence=6)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["known"])
+        self.assertEqual(response.json()["activity"], {"state": "none", "value": None})
+        self.assertEqual(response.json()["coverage"]["through_sequence"], 6)
 
     def test_missing_run_and_run_scoped_person_preserve_not_found_response(self):
         missing_run = self.client.get(

@@ -268,8 +268,9 @@ test('an occupant can answer the visible v3 housekeeping request from the person
   }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={queryClient}>
-    <PersonDetailHarness {...pageProps} run={{ ...run, execution_version: 'v3' }} selectedPerson={v3Person}
-      respondToRoomVisit={respondToRoomVisit} />
+    <SimulationPage {...pageProps} run={{ ...run, execution_version: 'v3' }} selectedPerson={v3Person}
+      selectedPersonDetail={{ ...detail, room_visit: v3Person.room_visit }}
+      updatePersonDetail={vi.fn()} respondToRoomVisit={respondToRoomVisit} />
   </QueryClientProvider>)
 
   await user.click(screen.getByRole('button', { name: 'Allow entry' }))
