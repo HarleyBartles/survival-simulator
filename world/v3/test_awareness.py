@@ -266,6 +266,23 @@ class V3CheckInAwarenessTests(TestCase):
         self.assertIsNone(narrative.person.gender)
         self.assertNotIn("gender", narrator_payload(narrative)["person"])
 
+    def test_known_gender_is_unchanged_in_provider_and_narrator(self):
+        from world.decision import build_decision_body
+        from world.v3.narrator_contract import narrator_input, narrator_payload
+
+        self._make_observer_arrival(self.observer)
+        self.observer.gender = "nonbinary"
+        self.observer.save(update_fields=["gender"])
+        choice = freeze_arriving_guest_choice(self.run.pk, self.observer.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
+
+        self.assertEqual(packet.person.gender, "nonbinary")
+        provider_body = build_decision_body(packet, "test-model")
+        self.assertEqual(provider_body["state"]["person"]["gender"], "nonbinary")
+        narrative = narrator_input(packet)
+        self.assertEqual(narrative.person.gender, "nonbinary")
+        self.assertEqual(narrator_payload(narrative)["person"]["gender"], "nonbinary")
+
     def test_empty_observer_set_is_not_recomputed_for_later_arrival(self):
         from world.v3.awareness import record_checkin_service_observations
 

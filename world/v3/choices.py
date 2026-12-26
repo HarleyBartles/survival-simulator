@@ -1223,7 +1223,7 @@ def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
     state = PersonState(
         id=manager.code, name=manager.name, role="staff", staff_profile=profile,
         age=manager.age,
-        gender=manager.gender if manager.gender != "unspecified" else "nonbinary",
+        gender=manager.gender,
         conditions=manager.conditions, location_id=manager.location.code,
         known_location_codes=[manager.location.code],
         needs={"hunger": float(manager.hunger), "thirst": float(manager.thirst),
@@ -1421,7 +1421,7 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
     state = PersonState(
         id=recipient.code, name=recipient.name, role="staff", staff_profile=profile,
         age=recipient.age,
-        gender=recipient.gender if recipient.gender != "unspecified" else "nonbinary",
+        gender=recipient.gender,
         conditions=recipient.conditions, location_id=recipient.location.code,
         known_location_codes=sorted(set(recipient.known_location_codes + [recipient.location.code])),
         needs={"hunger": float(recipient.hunger), "thirst": float(recipient.thirst),
@@ -1692,7 +1692,7 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
     )
     state = PersonState(
         id=cook.code, name=cook.name, role="staff", staff_profile=profile,
-        age=cook.age, gender=cook.gender if cook.gender != "unspecified" else "nonbinary",
+        age=cook.age, gender=cook.gender,
         conditions=cook.conditions, location_id=cook.location.code,
         known_location_codes=sorted(set(cook.known_location_codes + [cook.location.code])),
         needs={"hunger": float(cook.hunger), "thirst": float(cook.thirst),
@@ -1776,7 +1776,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
     state = PersonState(
         id=housekeeper.code, name=housekeeper.name, role="staff", staff_profile=profile,
         age=housekeeper.age,
-        gender=housekeeper.gender if housekeeper.gender != "unspecified" else "nonbinary",
+        gender=housekeeper.gender,
         conditions=housekeeper.conditions, location_id=housekeeper.location.code,
         known_location_codes=sorted(set(housekeeper.known_location_codes + [housekeeper.location.code])),
         needs={"hunger": float(housekeeper.hunger), "thirst": float(housekeeper.thirst),
@@ -1858,7 +1858,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
     state = PersonState(
         id=staff.code, name=staff.name, role="staff", staff_profile=profile,
         age=staff.age,
-        gender=staff.gender if staff.gender != "unspecified" else "nonbinary",
+        gender=staff.gender,
         conditions=staff.conditions, location_id=staff.location.code,
         known_location_codes=sorted(set(staff.known_location_codes + [staff.location.code]
                                         + list(water_source_codes))),
@@ -2068,7 +2068,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
     state = PersonState(
         id=receptionist.code, name=receptionist.name, role="staff", staff_profile=profile,
         age=receptionist.age,
-        gender=receptionist.gender if receptionist.gender != "unspecified" else "nonbinary",
+        gender=receptionist.gender,
         conditions=receptionist.conditions, location_id=receptionist.location.code,
         known_location_codes=sorted(set(receptionist.known_location_codes
                                         + [receptionist.location.code])),
@@ -2252,7 +2252,7 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     )
     state = PersonState(
         id=guest.code, name=guest.name, role="guest", age=guest.age,
-        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
+        gender=guest.gender,
         conditions=guest.conditions, location_id=guest.location.code,
         known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code])),
         needs={"hunger": float(effective_hunger(guest.hunger, guest.hunger_growth_remainder)),
@@ -2467,7 +2467,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         raise DecisionError("guest_choice_unavailable", "Guest has no current restaurant journey choice")
     state = PersonState(
         id=guest.code, name=guest.name, role="guest", age=guest.age,
-        gender=guest.gender if guest.gender != "unspecified" else "nonbinary",
+        gender=guest.gender,
         conditions=guest.conditions, location_id=guest.location.code,
         known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code]
                                         + list(water_source_codes))),
@@ -2716,7 +2716,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
         room = diner.v3_room_assignment.room
         state = PersonState(
             id=diner.code, name=diner.name, role="guest", age=diner.age,
-            gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            gender=diner.gender,
             conditions=diner.conditions, location_id=diner.location.code,
             known_location_codes=sorted(set(diner.known_location_codes
                                             + [diner.location.code, return_location.code])),
@@ -2748,7 +2748,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
         )
         state = PersonState(
             id=diner.code, name=diner.name, role="staff", staff_profile=profile,
-            age=diner.age, gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            age=diner.age, gender=diner.gender,
             conditions=diner.conditions, location_id=diner.location.code,
             known_location_codes=sorted(set(diner.known_location_codes
                                             + [diner.location.code, return_location.code])),
@@ -2809,7 +2809,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
     if diner.role == Person.Role.GUEST:
         state = PersonState(
             id=diner.code, name=diner.name, role="guest", age=diner.age,
-            gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            gender=diner.gender,
             conditions=diner.conditions, location_id=diner.location.code,
             known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
             personal_room_code=_known_personal_room_code(run, diner),
@@ -2840,7 +2840,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
         )
         state = PersonState(
             id=diner.code, name=diner.name, role="staff", staff_profile=profile,
-            age=diner.age, gender=diner.gender if diner.gender != "unspecified" else "nonbinary",
+            age=diner.age, gender=diner.gender,
             conditions=diner.conditions, location_id=diner.location.code,
             known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
             needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
