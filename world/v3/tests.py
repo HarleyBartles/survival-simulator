@@ -7775,6 +7775,45 @@ class V3GuestTVRecreationTests(TransactionTestCase):
         )
         return run, run.people.get(code="guest-001")
 
+    def test_worker_resolves_due_tv_choice_when_housekeepers_are_off_shift(self):
+        run = create_run(
+            HotelStart("first_hotel", 64_800, 1, 4, 1),
+            HotelSettings(seed=881_118), scenario_definition_version="11",
+        )
+        run.v3_housekeeping_obligations.update(
+            status=V3HousekeepingObligation.Status.COMPLETED,
+            completed_at=run.simulation_time,
+        )
+        guest = run.people.get(code="guest-001")
+        self.assertTrue(next_choice_available(run))
+
+        class WatchTVProvider:
+            def choose(self, packet):
+                option = next(item for item in packet.options
+                              if item.id == "tv:assigned-room")
+                return ChoiceAnswer(
+                    request_id=packet.request_id, option_id=option.id, provider="scripted",
+                ), {}
+
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="guest-tv-off-shift-worker-reachability",
+            kind=RunCommand.Kind.RESOLVE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            with patch("world.v3.choices.provider_for", return_value=WatchTVProvider()):
+                self.assertTrue(worker.run_once())
+
+            command.refresh_from_db()
+            self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+            result = command.result
+            episode = V3RecreationEpisode.objects.get(pk=result["recreation_episode_id"])
+            self.assertEqual(episode.person_id, guest.pk)
+            self.assertEqual(episode.status, V3RecreationEpisode.Status.WATCHING)
+            self.assertEqual(episode.choice.answer["answer"]["option_id"], "tv:assigned-room")
+        finally:
+            worker.close()
+
     def test_definition_11_offers_voluntary_tv_and_wait_then_applies_relief_once_after_recovery(self):
         from world.v3.choices import apply_guest_choice
 
