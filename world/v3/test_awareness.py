@@ -260,7 +260,7 @@ class V3CheckInAwarenessTests(TestCase):
         packet = DecisionPacket.model_validate(choice.packet)
 
         self.assertEqual(packet.person.gender, "unspecified")
-        provider_body = build_decision_body(packet, "test-model")
+        provider_body, _ = build_decision_body(packet, "test-model")
         self.assertEqual(provider_body["state"]["person"]["gender"], "unspecified")
         narrative = narrator_input(packet)
         self.assertIsNone(narrative.person.gender)
@@ -277,7 +277,7 @@ class V3CheckInAwarenessTests(TestCase):
         packet = DecisionPacket.model_validate(choice.packet)
 
         self.assertEqual(packet.person.gender, "nonbinary")
-        provider_body = build_decision_body(packet, "test-model")
+        provider_body, _ = build_decision_body(packet, "test-model")
         self.assertEqual(provider_body["state"]["person"]["gender"], "nonbinary")
         narrative = narrator_input(packet)
         self.assertEqual(narrative.person.gender, "nonbinary")
