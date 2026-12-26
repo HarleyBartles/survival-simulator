@@ -235,6 +235,46 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
     return options, known, known_codes
 
 
+def _known_checkin_service_observations(run: Run, person: Person) -> list:
+    """Return the owner's source-linked check-in observations available now."""
+    from world.knowledge import EvidenceKind, EvidencePredicate, KnownEvidence
+
+    candidates = list(Evidence.objects.filter(
+        run=run,
+        owner=person,
+        predicate=EvidencePredicate.CHECKIN_SERVICE_OBSERVED.value,
+        learned_at__lte=run.simulation_time,
+    ).select_related("event", "event__location").order_by("-learned_at", "-pk")[:30])
+    known = []
+    for fact in reversed(candidates):
+        source = fact.event
+        if (source is None or source.run_id != run.pk
+                or source.kind != "v3.guest.checkin_service_started"
+                or source.location_id is None
+                or fact.kind != EvidenceKind.OBSERVED.value
+                or fact.source != "v3.guest.checkin_service_started"
+                or fact.learned_at != source.simulation_time
+                or fact.effective_at != source.simulation_time
+                or not isinstance(fact.value, dict)
+                or fact.value.get("event_kind") != source.kind
+                or fact.value.get("participants") != source.actors
+                or fact.value.get("location_code") != source.location.code
+                or person.code in source.actors):
+            continue
+        known.append(KnownEvidence(
+            subject_kind=fact.subject_kind,
+            subject_id=fact.subject_code,
+            predicate=fact.predicate,
+            value=fact.value,
+            kind=fact.kind,
+            source=fact.source,
+            learned_at=fact.learned_at,
+            effective_at=fact.effective_at,
+            source_event_sequence=source.sequence,
+        ))
+    return known
+
+
 def _setting_for_location(location) -> SettingName:
     if location.code.startswith("room-"):
         return SettingName.PRIVATE
@@ -2219,7 +2259,9 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions=intentions,
         activity_definitions=activity_definitions, setting_definitions=setting_definitions,
-        known_evidence=water_evidence, options=options,
+        known_evidence=[*water_evidence,
+                        *_known_checkin_service_observations(run, guest)][-30:],
+        options=options,
     )
     return freeze_choice(run.pk, guest.pk, packet.model_dump(mode="json"),
                          owner_id=owner_id, fencing_generation=fencing_generation)

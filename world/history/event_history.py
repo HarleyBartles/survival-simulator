@@ -12,6 +12,8 @@ PERSON_SCOPED_EVENT_KINDS = frozenset({
     "v3.housekeeping.key_entry_observed",
     "v3.housekeeping.entry_permission_responded",
     "v3.housekeeping.cleaning_started_observed",
+    "v3.guest.checkin_service_observed",
+    "v3.guest.checkin_service_observation_batch_completed",
 })
 
 PERSON_SCOPED_EVENT_FILTER = (
