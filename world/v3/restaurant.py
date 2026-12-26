@@ -314,12 +314,19 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
     voluntary = commitment == StaffWorkCommitmentName.VOLUNTARY
     if (cook is None or cook.location.code != "kitchen"):
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
+    if V3RestaurantOrder.objects.filter(
+            run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+    ).exists():
+        raise RestaurantRuleError("a cook can prepare only one meal at a time")
     _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, at)
     if voluntary:
         from world.scenarios.manifest import run_supports_off_duty_cook_volunteer
+        from world.scenarios.manifest import run_supports_manager_directed_work
+        voluntary_break = (duty_state == StaffDutyStateName.BREAK_AVAILABLE
+                           and run_supports_manager_directed_work(run))
         if (not run_supports_off_duty_cook_volunteer(run)
-                or duty_state != StaffDutyStateName.OFF_SHIFT):
-            raise RestaurantRuleError("voluntary preparation requires an off-duty cook in a supporting Run")
+                or (duty_state != StaffDutyStateName.OFF_SHIFT and not voluntary_break)):
+            raise RestaurantRuleError("voluntary preparation requires a break or off-duty cook in a supporting Run")
     elif not cook_is_available(cook.staff_schedule_code, at):
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if duration <= 0 or at < order.run.simulation_time:

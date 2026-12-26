@@ -23,6 +23,7 @@ from world.codex import (
     RoomVisitAccessOption,
     RoomVisitResponseOption,
     StaffTaskOfferOption,
+    V3StaffWorkOfferOption,
     StaffWorkOption,
 )
 from world.provider_catalog import (
@@ -64,6 +65,7 @@ _CHOICE_LABELS = frozenset({
     "room visit access",
     "room visit response",
     "staff task offer",
+    "v3 manager work offer",
     "staff work",
 })
 _OPTION_LABELS = {
@@ -79,6 +81,7 @@ _OPTION_LABELS = {
     RoomVisitAccessOption: "room visit access",
     RoomVisitResponseOption: "room visit response",
     StaffTaskOfferOption: "staff task offer",
+    V3StaffWorkOfferOption: "v3 manager work offer",
     StaffWorkOption: "staff work",
 }
 _diagnostic_warning_logger = logging.getLogger("world.provider_fallback_diagnostics.warning")
