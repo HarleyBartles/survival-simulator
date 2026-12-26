@@ -5451,7 +5451,7 @@ class V3RestaurantTests(TestCase):
         owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
             frozen = freeze_cook_choice(run.pk, cook.pk)
-            self.assertEqual(frozen.packet["contract_version"], 50)
+            self.assertEqual(frozen.packet["contract_version"], 51)
             self.assertIsNone(frozen.packet["person"]["staff_profile"]["reports_to"])
             answered = resolve_frozen_choice(
                 frozen.pk,
