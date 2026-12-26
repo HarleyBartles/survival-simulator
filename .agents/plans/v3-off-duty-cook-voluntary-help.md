@@ -4,7 +4,7 @@
 
 **Goal:** Finish voluntary off-duty cook help for real seated orders and add run-scoped meal preparation and eating timers with defaults of 300 and 600 simulated seconds.
 
-**Architecture:** Reuse the existing typed staff-work, Run-lock, restaurant order, Run-owned SimPy, and SQL recovery paths. Current first-hotel Runs pin definition 6 and `v3.declared_hotel.v4`; the off-duty cook volunteer rule remains supported by the appropriate v2 and v3 rulesets, while v1 behavior is unchanged. Persist the selected preparation and eating durations in the Run and its effective configuration. A new order enters a durable `EATING` state when its owner chooses to eat, holds its table until the saved due time, and applies hunger relief exactly once at that boundary. Existing Runs with no eating duration retain immediate consumption.
+**Architecture:** Reuse the existing typed staff-work, Run-lock, restaurant order, Run-owned SimPy, and SQL recovery paths. The cook and timed-eating implementation entered main with first-hotel definition 6 and `v3.declared_hotel.v4`; current definition 7 and `v3.declared_hotel.v5` retain those mechanics. Off-duty cook help remains version-gated to supported v2 and v3 rulesets, while v1 behavior is unchanged. Persist the selected preparation and eating durations in the Run and its effective configuration. A new order enters a durable `EATING` state when its owner chooses to eat, holds its table until the saved due time, and applies hunger relief exactly once at that boundary. Existing Runs with no eating duration retain immediate consumption.
 
 **Tech Stack:** Django, MySQL, Pydantic decision packets, existing v3 restaurant and Run worker, SimPy timers, React setup UI, typed staff-work contracts, and scenario ruleset identity.
 
@@ -19,7 +19,7 @@
 - A cook remains free to choose existing pressure-backed personal actions; employment alone never forces work.
 - A decline is durable for that cook and that order, and does not suppress another cook or that cook's later scheduled-duty eligibility.
 - New Run defaults are `meal_preparation_seconds=300` and `meal_eating_seconds=600`; both are positive, run-scoped sandbox inputs saved in SQL and `v3_configuration.effective_settings`.
-- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; current first-hotel Runs use definition 6 and `v3.declared_hotel.v4`.
+- Existing Run records and ruleset behavior are not rewritten. V1 and v2 Runs retain their saved behavior; definition-6 and definition-7 first-hotel Runs retain the v3 cook and timed-eating mechanics, with definition 7 current.
 - Hunger relief happens at the saved eating deadline, not when the person begins eating. A person in `EATING` retains their table and receives no new choice until eating settles.
 - Accepted preparation and eating deadlines survive worker replacement without reset or duplicate outcomes.
 
@@ -105,7 +105,8 @@
 - [x] Run focused tests, Django's complete suite with four workers, Tools pytest, frontend lint/build, and Vitest where affected.
 - [x] Add typed MCP `resolve_run` command submission so an agent can resolve the API-reported owner-choice boundary through the Run's configured provider without supplying an option; use durable command idempotency and status receipts.
 - [x] Keep ready-meal command receipts phase-specific: report `eating_order_id` when a timed meal starts, and reserve `consumed_order_id` for immediate consumption.
-- [ ] Create a bounded scripted Run with the new defaults and an off-duty cook volunteer; preserve Run 1 and inspect the new Run's accepted preparation, timed eating, deadline, and worker replacement outcome.
-- [ ] Obtain a fresh independent review of the exact final diff, fix findings, publish a draft PR, and require all four hosted contexts green on the same head before ready/merge.
+- [x] Create a bounded scripted Run with the new defaults; preserve Run 1 and inspect accepted preparation, timed eating, the saved deadline, and worker replacement. Run 19 confirms 300-second preparation and 600-second eating, with cook-001 explicitly recorded as `shift_duty`; after the app and dispatcher restart, the replacement settled exactly one consumption at the original 07:15 deadline.
+- [ ] Observe an off-duty cook accepting real seated demand when no eligible scheduled cook can take the work. Run 20 reached lunch and produced one seated order; cook-001 accepted it as `shift_duty`, so this live scenario does not establish voluntary acceptance. Deterministic tests remain the evidence for the off-duty path.
+- [x] Complete the implementation review and integration checks. PR #390 merged the implementation after all four hosted contexts passed; the live off-duty acceptance observation remains open.
 
 **Stop conditions:** Stop if timed eating cannot use the existing Run-locked restaurant-order and worker boundary without an unfenced path, if existing Run behavior cannot remain unchanged, if Run 1 would need to be rewritten or deleted, or if a person's existing eligible choices cannot be preserved while eating.
