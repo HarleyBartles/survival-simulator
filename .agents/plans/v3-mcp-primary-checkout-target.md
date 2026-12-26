@@ -34,40 +34,40 @@
 
 **Files:** `tools/worktree_environment.py`, `tools/test_worktree_environment.py`, `world/mcp/lifecycle.py`, `world/test_mcp_lifecycle.py`.
 
-- [ ] Add failing tests that accept the exact primary checkout using its existing `.env` and explicit API port, reject a linked worktree without its generated marker, reject a database-name mismatch, and reject a live DB container with a wrong project, service, Compose file/working directory, or published port.
-- [ ] Run the focused tests and confirm they fail for the missing primary-checkout support.
-- [ ] Add a root profile helper that verifies the main checkout identity, reads only non-secret identity values from `.env`, validates the loopback API port, resolves the project name from the exact Compose file and validates the live container labels and published port. Keep linked-worktree verification unchanged.
-- [ ] Verify the root `.env` database connection with `SELECT DATABASE()` before migration and require it to match `survival_simulator_local`.
-- [ ] Verify focused tests pass and current generated-worktree identity tests remain green.
+- [x] Add failing tests that accept the exact primary checkout using its existing `.env` and explicit API port, reject a linked worktree without its generated marker, reject a database-name mismatch, and reject a live DB container with a wrong project, service, Compose file/working directory, or published port.
+- [x] Run the focused tests and confirm they fail for the missing primary-checkout support.
+- [x] Add a root profile helper that verifies the main checkout identity, reads only non-secret identity values from `.env`, validates the loopback API port, resolves the project name from the exact Compose file and validates the live container labels and published port. Keep linked-worktree verification unchanged.
+- [x] Verify the root `.env` database connection with `SELECT DATABASE()` before migration and require it to match `survival_simulator_local`.
+- [x] Verify focused tests pass and current generated-worktree identity tests remain green.
 
 ### Task 2: Add bounded first-start API claim and restart recovery
 
 **Files:** `world/mcp/lifecycle.py`, `world/test_mcp_lifecycle.py`.
 
-- [ ] Add failure-first ownership tests for the root's exact legacy Django listener, a foreign listener on the configured port, a command/cwd/executable mismatch, and a root API with any conflicting `DB_NAME`, `DB_HOST`, `DB_PORT`, `DB_USER`, or `DB_PASSWORD` process override. Compare secrets in memory and never include their values in errors.
-- [ ] Add a failure-first stale-schema start test proving the exact claimed API is stopped before migrations, the root Compose volume is retained, and new API/dispatcher processes are launched only after migration succeeds.
-- [ ] Implement one-time root-only process discovery and identity recording for the legacy root API. Record PID, creation time, executable, working directory and full command; include only matching Django descendants and safely account for Windows console-host descendants.
-- [ ] Implement root start ordering: verify exact Compose DB; claim or reject the existing listener; stop an owned stale API when migrations are pending; migrate using the root `.venv` and `.env`; start API and dispatcher; verify database identity and current schema.
-- [ ] Keep ordinary linked-worktree startup and unmanaged-listener refusal intact; fail without deleting or replacing data on any ownership or migration error.
-- [ ] Run lifecycle and environment helper tests, then inspect identity/process tests for non-tautological assertions.
+- [x] Add failure-first ownership tests for the root's exact legacy Django listener, a foreign listener on the configured port, a command/cwd/executable mismatch, and a root API with any conflicting `DB_NAME`, `DB_HOST`, `DB_PORT`, `DB_USER`, or `DB_PASSWORD` process override. Compare secrets in memory and never include their values in errors.
+- [x] Add a failure-first stale-schema start test proving the exact claimed API is stopped before migrations, the root Compose volume is retained, and new API/dispatcher processes are launched only after migration succeeds.
+- [x] Implement one-time root-only process discovery and identity recording for the legacy root API. Record PID, creation time, executable, working directory and full command; include only matching Django descendants and safely account for Windows console-host descendants.
+- [x] Implement root start ordering: verify exact Compose DB; claim or reject the existing listener; stop an owned stale API when migrations are pending; migrate using the root `.venv` and `.env`; start API and dispatcher; verify database identity and current schema.
+- [x] Keep ordinary linked-worktree startup and unmanaged-listener refusal intact; fail without deleting or replacing data on any ownership or migration error.
+- [x] Run lifecycle and environment helper tests, then inspect identity/process tests for non-tautological assertions.
 
 ### Task 3: Align durable contract and client configuration
 
 **Files:** `docs/decisions/0074-local-mcp-application-control.md`, `.agents/specs/v3-local-mcp-run-inspection.md`, `.agents/runbooks/local-mcp-run-inspection.md`.
 
-- [ ] Amend ADR-0074 to permit the narrowly verified primary-checkout first-start claim while retaining fail-closed control for every other unmanaged listener.
-- [ ] Update the spec and runbook with root-checkout configuration, exact DB/API identity checks, existing-volume migration and restart behavior, and the requirement to reload the Codex MCP client after configuration changes.
-- [ ] Keep the established generated-worktree instructions and their cleanup procedure unchanged.
+- [x] Amend ADR-0074 to permit the narrowly verified primary-checkout first-start claim while retaining fail-closed control for every other unmanaged listener.
+- [x] Update the spec and runbook with root-checkout configuration, exact DB/API identity checks, existing-volume migration and restart behavior, and the requirement to reload the Codex MCP client after configuration changes.
+- [x] Keep the established generated-worktree instructions and their cleanup procedure unchanged.
 
 ### Task 4: Verify the actual configured root target
 
 **Files:** user-local `C:\Users\hbart\.codex\config.toml` (local configuration only; not committed).
 
-- [ ] Install the repository's declared requirements into the root `.venv` if MCP/psutil are missing; never print or copy provider credentials.
-- [ ] Confirm current root state: existing database project/volume and labels, `SELECT DATABASE()` result from the root `.env`, stored Run count, API process tree, pending migration state and exact process database overrides.
-- [ ] Apply root migrations and restart API/dispatcher only through the verified lifecycle path; preserve the existing database project and volume.
+- [x] Install the repository's declared requirements into the root `.venv` if MCP/psutil are missing; never print or copy provider credentials.
+- [x] Confirm current root state: existing database project/volume and labels, `SELECT DATABASE()` result from the root `.env`, stored Run count, API process tree, pending migration state and exact process database overrides.
+- [x] Apply root migrations and restart API/dispatcher only through the verified lifecycle path; preserve the existing database project and volume.
 - [ ] Update the local MCP entry to root Python, root cwd, existing DB name and API port. Keep the old MCP and worktree services available until direct root MCP validation succeeds.
-- [ ] Use a fresh direct MCP client connection to call `get_app_status`, `get_run_setup`, and a non-mutating Run query; use `start_app` to verify idempotent ready state and `stop_app`/`start_app` only if needed to verify exact root service ownership and volume retention.
+- [x] Use a fresh direct MCP client connection to call `get_app_status`, `get_run_setup`, and a non-mutating Run query; use `start_app` to verify idempotent ready state and `stop_app`/`start_app` only if needed to verify exact root service ownership and volume retention.
 - [ ] Confirm the running server process loads root source, reports the expected root DB and `schema: current`, and that the next configured Codex MCP restart loads the root tool catalogue. Report that host restart requirement clearly.
 
 ## Acceptance

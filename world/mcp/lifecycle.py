@@ -11,13 +11,17 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import psutil
 
 from tools.worktree_environment import (
     WorktreeEnvironmentError,
+    is_primary_checkout_root,
+    primary_database_process_overrides_match,
     setup_worktree,
+    verified_primary_checkout_environment,
     verified_worktree_environment,
     worktree_database_name,
     worktree_python_environment,
@@ -38,14 +42,36 @@ class ApplicationLifecycle:
         self.root = worktree_root.resolve()
         self.expected_database_name = expected_database_name
         self.api_base_url = api_base_url
+        self._primary_checkout = is_primary_checkout_root(self.root)
         if not expected_database_name or len(expected_database_name) > 128:
             raise LifecycleError("invalid_configuration: expected database name is required")
-        try:
-            derived_database = worktree_database_name(self.root)
-        except WorktreeEnvironmentError as error:
-            raise LifecycleError(f"worktree_identity_invalid: {error}") from error
-        if derived_database != expected_database_name:
-            raise LifecycleError("worktree_identity_mismatch: configured database does not belong to this worktree")
+        if self._primary_checkout:
+            try:
+                parsed = urlparse(api_base_url or "")
+                port = parsed.port
+            except ValueError:
+                port = None
+                parsed = urlparse("")
+            if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+                    or parsed.username or parsed.password or parsed.path not in {"", "/"}
+                    or parsed.query or parsed.fragment or port is None):
+                raise LifecycleError("invalid_configuration: primary checkout API must use an explicit loopback port")
+            self._primary_django_port = port
+            try:
+                verified_primary_checkout_environment(
+                    self.root, expected_database_name=expected_database_name,
+                    django_port=self._primary_django_port,
+                )
+            except WorktreeEnvironmentError as error:
+                raise LifecycleError(f"worktree_identity_invalid: {error}") from error
+        else:
+            self._primary_django_port = None
+            try:
+                derived_database = worktree_database_name(self.root)
+            except WorktreeEnvironmentError as error:
+                raise LifecycleError(f"worktree_identity_invalid: {error}") from error
+            if derived_database != expected_database_name:
+                raise LifecycleError("worktree_identity_mismatch: configured database does not belong to this worktree")
         self._lock_path = self.root / ".local" / "survival-mcp-lifecycle.lock"
 
     def status(self) -> dict[str, Any]:
@@ -81,10 +107,22 @@ class ApplicationLifecycle:
 
     def start(self) -> dict[str, Any]:
         with self._operation_lock():
-            if worktree_database_name(self.root) != self.expected_database_name:
+            if (not self._primary_checkout
+                    and worktree_database_name(self.root) != self.expected_database_name):
                 raise LifecycleError("worktree_identity_mismatch: configured database does not belong to this worktree")
             values = self._read_environment(required=True)
             processes = self._read_processes()
+            primary_database_state = None
+            if self._primary_checkout:
+                primary_database_state = self._database_status(values).get("state")
+                if primary_database_state == "identity_mismatch":
+                    raise LifecycleError("database_identity_conflict: primary checkout container does not match its configuration")
+            if (self._primary_checkout and primary_database_state == "running"
+                    and not processes.get("api")):
+                claimed_api = self._claim_primary_api_process(values)
+                if claimed_api is not None:
+                    processes["api"] = claimed_api
+                    self._write_processes(processes)
             self._ensure_no_unmanaged_role("api", processes)
             self._ensure_no_unmanaged_role("dispatcher", processes)
 
@@ -105,25 +143,36 @@ class ApplicationLifecycle:
                 state = self.status()
                 if state["ready"]:
                     return state
-                if (
-                    live_api and not live_dispatcher
-                    and state.get("api", {}).get("ready") is True
-                    and state.get("database", {}).get("state") == "running"
-                ):
-                    self._launch_process("dispatcher", self._expected_command("dispatcher", values))
-                    time.sleep(0.15)
-                    state = self.status()
-                    if state["ready"]:
-                        return state
-                    return {**state, "start_error": "dispatcher_failed_to_start"}
-                return {
-                    **state,
-                    "start_error": "managed_processes_not_ready",
-                    "recovery": "stop_app_then_start_app",
-                }
+                if (self._primary_checkout and live_api and not live_dispatcher
+                        and state.get("api", {}).get("schema") == "migrations_pending"
+                        and state.get("database", {}).get("state") == "running"):
+                    self._stop_process("api", processes["api"])
+                    processes.pop("api", None)
+                    self._write_processes(processes)
+                    live_api = False
+                else:
+                    if (
+                        live_api and not live_dispatcher
+                        and state.get("api", {}).get("ready") is True
+                        and state.get("database", {}).get("state") == "running"
+                    ):
+                        self._launch_process("dispatcher", self._expected_command("dispatcher", values))
+                        time.sleep(0.15)
+                        state = self.status()
+                        if state["ready"]:
+                            return state
+                        return {**state, "start_error": "dispatcher_failed_to_start"}
+                    return {
+                        **state,
+                        "start_error": "managed_processes_not_ready",
+                        "recovery": "stop_app_then_start_app",
+                    }
 
             try:
-                setup_worktree(self.root, quiet=True)
+                if self._primary_checkout:
+                    self._setup_primary_checkout(values)
+                else:
+                    setup_worktree(self.root, quiet=True)
             except (WorktreeEnvironmentError, OSError, subprocess.TimeoutExpired) as error:
                 raise LifecycleError(f"worktree_setup_failed: {error}") from error
             values = self._read_environment(required=True)
@@ -153,6 +202,10 @@ class ApplicationLifecycle:
             manifest = self._read_environment(required=False)
             if manifest is None:
                 return self.status()
+            if self._primary_checkout:
+                database = self._database_status(manifest)
+                if database.get("state") not in {"running", "stopped", "exited", "created"}:
+                    raise LifecycleError("database_identity_conflict: refusing to stop an unverified primary checkout database")
             processes = self._read_processes()
             self._ensure_no_unmanaged_role("api", processes)
             self._ensure_no_unmanaged_role("dispatcher", processes)
@@ -176,6 +229,15 @@ class ApplicationLifecycle:
             return self.status()
 
     def _read_environment(self, *, required: bool) -> dict[str, str] | None:
+        if self._primary_checkout:
+            try:
+                assert self._primary_django_port is not None
+                return verified_primary_checkout_environment(
+                    self.root, expected_database_name=self.expected_database_name,
+                    django_port=self._primary_django_port,
+                )
+            except WorktreeEnvironmentError as error:
+                raise LifecycleError(f"worktree_identity_invalid: {error}") from error
         try:
             values = verified_worktree_environment(self.root)
         except WorktreeEnvironmentError as error:
@@ -188,6 +250,139 @@ class ApplicationLifecycle:
         if self.api_base_url and self.api_base_url.rstrip("/") != expected_url:
             raise LifecycleError("worktree_identity_mismatch: configured API port does not match worktree marker")
         return values
+
+    def _setup_primary_checkout(self, values: dict[str, str]) -> None:
+        database = self._database_status(values)
+        if database.get("state") != "running":
+            started = self._compose(values, "up", "-d", "db")
+            if started.returncode != 0:
+                raise LifecycleError("database_start_failed: primary checkout database could not be started")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                database = self._database_status(values)
+                if database.get("state") == "running":
+                    break
+                if database.get("state") == "identity_mismatch":
+                    raise LifecycleError("database_identity_conflict: primary checkout container does not match its configuration")
+                time.sleep(0.2)
+        if database.get("state") != "running":
+            raise LifecycleError("database_not_ready: primary checkout database did not become healthy")
+        self._verify_primary_database_connection()
+        python = self.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        try:
+            migrated = subprocess.run(
+                [str(python), "manage.py", "migrate", "--noinput"],
+                cwd=self.root,
+                env=worktree_python_environment(self.root),
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise LifecycleError("migration_failed: primary checkout migrations could not complete") from error
+        if migrated.returncode != 0:
+            raise LifecycleError("migration_failed: primary checkout migrations could not complete")
+        self._verify_primary_database_connection()
+
+    def _verify_primary_database_connection(self) -> None:
+        python = self.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        statement = (
+            "from django.db import connection; cursor=connection.cursor(); "
+            "cursor.execute('SELECT DATABASE()'); print(cursor.fetchone()[0])"
+        )
+        try:
+            result = subprocess.run(
+                [str(python), "manage.py", "shell", "-c", statement],
+                cwd=self.root,
+                env=worktree_python_environment(self.root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise LifecycleError("database_identity_conflict: root .env connection could not be verified") from error
+        actual_database = result.stdout.splitlines()[-1].strip() if result.stdout.splitlines() else ""
+        if result.returncode != 0 or actual_database != self.expected_database_name:
+            raise LifecycleError("database_identity_conflict: root .env connection does not match the configured database")
+
+    def _claim_primary_api_process(self, values: dict[str, str]) -> dict[str, Any] | None:
+        """Record the exact pre-existing root API before the one-time managed restart."""
+        expected = self._expected_command("api", values)
+        legacy_command = expected[:-1]
+        leaders = []
+        for process in psutil.process_iter(["pid", "cmdline", "cwd"]):
+            try:
+                if (os.path.normcase(os.path.normpath(process.info.get("cwd") or ""))
+                        != os.path.normcase(os.path.normpath(str(self.root)))):
+                    continue
+                command_line = process.info.get("cmdline") or []
+                if command_line in (expected, legacy_command):
+                    leaders.append(process)
+            except (psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+        if not leaders:
+            return None
+        leader_ids = {process.pid for process in leaders}
+        top_level = []
+        for process in leaders:
+            ancestors = process.parents()
+            if not any(ancestor.pid in leader_ids for ancestor in ancestors):
+                top_level.append(process)
+        if len(top_level) != 1:
+            raise LifecycleError("unmanaged_process_conflict: primary checkout API ownership is ambiguous")
+        leader = top_level[0]
+        try:
+            members = [leader]
+            for child in leader.children(recursive=True):
+                if child.name().casefold() == "conhost.exe":
+                    continue
+                with child.oneshot():
+                    child_cwd = child.cwd()
+                    child_command = child.cmdline()
+                if (os.path.normcase(os.path.normpath(child_cwd))
+                        != os.path.normcase(os.path.normpath(str(self.root)))):
+                    continue
+                if child_command[1:] in (expected[1:], legacy_command[1:]):
+                    if not self._process_executable_matches(
+                            child.exe(), expected[0], role="api", leader=False):
+                        raise LifecycleError(
+                            "unmanaged_process_conflict: primary checkout API descendant uses another interpreter"
+                        )
+                    members.append(child)
+                elif any("runserver" in str(part).lower() for part in child_command):
+                    raise LifecycleError("unmanaged_process_conflict: primary checkout API process tree is ambiguous")
+            member_ids = []
+            for process in members:
+                with process.oneshot():
+                    process_environment = process.environ()
+                    if not primary_database_process_overrides_match(self.root, process_environment):
+                        raise LifecycleError("unmanaged_process_conflict: primary checkout API has conflicting database overrides")
+                    member_ids.append({
+                        "pid": process.pid,
+                        "create_time": process.create_time(),
+                        "executable": process.exe(),
+                        "cwd": process.cwd(),
+                        "command_line": process.cmdline(),
+                    })
+            listeners = [
+                connection for connection in psutil.net_connections(kind="inet")
+                if connection.laddr and connection.laddr.port == int(values["DJANGO_PORT"])
+                and connection.status == psutil.CONN_LISTEN
+            ]
+            recorded_pids = {member["pid"] for member in member_ids}
+            if (not listeners or any(listener.pid not in recorded_pids
+                                     or listener.laddr.ip != "127.0.0.1" for listener in listeners)):
+                raise LifecycleError("unmanaged_process_conflict: primary checkout API listener ownership is unverified")
+        except LifecycleError:
+            raise
+        except (psutil.Error, OSError, TypeError, ValueError) as error:
+            raise LifecycleError("unmanaged_process_conflict: primary checkout API identity is unavailable") from error
+        identity = {"role": "api", **member_ids[0], "members": member_ids}
+        if self._process_tree_state("api", identity) != "running":
+            raise LifecycleError("unmanaged_process_conflict: primary checkout API process tree changed during verification")
+        return identity
 
     def _read_processes(self) -> dict[str, dict[str, Any]]:
         path = self.root / PROCESS_FILE
@@ -225,17 +420,20 @@ class ApplicationLifecycle:
             return "mismatch"
         try:
             values = self._read_environment(required=True)
-            if identity.get("role") != role or identity.get("command_line") != self._expected_command(role, values):
+            expected_command = self._expected_command(role, values)
+            if (identity.get("role") != role
+                    or not self._command_matches(role, identity.get("command_line"),
+                                                 expected_command, leader=True)):
                 return "mismatch"
             members = identity.get("members")
             if (not isinstance(members, list) or not members
                     or not isinstance(members[0], dict)
                     or members[0].get("pid") != identity.get("pid")):
                 return "mismatch"
-            expected_command = self._expected_command(role, values)
             states = []
             for index, member in enumerate(members):
-                states.append(self._member_state(member, expected_command, leader=index == 0))
+                states.append(self._member_state(member, expected_command, leader=index == 0,
+                                                 role=role))
             if "mismatch" in states:
                 return "mismatch"
             live_pids = {
@@ -244,7 +442,21 @@ class ApplicationLifecycle:
             }
             if states[0] == "matching":
                 leader = psutil.Process(int(identity["pid"]))
-                actual_pids = {process.pid for process in leader.children(recursive=True)} | {leader.pid}
+                actual_pids = {leader.pid}
+                for process in leader.children(recursive=True):
+                    if process.name().casefold() == "conhost.exe":
+                        continue
+                    with process.oneshot():
+                        command_line = process.cmdline()
+                        process_cwd = process.cwd()
+                    if (os.path.normcase(os.path.normpath(process_cwd))
+                            != os.path.normcase(os.path.normpath(str(self.root)))):
+                        continue
+                    service_token = "runserver" if role == "api" else "run_runtime_worker"
+                    if any(service_token in str(part).lower() for part in command_line):
+                        if not self._command_matches(role, command_line, expected_command, leader=False):
+                            return "mismatch"
+                        actual_pids.add(process.pid)
                 if actual_pids != live_pids:
                     return "mismatch"
             if not live_pids:
@@ -254,16 +466,20 @@ class ApplicationLifecycle:
             return "mismatch"
 
     def _member_state(self, member: dict[str, Any], expected_command: list[str],
-                      *, leader: bool) -> str:
+                      *, leader: bool, role: str) -> str:
         try:
             process = psutil.Process(int(member["pid"]))
             with process.oneshot():
                 command_line = process.cmdline()
-                command_valid = (command_line == expected_command if leader
-                                 else command_line[1:] == expected_command[1:])
+                command_valid = self._command_matches(
+                    role, command_line, expected_command, leader=leader,
+                )
                 matching = (
                     abs(process.create_time() - float(member["create_time"])) < 0.01
                     and os.path.normcase(process.exe()) == os.path.normcase(member["executable"])
+                    and self._process_executable_matches(
+                        process.exe(), expected_command[0], role=role, leader=leader,
+                    )
                     and os.path.normcase(process.cwd()) == os.path.normcase(member["cwd"])
                     and command_valid
                 )
@@ -272,6 +488,50 @@ class ApplicationLifecycle:
             return "absent"
         except (psutil.Error, KeyError, TypeError, ValueError, OSError, IndexError):
             return "mismatch"
+
+    def _process_executable_matches(self, actual: str, expected: str,
+                                    *, role: str, leader: bool) -> bool:
+        allowed = {os.path.normcase(os.path.normpath(expected))}
+        if self._primary_checkout and not leader:
+            base_executable = self._verified_primary_base_executable(expected)
+            if base_executable:
+                allowed.add(os.path.normcase(os.path.normpath(base_executable)))
+        return os.path.normcase(os.path.normpath(actual)) in allowed
+
+    def _verified_primary_base_executable(self, expected: str) -> str | None:
+        if os.path.normcase(os.path.normpath(sys.executable)) != os.path.normcase(
+                os.path.normpath(expected)):
+            return None
+        config_path = self.root / ".venv" / "pyvenv.cfg"
+        try:
+            configured = None
+            for line in config_path.read_text(encoding="utf-8").splitlines():
+                key, separator, value = line.partition("=")
+                if separator and key.strip().casefold() == "executable":
+                    configured = value.strip().strip('"')
+                    break
+        except (OSError, UnicodeError):
+            return None
+        runtime_base = getattr(sys, "_base_executable", None)
+        if (not configured or not runtime_base
+                or os.path.normcase(os.path.normpath(configured))
+                != os.path.normcase(os.path.normpath(runtime_base))):
+            return None
+        return configured
+
+    def _command_matches(self, role: str, command_line: Any,
+                         expected_command: list[str], *, leader: bool) -> bool:
+        variants = [expected_command]
+        if (self._primary_checkout and role == "api" and expected_command
+                and expected_command[-1] == "--noreload"):
+            variants.append(expected_command[:-1])
+        if not isinstance(command_line, list):
+            return False
+        return any(
+            command_line == candidate if leader
+            else len(command_line) > 1 and command_line[1:] == candidate[1:]
+            for candidate in variants
+        )
 
     def _process_status(self, role: str, processes: dict[str, dict[str, Any]]) -> dict[str, Any]:
         identity = processes.get(role)
@@ -342,7 +602,8 @@ class ApplicationLifecycle:
             values = self._read_environment(required=True)
             expected_command = self._expected_command(role, values)
             for index, member in enumerate(identity.get("members", [])):
-                if self._member_state(member, expected_command, leader=index == 0) == "matching":
+                if self._member_state(member, expected_command, leader=index == 0,
+                                      role=role) == "matching":
                     owned_pids.add(int(member["pid"]))
         expected_token = "runserver" if role == "api" else "run_runtime_worker"
         for process in psutil.process_iter(["pid", "cmdline", "cwd"]):
@@ -441,6 +702,8 @@ class ApplicationLifecycle:
         container_id = result.stdout.strip()
         if not container_id:
             return {"state": "stopped"}
+        if self._primary_checkout and not self._primary_container_matches(container_id, values):
+            return {"state": "identity_mismatch", "error": "compose_container_identity_mismatch"}
         try:
             inspect = subprocess.run(
                 ["docker", "inspect", "--format",
@@ -456,6 +719,39 @@ class ApplicationLifecycle:
         return {"state": "running" if state == "running" and health == "healthy" else
                 "starting" if state == "running" else state, "health": health}
 
+    def _primary_container_matches(self, container_id: str, values: dict[str, str]) -> bool:
+        try:
+            inspected = subprocess.run(
+                ["docker", "inspect", "--format",
+                 "{{json .Config.Labels}}|{{json .NetworkSettings.Ports}}", container_id],
+                cwd=self.root, capture_output=True, text=True, timeout=10, check=False,
+            )
+            if inspected.returncode != 0:
+                return False
+            labels_json, ports_json = inspected.stdout.strip().split("|", maxsplit=1)
+            labels = json.loads(labels_json)
+            ports = json.loads(ports_json)
+            config_files = [part.strip() for part in
+                            labels.get("com.docker.compose.project.config_files", "").split(",")]
+            expected_compose = os.path.normcase(os.path.normpath(str(self.root / "compose.yaml")))
+            actual_compose = [os.path.normcase(os.path.normpath(path)) for path in config_files]
+            actual_working_dir = os.path.normcase(os.path.normpath(
+                labels.get("com.docker.compose.project.working_dir", "")
+            ))
+            bindings = ports.get("3306/tcp") or []
+            return (
+                labels.get("com.docker.compose.project") == values["COMPOSE_PROJECT_NAME"]
+                and labels.get("com.docker.compose.service") == "db"
+                and actual_compose == [expected_compose]
+                and actual_working_dir == os.path.normcase(os.path.normpath(str(self.root)))
+                and len(bindings) == 1
+                and bindings[0].get("HostIp") == "127.0.0.1"
+                and bindings[0].get("HostPort") == values["DB_PORT"]
+            )
+        except (OSError, subprocess.TimeoutExpired, KeyError, TypeError,
+                ValueError, json.JSONDecodeError):
+            return False
+
     def _compose(self, values: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["docker", "compose", "--project-name", values["COMPOSE_PROJECT_NAME"],
@@ -470,7 +766,8 @@ class ApplicationLifecycle:
         expected_command = self._expected_command(role, values)
         for member_identity in reversed(identity["members"]):
             is_leader = member_identity["pid"] == identity["pid"]
-            state = self._member_state(member_identity, expected_command, leader=is_leader)
+            state = self._member_state(member_identity, expected_command, leader=is_leader,
+                                       role=role)
             if state == "absent":
                 continue
             if state != "matching":
@@ -482,7 +779,8 @@ class ApplicationLifecycle:
             except psutil.NoSuchProcess:
                 continue
             except psutil.TimeoutExpired:
-                state = self._member_state(member_identity, expected_command, leader=is_leader)
+                state = self._member_state(member_identity, expected_command, leader=is_leader,
+                                           role=role)
                 if state == "absent":
                     continue
                 if state != "matching":
@@ -497,6 +795,7 @@ class ApplicationLifecycle:
                 member_identity,
                 expected_command,
                 leader=member_identity["pid"] == identity["pid"],
+                role=role,
             ) != "absent"
             for member_identity in identity["members"]
         ):

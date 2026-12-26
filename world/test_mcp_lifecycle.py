@@ -1,10 +1,13 @@
 """Lifecycle control contracts that do not require starting local services."""
 
 from pathlib import Path
+import json
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import nullcontext
 
 from django.test import SimpleTestCase
 
@@ -21,11 +24,316 @@ class ApplicationLifecycleLockTests(SimpleTestCase):
                 self.assertTrue(lifecycle._lock_path.exists())
 
 
+class ApplicationLifecyclePrimaryCheckoutTests(SimpleTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.lifecycle = ApplicationLifecycle.__new__(ApplicationLifecycle)
+        self.lifecycle.root = Path("Z:/survival-simulator")
+        self.lifecycle.expected_database_name = "survival_simulator_local"
+        self.lifecycle.api_base_url = "http://127.0.0.1:8011"
+        self.lifecycle._primary_checkout = True
+        self.lifecycle._primary_django_port = 8011
+        self.lifecycle._lock_path = Path(directory.name) / "lifecycle.lock"
+
+    def test_primary_checkout_constructor_uses_root_environment_without_derived_worktree_identity(self):
+        with patch("world.mcp.lifecycle.is_primary_checkout_root", return_value=True), \
+             patch("world.mcp.lifecycle.verified_primary_checkout_environment", return_value={
+                 "DB_NAME": "survival_simulator_local",
+                 "DB_PORT": "33337",
+                 "DJANGO_PORT": "8011",
+                 "COMPOSE_PROJECT_NAME": "survival-simulator",
+             }) as verify, \
+             patch("world.mcp.lifecycle.worktree_database_name",
+                   side_effect=AssertionError("root target must not use a generated identity")):
+            lifecycle = ApplicationLifecycle(
+                Path("Z:/survival-simulator"), "survival_simulator_local",
+                "http://127.0.0.1:8011",
+            )
+
+        self.assertTrue(lifecycle._primary_checkout)
+        self.assertEqual(lifecycle._primary_django_port, 8011)
+        verify.assert_called_once_with(
+            Path("Z:/survival-simulator"),
+            expected_database_name="survival_simulator_local", django_port=8011,
+        )
+
+    def test_primary_checkout_container_mismatch_is_reported_before_database_state(self):
+        values = {
+            "DB_NAME": "survival_simulator_local", "DB_PORT": "33337",
+            "DJANGO_PORT": "8011", "COMPOSE_PROJECT_NAME": "survival-simulator",
+        }
+        for field, wrong in (
+            ("com.docker.compose.project", "another-project"),
+            ("com.docker.compose.service", "web"),
+            ("com.docker.compose.project.config_files", "Z:\\other\\compose.yaml"),
+            ("com.docker.compose.project.working_dir", "Z:\\other"),
+        ):
+            with self.subTest(field=field):
+                labels = {
+                    "com.docker.compose.project": "survival-simulator",
+                    "com.docker.compose.service": "db",
+                    "com.docker.compose.project.config_files": "Z:\\survival-simulator\\compose.yaml",
+                    "com.docker.compose.project.working_dir": "Z:\\survival-simulator",
+                }
+                labels[field] = wrong
+                inspection = SimpleNamespace(
+                    returncode=0,
+                    stdout=f'{json.dumps(labels)}|{{"3306/tcp": [{{"HostIp": "127.0.0.1", "HostPort": "33337"}}]}}',
+                )
+                with patch.object(self.lifecycle, "_compose", return_value=subprocess.CompletedProcess(
+                        args=[], returncode=0, stdout="container-id\n", stderr="")), \
+                     patch("world.mcp.lifecycle.subprocess.run", return_value=inspection) as run:
+                    status = self.lifecycle._database_status(values)
+
+                self.assertEqual(status, {
+                    "state": "identity_mismatch", "error": "compose_container_identity_mismatch",
+                })
+                run.assert_called_once()
+
+        correct_labels = {
+            "com.docker.compose.project": "survival-simulator",
+            "com.docker.compose.service": "db",
+            "com.docker.compose.project.config_files": "Z:\\survival-simulator\\compose.yaml",
+            "com.docker.compose.project.working_dir": "Z:\\survival-simulator",
+        }
+        wrong_port = SimpleNamespace(
+            returncode=0,
+            stdout=f'{json.dumps(correct_labels)}|'
+                   f'{json.dumps({"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "33336"}]})}',
+        )
+        with patch.object(self.lifecycle, "_compose", return_value=subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="container-id\n", stderr="")), \
+             patch("world.mcp.lifecycle.subprocess.run", return_value=wrong_port):
+            status = self.lifecycle._database_status(values)
+        self.assertEqual(status["state"], "identity_mismatch")
+
+    def test_root_database_identity_requires_select_database_to_match(self):
+        result = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="other_database\n", stderr="",
+        )
+        with patch("world.mcp.lifecycle.worktree_python_environment", return_value={}), \
+             patch("world.mcp.lifecycle.subprocess.run", return_value=result) as run:
+            with self.assertRaisesRegex(LifecycleError, "root .env connection does not match"):
+                self.lifecycle._verify_primary_database_connection()
+
+        command = run.call_args.args[0]
+        self.assertIn("SELECT DATABASE()", command[-1])
+
+    def test_root_api_claim_rejects_database_override_without_exposing_secret(self):
+        private_override = "never-print-this-password"
+        process = SimpleNamespace(
+            pid=1000,
+            info={"cwd": str(self.lifecycle.root), "cmdline": [
+                "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
+                "127.0.0.1:8011",
+            ]},
+            parents=lambda: [],
+            children=lambda recursive=True: [],
+            oneshot=nullcontext,
+            environ=lambda: {"DB_PASSWORD": private_override},
+            create_time=lambda: 100.0,
+            exe=lambda: "Z:/survival-simulator/.venv/Scripts/python.exe",
+            cwd=lambda: str(self.lifecycle.root),
+            cmdline=lambda: [
+                "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
+                "127.0.0.1:8011",
+            ],
+        )
+        with patch.object(self.lifecycle, "_expected_command", return_value=[
+                 "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
+                 "127.0.0.1:8011", "--noreload",
+             ]), \
+             patch("world.mcp.lifecycle.psutil.process_iter", return_value=[process]), \
+             patch("world.mcp.lifecycle.primary_database_process_overrides_match",
+                   return_value=False):
+            with self.assertRaisesRegex(LifecycleError, "conflicting database overrides") as raised:
+                self.lifecycle._claim_primary_api_process({"DJANGO_PORT": "8011"})
+
+        self.assertNotIn(private_override, str(raised.exception))
+
+    def test_root_api_claim_records_exact_legacy_listener_process_identity(self):
+        command = [
+            "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
+            "127.0.0.1:8011",
+        ]
+        process = SimpleNamespace(
+            pid=1000,
+            info={"cwd": str(self.lifecycle.root), "cmdline": command},
+            parents=lambda: [],
+            children=lambda recursive=True: [],
+            oneshot=nullcontext,
+            environ=lambda: {},
+            create_time=lambda: 100.0,
+            exe=lambda: command[0],
+            cwd=lambda: str(self.lifecycle.root),
+            cmdline=lambda: command,
+        )
+        listener = SimpleNamespace(
+            pid=1000, laddr=SimpleNamespace(ip="127.0.0.1", port=8011),
+            status="LISTEN",
+        )
+        with patch.object(self.lifecycle, "_expected_command", return_value=[*command, "--noreload"]), \
+             patch.object(self.lifecycle, "_process_tree_state", return_value="running"), \
+             patch("world.mcp.lifecycle.psutil.process_iter", return_value=[process]), \
+             patch("world.mcp.lifecycle.psutil.net_connections", return_value=[listener]), \
+             patch("world.mcp.lifecycle.primary_database_process_overrides_match",
+                   return_value=True):
+            identity = self.lifecycle._claim_primary_api_process({"DJANGO_PORT": "8011"})
+
+        self.assertEqual(identity["pid"], 1000)
+        self.assertEqual(identity["members"][0]["command_line"], command)
+        self.assertEqual(identity["members"][0]["create_time"], 100.0)
+
+    def test_root_api_claim_rejects_matching_descendant_from_another_interpreter(self):
+        command = [
+            "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
+            "127.0.0.1:8011",
+        ]
+        leader = SimpleNamespace(
+            pid=1000,
+            info={"cwd": str(self.lifecycle.root), "cmdline": command},
+            parents=lambda: [],
+            children=lambda recursive=True: [child],
+            oneshot=nullcontext,
+            environ=lambda: {},
+            create_time=lambda: 100.0,
+            exe=lambda: command[0],
+            cwd=lambda: str(self.lifecycle.root),
+            cmdline=lambda: command,
+        )
+        child = SimpleNamespace(
+            pid=1001,
+            name=lambda: "python.exe",
+            oneshot=nullcontext,
+            cwd=lambda: str(self.lifecycle.root),
+            cmdline=lambda: ["C:/Unrelated/python.exe", *command[1:]],
+            exe=lambda: "C:/Unrelated/python.exe",
+        )
+        with patch.object(self.lifecycle, "_expected_command", return_value=[*command, "--noreload"]), \
+             patch("world.mcp.lifecycle.psutil.process_iter", return_value=[leader]), \
+             patch("world.mcp.lifecycle.primary_database_process_overrides_match", return_value=True):
+            with self.assertRaisesRegex(LifecycleError, "uses another interpreter"):
+                self.lifecycle._claim_primary_api_process({"DJANGO_PORT": "8011"})
+
+    def test_root_api_claim_accepts_exact_base_interpreter_for_autoreloader_descendant(self):
+        base_executable = sys._base_executable
+        command = [
+            "Z:/survival-simulator/.venv/Scripts/python.exe", "manage.py", "runserver",
+            "127.0.0.1:8011",
+        ]
+        leader = SimpleNamespace(
+            pid=1000, info={"cwd": str(self.lifecycle.root), "cmdline": command},
+            parents=lambda: [], children=lambda recursive=True: [child],
+            oneshot=nullcontext, environ=lambda: {}, create_time=lambda: 100.0,
+            exe=lambda: command[0], cwd=lambda: str(self.lifecycle.root), cmdline=lambda: command,
+        )
+        child = SimpleNamespace(
+            pid=1001, name=lambda: "python.exe", oneshot=nullcontext,
+            cwd=lambda: str(self.lifecycle.root),
+            cmdline=lambda: [base_executable, *command[1:]],
+            exe=lambda: base_executable, environ=lambda: {},
+            create_time=lambda: 101.0,
+        )
+        listener = SimpleNamespace(
+            pid=1001, laddr=SimpleNamespace(ip="127.0.0.1", port=8011), status="LISTEN",
+        )
+        with patch.object(self.lifecycle, "_expected_command", return_value=[*command, "--noreload"]), \
+             patch.object(self.lifecycle, "_process_tree_state", return_value="running"), \
+             patch("world.mcp.lifecycle.sys._base_executable", base_executable), \
+             patch("world.mcp.lifecycle.psutil.process_iter", return_value=[leader]), \
+             patch("world.mcp.lifecycle.psutil.net_connections", return_value=[listener]), \
+             patch("world.mcp.lifecycle.primary_database_process_overrides_match", return_value=True):
+            identity = self.lifecycle._claim_primary_api_process({"DJANGO_PORT": "8011"})
+
+        self.assertEqual([member["pid"] for member in identity["members"]], [1000, 1001])
+
+    def test_primary_dispatcher_process_identity_accepts_venv_base_interpreter_child(self):
+        with patch("world.mcp.lifecycle.sys._base_executable", sys._base_executable):
+            self.assertTrue(self.lifecycle._process_executable_matches(
+                sys._base_executable, "Z:/survival-simulator/.venv/Scripts/python.exe",
+                role="dispatcher", leader=False,
+            ))
+
+    def test_primary_descendant_base_interpreter_requires_root_venv_runtime(self):
+        expected = str(self.lifecycle.root / ".venv" / "Scripts" / "python.exe")
+        with patch("world.mcp.lifecycle.sys.executable", "C:/OtherVenv/python.exe"), \
+             patch("world.mcp.lifecycle.sys._base_executable", sys._base_executable):
+            self.assertFalse(self.lifecycle._process_executable_matches(
+                sys._base_executable, expected, role="dispatcher", leader=False,
+            ))
+            self.assertFalse(self.lifecycle._process_executable_matches(
+                "C:/Unrelated/python.exe", "Z:/survival-simulator/.venv/Scripts/python.exe",
+                role="dispatcher", leader=False,
+            ))
+
+    def test_root_start_stops_stale_api_before_migrating_and_launching_services(self):
+        legacy_api = {
+            "role": "api", "pid": 1000,
+            "command_line": ["Z:/survival-simulator/.venv/Scripts/python.exe",
+                             "manage.py", "runserver", "127.0.0.1:8011"],
+            "members": [{"pid": 1000}],
+        }
+        registry = {"api": legacy_api}
+        events = []
+        statuses = iter((
+            {"worktree_root": str(self.lifecycle.root), "database": {"state": "running"},
+             "api": {"state": "running", "ready": False,
+                     "schema": "migrations_pending"},
+             "dispatcher": {"state": "stopped"}, "ready": False},
+            {"worktree_root": str(self.lifecycle.root), "database": {"state": "running"},
+             "api": {"state": "running", "ready": True, "schema": "current"},
+             "dispatcher": {"state": "running"}, "ready": True},
+        ))
+
+        def read_processes():
+            return dict(registry)
+
+        def write_processes(processes):
+            registry.clear()
+            registry.update(processes)
+
+        def launch(role, command):
+            events.append(f"launch:{role}")
+            registry[role] = {
+                "role": role, "pid": 1000 if role == "api" else 1001,
+                "command_line": command, "members": [{"pid": 1000 if role == "api" else 1001}],
+            }
+
+        values = {
+            "DB_NAME": "survival_simulator_local", "DB_PORT": "33337",
+            "DJANGO_PORT": "8011", "COMPOSE_PROJECT_NAME": "survival-simulator",
+        }
+        with patch.object(self.lifecycle, "_read_environment", return_value=values), \
+             patch.object(self.lifecycle, "_read_processes", side_effect=read_processes), \
+             patch.object(self.lifecycle, "_write_processes", side_effect=write_processes), \
+             patch.object(self.lifecycle, "_database_status", return_value={"state": "running"}), \
+             patch.object(self.lifecycle, "_ensure_no_unmanaged_role"), \
+             patch.object(self.lifecycle, "_process_tree_state",
+                          side_effect=lambda _role, identity: "running" if identity else "absent"), \
+             patch.object(self.lifecycle, "_stop_process",
+                          side_effect=lambda role, _identity: events.append(f"stop:{role}")), \
+             patch.object(self.lifecycle, "_setup_primary_checkout",
+                          side_effect=lambda _values: events.append("migrate")), \
+             patch.object(self.lifecycle, "_launch_process", side_effect=launch), \
+             patch.object(self.lifecycle, "_wait_for_api"), \
+             patch.object(self.lifecycle, "_process_status",
+                          return_value={"state": "running", "pid": 1001}), \
+             patch.object(self.lifecycle, "status", side_effect=lambda: next(statuses)), \
+             patch("world.mcp.lifecycle.time.sleep"):
+            result = self.lifecycle.start()
+
+        self.assertTrue(result["ready"])
+        self.assertEqual(events, ["stop:api", "migrate", "launch:api", "launch:dispatcher"])
+
+
 class ApplicationLifecycleOwnershipTests(SimpleTestCase):
     def setUp(self):
         self.lifecycle = ApplicationLifecycle.__new__(ApplicationLifecycle)
         self.lifecycle.root = Path("Z:/owned/worktree")
         self.lifecycle.expected_database_name = "owned_database"
+        self.lifecycle._primary_checkout = False
+        self.lifecycle._primary_django_port = None
 
     def test_absent_saved_process_does_not_hide_new_unmanaged_service(self):
         process = SimpleNamespace(info={
@@ -116,6 +424,8 @@ class ApplicationLifecycleControlTests(SimpleTestCase):
         self.lifecycle = ApplicationLifecycle.__new__(ApplicationLifecycle)
         self.lifecycle.root = Path(directory.name).resolve()
         self.lifecycle.expected_database_name = "owned_database"
+        self.lifecycle._primary_checkout = False
+        self.lifecycle._primary_django_port = None
         self.lifecycle._lock_path = self.lifecycle.root / ".local" / "lifecycle.lock"
 
     def _patch_environment(self):
