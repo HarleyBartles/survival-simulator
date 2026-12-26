@@ -7151,6 +7151,27 @@ class V3McpResolveChoiceDispatchTests(TestCase):
         self.assertEqual(command.error_code, "stale_cook_choice")
         self.assertFalse(V3HousekeepingVisit.objects.filter(run=self.run).exists())
 
+    def test_generic_resolve_dispatches_current_frozen_cook_choice_before_housekeeping(self):
+        from unittest.mock import patch
+
+        from world.v3.choices import freeze_cook_choice, next_choice_available
+
+        cook = self.run.people.filter(job_code="cook").order_by("code").first()
+        choice = freeze_cook_choice(self.run.pk, cook.pk)
+        self._answer_housekeeper_choice()
+        self._move_all_cooks_out_of_kitchen()
+        self.assertEqual(choice.status, V3ChoiceRequest.Status.FROZEN)
+        self.assertTrue(next_choice_available(Run.objects.get(pk=self.run.pk)))
+
+        result = {"owner": "cook"}
+        with patch("world.v3.worker.resolve_cook_one", return_value=(None, result)) as resolve_cook:
+            command = self._run_generic_resolve_command("resolve-frozen-cook-before-housekeeping")
+
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(command.result, result)
+        resolve_cook.assert_called_once()
+        self.assertFalse(V3HousekeepingVisit.objects.filter(run=self.run).exists())
+
 
 class V3IndependentWorkerConnectionTests(TransactionTestCase):
     def test_independent_choice_writer_invalidates_speculative_advance_before_commit(self):
