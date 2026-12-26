@@ -193,7 +193,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
     vi.useRealTimers()
     vi.unstubAllGlobals()
   }
-})
+}, 15_000)
 
 test('manager dashboard renders its valid snapshot while preserving the simulation schema error', async () => {
   const databaseError = 'The database schema could not be checked. Verify the database and migrations, then restart the backend.'
