@@ -1176,6 +1176,27 @@ components:
         needs: { type: object, additionalProperties: { type: number } }
         meal_history: { type: array, items: { type: object, additionalProperties: true } }
         reception_service_history: { type: array, items: { type: object, additionalProperties: true } }
+        meal_schedule_communications:
+          type: array
+          items:
+            type: object
+            required: [sender_code, sender_name, recipient_code, communicated_at, source_event_sequence, meal_service_windows]
+            properties:
+              sender_code: { type: string }
+              sender_name: { type: string }
+              recipient_code: { type: string }
+              communicated_at: { type: integer, minimum: 0 }
+              source_event_sequence: { type: integer, minimum: 1 }
+              meal_service_windows:
+                type: object
+                additionalProperties:
+                  type: object
+                  required: [start_seconds, end_seconds]
+                  properties:
+                    start_seconds: { type: integer, minimum: 0 }
+                    end_seconds: { type: integer, minimum: 0 }
+                  additionalProperties: false
+            additionalProperties: false
         guest_check_in:
           oneOf:
             - { type: 'null' }
