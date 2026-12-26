@@ -9,6 +9,7 @@ from world.models import (
     V3HousekeepingVisit,
     V3RestaurantOrder,
     V3WaterJourney,
+    V3RecreationEpisode,
     RunRuntimeLease,
 )
 from world.scenarios.manifest import (
@@ -55,6 +56,18 @@ def serialize_run(run):
             status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
         ).select_related("source_location")
     }
+    active_recreation = {
+        episode.person_id: episode
+        for episode in run.v3_recreation_episodes.filter(
+            status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                        V3RecreationEpisode.Status.WATCHING),
+        ).select_related("room")
+    }
+    latest_recreation = {}
+    for episode in run.v3_recreation_episodes.filter(
+            status=V3RecreationEpisode.Status.COMPLETE,
+    ).select_related("room").order_by("person_id", "-completed_at", "-pk"):
+        latest_recreation.setdefault(episode.person_id, episode)
     latest_water_outcomes = {}
     for journey in run.v3_water_journeys.filter(
             status__in=(V3WaterJourney.Status.ARRIVED,
@@ -153,6 +166,23 @@ def serialize_run(run):
                 "status": latest_water.status,
                 "source_location_code": latest_water.source_location.code,
                 "completed_at": latest_water.completed_at,
+            }
+        recreation = active_recreation.get(person.pk)
+        if recreation is not None:
+            deadline = recreation.arrival_due_at or recreation.watch_due_at
+            item["recreation_episode"] = {
+                "id": recreation.pk, "status": recreation.status,
+                "room_code": recreation.room.code,
+                "deadline_at": deadline,
+                "remaining_seconds": (max(0, deadline - run.simulation_time)
+                                      if deadline is not None else 0),
+            }
+        latest_tv = latest_recreation.get(person.pk)
+        if latest_tv is not None:
+            item["latest_recreation_outcome"] = {
+                "episode_id": latest_tv.pk, "activity_code": "watch_tv",
+                "room_code": latest_tv.room.code,
+                "completed_at": latest_tv.completed_at,
             }
         visit = active_visits.get(person.pk)
         occupant_visit = guest_cleaning_visits.get(person.pk)

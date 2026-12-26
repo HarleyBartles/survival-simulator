@@ -12,7 +12,7 @@ from world.codex import DecisionPacket
 from world.decision import DecisionError
 from world.models import (
     ProviderInvocation, ProviderSubmission, Run, V3ChoiceRequest, V3HousekeepingVisit,
-    V3PersonBelief, V3SleepEpisode, WorldEvent,
+    V3PersonBelief, V3SleepEpisode, V3RecreationEpisode, WorldEvent,
 )
 from world.provider_attempt_history import (
     ProviderAttemptHistoryError, ProviderAttemptRecorder, claim_choice_invocation_locked,
@@ -208,6 +208,13 @@ def _recent_history(choice):
                         'Your nap ended at its time limit.' if wake_reason == 'nap_cap' else
                         'You woke refreshed from a nap.'
                     )
+            if experienced_outcome is None:
+                recreation = V3RecreationEpisode.objects.filter(
+                    choice_id=previous.pk,
+                    status=V3RecreationEpisode.Status.COMPLETE,
+                ).values_list("completed_at", flat=True).first()
+                if recreation is not None:
+                    experienced_outcome = "You watched TV in your assigned room and felt some recreation relief."
             if experienced_outcome is None:
                 accepted = WorldEvent.objects.filter(
                     run_id=choice.run_id, person_id=choice.person_id,

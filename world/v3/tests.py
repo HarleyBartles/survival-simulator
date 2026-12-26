@@ -18,6 +18,7 @@ from world.models import (
     V3HousekeepingEntryResponse, V3SleepEpisode,
     V3GuestCheckIn, V3GuestCheckInDeferral, V3HousekeepingObligation, V3HousekeepingVisit,
     V3RestaurantOrder, V3WaterJourney,
+    V3RecreationEpisode,
     WorldEvent,
 )
 from world.knowledge import EvidenceKind, EvidenceSubjectKind
@@ -261,13 +262,13 @@ class V3RunCreationTests(TestCase):
         self.assertIn("pressure_deferral", kinds)
         self.assertTrue(any(option_id.startswith("accept-checkin:") for option_id in ids))
 
-    def test_default_definition_ten_persists_versioned_daily_meal_windows_and_volunteer_ruleset(self):
+    def test_default_definition_eleven_preserves_versioned_daily_meal_windows_and_volunteer_ruleset(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "10")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v8")
+        self.assertEqual(run.scenario_manifest["definition_version"], "11")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v9")
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
@@ -381,12 +382,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_ten_persists_staggered_solo_arrivals(self):
+    def test_default_definition_eleven_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "10")
+        self.assertEqual(run.scenario_manifest["definition_version"], "11")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -404,17 +405,17 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v10"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v11"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_ten_keeps_single_guest_in_house(self):
+    def test_default_definition_eleven_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "10")
+        self.assertEqual(run.scenario_manifest["definition_version"], "11")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
@@ -465,7 +466,8 @@ class V3RunCreationTests(TestCase):
         guest = run.people.get(code="guest-003")
         guest.hunger = guest.hunger_tolerance
         guest.fatigue = 0
-        guest.save(update_fields=["hunger", "fatigue"])
+        guest.recreation = Decimal("0")
+        guest.save(update_fields=["hunger", "fatigue", "recreation"])
         choice = freeze_guest_choice(run.pk, guest.pk)
         packet = DecisionPacket.model_validate(choice.packet)
         own_fact = next(item for item in packet.known_evidence
@@ -513,6 +515,7 @@ class V3RunCreationTests(TestCase):
 
         run = _create_run(
             HotelStart("first_hotel", 64_800, 4, 4, 1), HotelSettings(seed=827),
+            scenario_definition_version="10",
         )
         owner = uuid4()
         generation = acquire_run_lease(run.pk, owner)
@@ -835,7 +838,7 @@ class V3RunCreationTests(TestCase):
         from world.v3.worker import advance_one
 
         run = _create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
-                          HotelSettings(seed=8061))
+                          HotelSettings(seed=8061), scenario_definition_version="10")
         owner = uuid4()
         generation = acquire_run_lease(run.pk, owner)
         try:
@@ -1201,7 +1204,7 @@ class V3RunCreationTests(TestCase):
         from world.v3.worker import advance_one, resolve_receptionist_one
 
         run = _create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
-                          HotelSettings(seed=799))
+                          HotelSettings(seed=799), scenario_definition_version="10")
         second_arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-002")
         second_arrival.due_at = run.v3_scheduled_guest_arrivals.get(
             guest_code="guest-001",
@@ -2200,6 +2203,7 @@ class V3WaterJourneyTests(TransactionTestCase):
         guest.save(update_fields=["hunger"])
         with self.assertRaisesMessage(DecisionError, "no current restaurant journey choice"):
             freeze_guest_choice(run.pk, guest.pk)
+
         from world.v3.projections import serialize_run
         projected = next(item for item in serialize_run(run)["people"]
                          if item["code"] == guest.code)
@@ -3178,7 +3182,8 @@ class V3WaterJourneyTests(TransactionTestCase):
                           HotelSettings(seed=2905))
         guest = run.people.get(code="guest-003")
         guest.hunger = guest.hunger_tolerance
-        guest.save(update_fields=["hunger"])
+        guest.recreation = Decimal("0")
+        guest.save(update_fields=["hunger", "recreation"])
         packet = DecisionPacket.model_validate(freeze_guest_choice(run.pk, guest.pk).packet)
         schedule_fact = next(item for item in packet.known_evidence
                              if item.predicate == "meal_service_schedule")
@@ -4316,14 +4321,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "10",
+            "definition_version": "11",
         })
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v8")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v9")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 13)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
@@ -5615,6 +5620,7 @@ class V3RestaurantTests(TestCase):
 
         run = _create_run(
             HotelStart("first_hotel", 79_100, 12, 4, 1), HotelSettings(seed=8281),
+            scenario_definition_version="5",
         )
         guests = [run.people.get(code=code) for code in ("guest-003", "guest-004")]
         choices = [V3ChoiceRequest.objects.create(
@@ -7755,3 +7761,282 @@ class V3IndependentWorkerConnectionTests(TransactionTestCase):
             owner.close()
 
         self.assertFalse(snapshot_is_current)
+
+
+class V3GuestTVRecreationTests(TransactionTestCase):
+    def _run_with_tv_due(self):
+        run = create_run(
+            HotelStart("first_hotel", 70_000, 1, 4, 1),
+            HotelSettings(seed=881_117), scenario_definition_version="11",
+        )
+        run.v3_housekeeping_obligations.update(
+            status=V3HousekeepingObligation.Status.COMPLETED,
+            completed_at=run.simulation_time,
+        )
+        return run, run.people.get(code="guest-001")
+
+    def test_definition_11_offers_voluntary_tv_and_wait_then_applies_relief_once_after_recovery(self):
+        from world.v3.choices import apply_guest_choice
+
+        run, guest = self._run_with_tv_due()
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v9")
+        self.assertEqual(run.scenario_manifest["definition_version"], "11")
+        self.assertEqual(guest.recreation, Decimal("0.45"))
+        from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
+        self.assertTrue(run_supports_first_hotel_guest_tv_recreation(run))
+        self.assertIn("watch_tv", guest.v3_room_assignment.room.activities)
+        self.assertFalse(run.v3_recreation_episodes.exists())
+        self.assertFalse(run.v3_restaurant_orders.exists())
+        self.assertFalse(run.v3_sleep_episodes.exists())
+        self.assertFalse(run.v3_water_journeys.exists())
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        tv = next(item for item in choice.packet["options"] if item["id"] == "tv:assigned-room")
+        wait = next(item for item in choice.packet["options"] if item["id"] == "defer:recreation")
+        self.assertEqual(tv["activity_code"], "watch_tv")
+        self.assertEqual(tv["estimated_duration_seconds"], 1800)
+        self.assertEqual(wait["review_interval_seconds"], 900)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": tv["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        applied, _, result = apply_guest_choice(choice.pk)
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        episode = V3RecreationEpisode.objects.get(pk=result["recreation_episode_id"])
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.WATCHING)
+        due_at = episode.watch_due_at
+        self.assertEqual(due_at, run.simulation_time + 1800)
+
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="guest-tv-recreation-after-worker-restart",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        episode.refresh_from_db()
+        guest.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.COMPLETE)
+        self.assertEqual(episode.completed_at, due_at)
+        self.assertEqual(guest.recreation, Decimal("0.1500000000"))
+        self.assertEqual(run.events.filter(
+            kind="v3.guest.recreation_completed", payload__episode_id=episode.pk,
+        ).count(), 1)
+        from world.v3.projections import serialize_run
+        detail = next(item for item in serialize_run(Run.objects.get(pk=run.pk))["people"]
+                      if item["code"] == guest.code)
+        self.assertEqual(detail["latest_recreation_outcome"], {
+            "episode_id": episode.pk, "activity_code": "watch_tv",
+            "room_code": episode.room.code, "completed_at": due_at,
+        })
+        self.assertEqual(command.result["settled_recreation"], [{
+            "episode_id": episode.pk, "status": V3RecreationEpisode.Status.COMPLETE,
+            "watch_due_at": due_at,
+        }])
+
+    def test_recreation_intention_keeps_food_and_rest_competing_options(self):
+        run, guest = self._run_with_tv_due()
+        guest.hunger = guest.hunger_tolerance
+        guest.fatigue = guest.fatigue_tolerance
+        guest.save(update_fields=["hunger", "fatigue"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        self.assertEqual(choice.packet["decision_envelope"]["phase"], "intention")
+        intentions = {item["intention_code"]: item for item in choice.packet["options"]}
+        self.assertEqual(set(intentions), {"obtain_food", "rest", "recreation"})
+        recreation_actions = set(intentions["recreation"]["feasible_action_ids"])
+        self.assertIn("tv:assigned-room", recreation_actions)
+        self.assertIn("defer:recreation", recreation_actions)
+
+    def test_tv_offer_revalidates_saved_route_and_respects_room_offering(self):
+        from world.v3.choices import apply_guest_choice
+
+        run, guest = self._run_with_tv_due()
+        lobby = run.locations.get(code="lobby")
+        guest.location = lobby
+        guest.save(update_fields=["location"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        tv = next(item for item in choice.packet["options"] if item["id"] == "tv:assigned-room")
+        self.assertEqual(tv["route_duration_seconds"], 60)
+        edge = run.connections.get(origin=lobby, destination=guest.v3_room_assignment.room)
+        edge.is_locked = True
+        edge.save(update_fields=["is_locked"])
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": tv["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        with self.assertRaises(DecisionError) as raised:
+            apply_guest_choice(choice.pk)
+        self.assertEqual(raised.exception.code, "recreation_route_changed")
+        self.assertFalse(V3RecreationEpisode.objects.filter(run=run).exists())
+
+        access_run, access_guest = self._run_with_tv_due()
+        access_guest.location = access_run.locations.get(code="lobby")
+        access_guest.save(update_fields=["location"])
+        stale_access = freeze_guest_choice(access_run.pk, access_guest.pk)
+        stale_tv = next(item for item in stale_access.packet["options"]
+                        if item["id"] == "tv:assigned-room")
+        room = access_guest.v3_room_assignment.room
+        room.access_roles = ["staff"]
+        room.save(update_fields=["access_roles"])
+        stale_access.status = V3ChoiceRequest.Status.ANSWERED
+        stale_access.answer = {"answer": {"option_id": stale_tv["id"]}}
+        stale_access.save(update_fields=["status", "answer"])
+        with self.assertRaises(DecisionError) as raised:
+            apply_guest_choice(stale_access.pk)
+        self.assertEqual(raised.exception.code, "recreation_unavailable")
+        self.assertFalse(V3RecreationEpisode.objects.filter(run=access_run).exists())
+
+        unavailable_run, unavailable_guest = self._run_with_tv_due()
+        room = unavailable_guest.v3_room_assignment.room
+        room.access_roles = ["guest", "staff"]
+        room.activities = [activity for activity in room.activities if activity != "watch_tv"]
+        room.save(update_fields=["activities", "access_roles"])
+        with self.assertRaisesMessage(DecisionError, "no current restaurant journey choice"):
+            freeze_guest_choice(unavailable_run.pk, unavailable_guest.pk)
+
+    def test_tv_travel_and_watching_deadlines_continue_after_worker_replacement(self):
+        from world.v3.choices import apply_guest_choice
+
+        run, guest = self._run_with_tv_due()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        tv = next(item for item in choice.packet["options"] if item["id"] == "tv:assigned-room")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": tv["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        _, _, result = apply_guest_choice(choice.pk)
+        episode = V3RecreationEpisode.objects.get(pk=result["recreation_episode_id"])
+        arrival_due_at = episode.arrival_due_at
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.TRAVELLING)
+
+        first_command, _ = submit_run_command(
+            run.pk, idempotency_key="guest-tv-arrival", kind=RunCommand.Kind.ADVANCE,
+        )
+        first_worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(first_worker.run_once())
+        finally:
+            first_worker.close()
+        episode.refresh_from_db()
+        guest.refresh_from_db()
+        first_command.refresh_from_db()
+        self.assertEqual(first_command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.WATCHING)
+        self.assertEqual(episode.watch_started_at, arrival_due_at)
+        self.assertEqual(episode.watch_due_at, arrival_due_at + 1800)
+        self.assertEqual(guest.location, episode.room)
+
+        second_command, _ = submit_run_command(
+            run.pk, idempotency_key="guest-tv-completion", kind=RunCommand.Kind.ADVANCE,
+        )
+        second_worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(second_worker.run_once())
+        finally:
+            second_worker.close()
+        episode.refresh_from_db()
+        guest.refresh_from_db()
+        second_command.refresh_from_db()
+        self.assertEqual(second_command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.COMPLETE)
+        self.assertEqual(guest.recreation, Decimal("0.1500000000"))
+        self.assertEqual(run.events.filter(
+            kind="v3.guest.recreation_completed", payload__episode_id=episode.pk,
+        ).count(), 1)
+
+    def test_recreation_deferral_reopens_a_choice_at_its_persisted_review_time(self):
+        from world.v3.choices import apply_guest_choice
+
+        run, guest = self._run_with_tv_due()
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        wait = next(item for item in choice.packet["options"] if item["id"] == "defer:recreation")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": wait["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(choice.pk)
+        self.assertFalse(next_choice_available(Run.objects.get(pk=run.pk)))
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="guest-recreation-review", kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+        command.refresh_from_db()
+        run.refresh_from_db()
+        guest.refresh_from_db()
+        self.assertEqual(run.simulation_time, wait["review_at"])
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertTrue(next_choice_available(run))
+        self.assertEqual(guest.recreation, Decimal("0.45"))
+
+    def test_guest_can_respond_to_in_room_housekeeping_while_tv_activity_is_interrupted(self):
+        from world.v3.choices import apply_guest_choice
+        from world.v3.events import append_event
+
+        run, guest = self._run_with_tv_due()
+        room = guest.v3_room_assignment.room
+        guest.location = room
+        guest.save(update_fields=["location"])
+        tv_choice = freeze_guest_choice(run.pk, guest.pk)
+        tv = next(item for item in tv_choice.packet["options"]
+                  if item["id"] == "tv:assigned-room")
+        tv_choice.status = V3ChoiceRequest.Status.ANSWERED
+        tv_choice.answer = {"answer": {"option_id": tv["id"]}}
+        tv_choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(tv_choice.pk)
+        episode = V3RecreationEpisode.objects.get(choice=tv_choice)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.WATCHING)
+
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.save(update_fields=["location"])
+        visit = V3HousekeepingVisit.objects.create(
+            run=run, obligation=run.v3_housekeeping_obligations.get(room=room),
+            housekeeper=housekeeper, route=[room.code],
+            started_at=run.simulation_time, arrived_at=run.simulation_time,
+            entry_response_deadline_at=run.simulation_time + 300,
+            status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        )
+        V3HousekeepingEntryResponse.objects.create(visit=visit, occupant=guest)
+        append_event(
+            run, "v3.housekeeping.work_key_used", at=run.simulation_time,
+            person_id=housekeeper.pk, actors=(housekeeper.code,), location_id=room.pk,
+            payload={"visit_id": visit.pk},
+        )
+
+        housekeeping_choice = freeze_guest_choice(run.pk, guest.pk)
+        leave = next(item for item in housekeeping_choice.packet["options"]
+                     if item["id"] == f"housekeeping-stop:{visit.pk}")
+        housekeeping_choice.status = V3ChoiceRequest.Status.ANSWERED
+        housekeeping_choice.answer = {"answer": {"option_id": leave["id"]}}
+        housekeeping_choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(housekeeping_choice.pk)
+
+        episode.refresh_from_db()
+        visit.refresh_from_db()
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.INTERRUPTED)
+        self.assertEqual(guest.recreation, Decimal("0.45"))
+        interruption = run.events.get(
+            person=guest, kind="v3.guest.recreation_interrupted",
+            payload__episode_id=episode.pk,
+        )
+        self.assertEqual(interruption.payload["choice_request_id"], housekeeping_choice.pk)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.EXITING)
+
+    def test_definition_10_keeps_its_previous_room_and_pressure_behavior(self):
+        run = create_run(
+            HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=881_118),
+            scenario_definition_version="10",
+        )
+        guest = run.people.get(code="guest-001")
+        room = guest.v3_room_assignment.room
+        self.assertNotIn("watch_tv", room.activities)
+        self.assertEqual(guest.recreation, Decimal("0"))
+        with self.assertRaisesMessage(DecisionError, "no current restaurant journey choice"):
+            freeze_guest_choice(run.pk, guest.pk)

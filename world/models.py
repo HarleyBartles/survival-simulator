@@ -1505,6 +1505,55 @@ class V3WaterJourney(models.Model):
         ]
 
 
+class V3RecreationEpisode(models.Model):
+    class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Travelling to assigned room"
+        WATCHING = "watching", "Watching TV"
+        COMPLETE = "complete", "Complete"
+        INTERRUPTED = "interrupted", "Interrupted"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE, related_name="v3_recreation_episodes")
+    person = models.ForeignKey(Person, on_delete=models.PROTECT,
+                               related_name="v3_recreation_episodes")
+    active_person = models.OneToOneField(
+        Person, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="active_v3_recreation_episode",
+    )
+    room = models.ForeignKey(Location, on_delete=models.PROTECT,
+                             related_name="v3_recreation_episodes")
+    choice = models.OneToOneField("V3ChoiceRequest", on_delete=models.PROTECT,
+                                  related_name="recreation_episode")
+    status = models.CharField(max_length=16, choices=Status.choices)
+    route = models.JSONField(default=list)
+    selected_at = models.PositiveBigIntegerField()
+    arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    watch_started_at = models.PositiveBigIntegerField(null=True, blank=True)
+    watch_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    completed_at = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("run", "active_person"),
+                                    name="v3_one_active_recreation_per_person"),
+            models.CheckConstraint(
+                condition=(Q(status__in=("travelling", "watching"), active_person=F("person"))
+                           | Q(status__in=("complete", "interrupted"),
+                               active_person__isnull=True)),
+                name="v3_recreation_active_person_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(status="travelling", arrival_due_at__isnull=False,
+                             watch_started_at__isnull=True, watch_due_at__isnull=True)
+                           | Q(status="watching", arrival_due_at__isnull=True,
+                              watch_started_at__isnull=False, watch_due_at__isnull=False)
+                           | Q(status__in=("complete", "interrupted"))),
+                name="v3_recreation_status_has_deadline",
+            ),
+        ]
+        indexes = [models.Index(fields=["run", "status", "arrival_due_at"]),
+                   models.Index(fields=["run", "status", "watch_due_at"])]
+
+
 class Activity(models.Model):
     class Status(models.TextChoices):
         QUEUED = ActivityStatusName.QUEUED.value, "Queued"
