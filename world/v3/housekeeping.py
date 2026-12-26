@@ -45,6 +45,19 @@ def housekeeper_can_start_work(housekeeper: Person, at: int) -> bool:
     ).exists()
 
 
+def housekeeper_has_active_visit(run: Run, housekeeper: Person) -> bool:
+    """Whether this housekeeper already owns a visit that has not ended."""
+    return run.v3_housekeeping_visits.filter(
+        housekeeper=housekeeper,
+        status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                    V3HousekeepingVisit.Status.ACCESS_PENDING,
+                    V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+                    V3HousekeepingVisit.Status.CLEANING,
+                    V3HousekeepingVisit.Status.EXITING,
+                    V3HousekeepingVisit.Status.DND_EXITING),
+    ).exists()
+
+
 def select_room_obligation(run_id: int, housekeeper_id: int, at: int) -> V3HousekeepingObligation:
     """Choose the most overdue reachable room, then nearest, then room code."""
     candidates = eligible_room_obligations(run_id, housekeeper_id, at)
@@ -65,6 +78,8 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
     ).first()
     if housekeeper is None or not housekeeper_can_start_work(housekeeper, at):
         raise HousekeepingRuleError("an on-duty housekeeper is required")
+    if housekeeper_has_active_visit(run, housekeeper):
+        return []
     if run.v3_meal_service_waits.filter(
             person=housekeeper,
             status__in=("travelling", "waiting"),

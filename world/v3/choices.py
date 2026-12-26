@@ -105,6 +105,35 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
             and guest.location.code == "restaurant")
 
 
+def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
+    """Return whether this guest can presently choose the declared assigned-room TV activity."""
+    from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
+
+    assignment = getattr(guest, "v3_room_assignment", None)
+    if (not run_supports_first_hotel_guest_tv_recreation(run)
+            or assignment is None
+            or V3RecreationEpisode.objects.filter(
+                run=run, person=guest,
+                status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                            V3RecreationEpisode.Status.WATCHING),
+            ).exists()
+            or guest.recreation < Decimal(str(
+                PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
+            ))):
+        return False
+
+    state = (guest.pressure_deferrals or {}).get("recreation", {})
+    if state.get("review_at") is not None and state["review_at"] > run.simulation_time:
+        return False
+    room = assignment.room
+    if "watch_tv" not in room.activities or "guest" not in room.access_roles:
+        return False
+    from world.v3.restaurant import _shortest_route
+
+    route, _ = _shortest_route(run, guest.location_id, room.pk)
+    return route is not None
+
+
 def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOption | None:
     if not meal_due:
         return None
@@ -742,31 +771,10 @@ def next_choice_available(run: Run) -> bool:
     active_service_waiters = set(run.v3_meal_service_waits.filter(
         status__in=(V3MealServiceWait.Status.TRAVELLING, V3MealServiceWait.Status.WAITING),
     ).values_list("person_id", flat=True))
-    active_recreation_people = set(run.v3_recreation_episodes.filter(
-        status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                    V3RecreationEpisode.Status.WATCHING),
-    ).values_list("person_id", flat=True))
-    from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
     for guest in Person.objects.filter(
             run=run, role=Person.Role.GUEST, v3_room_assignment__isnull=False,
     ).select_related("v3_room_assignment", "location").order_by("code"):
         has_water_choice = bool(_water_options(run, guest)[0])
-        recreation_state = (guest.pressure_deferrals or {}).get("recreation", {})
-        room = guest.v3_room_assignment.room
-        from world.v3.restaurant import _shortest_route
-        recreation_route, _ = _shortest_route(run, guest.location_id, room.pk)
-        recreation_due = (
-            guest.pk not in active_recreation_people
-            and run_supports_first_hotel_guest_tv_recreation(run)
-            and guest.recreation >= Decimal(str(
-                PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
-            ))
-            and (recreation_state.get("review_at") is None
-                 or recreation_state["review_at"] <= run.simulation_time)
-            and "watch_tv" in room.activities
-            and "guest" in room.access_roles
-            and recreation_route is not None
-        )
         if (guest.pk not in active_sleepers and guest.pk not in active_water_people
                 and guest.pk not in active_service_waiters
                 and active_housekeeping_visit_for_occupant(run, guest) is not None):
@@ -778,7 +786,7 @@ def next_choice_available(run: Run) -> bool:
                       and guest_hunger_choice_due(guest, run.simulation_time))
                      or (sleep_choice_due(guest, run.simulation_time)
                          and sleep_route_available(guest))
-                      or has_water_choice or recreation_due)
+                      or has_water_choice or guest_recreation_choice_due(run, guest))
                 and not V3RestaurantOrder.objects.filter(
                     run=run, person=guest,
                     status__in=(V3RestaurantOrder.Status.TRAVELLING,
@@ -1555,7 +1563,8 @@ def _start_offered_v3_task(run, offer, recipient, choice, commitment):
     if offer.task_code == StaffWorkName.GUEST_ROOM_CLEANING.value:
         obligation_id = int(offer.task_id.removeprefix("v3-room-obligation:"))
         from world.v3.housekeeping import (
-            eligible_room_obligations, housekeeper_can_start_work, start_room_visit,
+            eligible_room_obligations, housekeeper_can_start_work,
+            housekeeper_has_active_visit, start_room_visit,
         )
         eligible_ids = {task.pk for task in eligible_room_obligations(
             run.pk, recipient.pk, run.simulation_time,
@@ -1567,7 +1576,8 @@ def _start_offered_v3_task(run, offer, recipient, choice, commitment):
         ).first()
         if (obligation is None or obligation.pk not in eligible_ids
                 or commitment != StaffWorkCommitmentName.SHIFT_DUTY
-                or not housekeeper_can_start_work(recipient, run.simulation_time)):
+                or not housekeeper_can_start_work(recipient, run.simulation_time)
+                or housekeeper_has_active_visit(run, recipient)):
             return False
         obligation.status = V3HousekeepingObligation.Status.CLAIMED
         obligation.owner = recipient
@@ -1757,6 +1767,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
     """Offer the cleaning work category; the engine assigns its due room."""
     from world.v3.housekeeping import (
         eligible_room_obligations, housekeeper_can_start_work,
+        housekeeper_has_active_visit,
     )
 
     run = Run.objects.get(pk=run_id)
@@ -1769,15 +1780,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
             "housekeeper_unavailable",
             "Housekeeper is outside their shift or break, or has an active sleep episode",
         )
-    if V3HousekeepingVisit.objects.filter(
-            run=run, housekeeper=housekeeper,
-            status__in=(V3HousekeepingVisit.Status.TRAVELLING,
-                        V3HousekeepingVisit.Status.ACCESS_PENDING,
-                        V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
-                        V3HousekeepingVisit.Status.CLEANING,
-                        V3HousekeepingVisit.Status.EXITING,
-                        V3HousekeepingVisit.Status.DND_EXITING),
-    ).exists():
+    if housekeeper_has_active_visit(run, housekeeper):
         raise DecisionError("housekeeper_busy", "Housekeeper already has an active room visit")
     obligations = eligible_room_obligations(run.pk, housekeeper.pk, run.simulation_time)
     if not obligations:

@@ -756,7 +756,10 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 
 def _guest_choice_due(person: Person, run: Run) -> bool:
-    from world.v3.choices import _guest_meal_choice_location_available, _water_options
+    from world.v3.choices import (
+        _guest_meal_choice_location_available, _water_options,
+        guest_recreation_choice_due,
+    )
     if run.v3_meal_service_waits.filter(
             person=person,
             status__in=(V3MealServiceWait.Status.TRAVELLING,
@@ -774,6 +777,8 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
             and sleep_route_available(person)):
         return True
     if _water_options(run, person)[0]:
+        return True
+    if guest_recreation_choice_due(run, person):
         return True
     return _guest_can_stop_cleaning(person, run)
 

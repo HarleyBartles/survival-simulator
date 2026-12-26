@@ -710,6 +710,88 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         self.assertEqual(obligation.status, V3HousekeepingObligation.Status.CLAIMED)
         self.assertEqual(obligation.owner_id, housekeeper.pk)
 
+    def test_second_housekeeping_offer_is_unavailable_after_housekeeper_starts_a_visit(self):
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 12, 4, 1),
+            HotelSettings(seed=7821),
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        manager = run.people.get(code="staff-manager")
+        obligations = list(V3HousekeepingObligation.objects.filter(
+            run=run, status=V3HousekeepingObligation.Status.AVAILABLE,
+            due_at__lte=run.simulation_time,
+        ).order_by("due_at", "room__code"))
+        from world.v3.housekeeping import eligible_room_obligations
+        eligible_ids = {
+            obligation.pk for obligation in eligible_room_obligations(
+                run.pk, housekeeper.pk, run.simulation_time,
+            )
+        }
+        obligations = [obligation for obligation in obligations
+                       if obligation.pk in eligible_ids]
+        self.assertGreaterEqual(len(obligations), 2)
+
+        from world.v3.choices import (
+            apply_manager_work_choice, apply_staff_work_offer_response,
+            freeze_housekeeper_choice, freeze_manager_work_choice,
+            freeze_staff_work_offer_response,
+        )
+        from world.decision import DecisionError
+
+        def offer(obligation):
+            choice = freeze_manager_work_choice(run.pk, manager.pk)
+            option = next(item for item in choice.packet["options"]
+                          if item["task_id"] == f"v3-room-obligation:{obligation.pk}"
+                          and item["target_person_id"] == housekeeper.code)
+            choice.status = V3ChoiceRequest.Status.ANSWERED
+            choice.answer = {"answer": {"option_id": option["id"]}}
+            choice.save(update_fields=["status", "answer"])
+            return apply_manager_work_choice(choice.pk)[1]
+
+        first_offer = offer(obligations[0])
+        second_offer = offer(obligations[1])
+        first_response = freeze_staff_work_offer_response(run.pk, first_offer.pk)
+        for response in (first_response,):
+            accept = next(item for item in response.packet["options"]
+                          if item["action"] == "accept")
+            response.status = V3ChoiceRequest.Status.ANSWERED
+            response.answer = {"answer": {"option_id": accept["id"]}}
+            response.save(update_fields=["status", "answer"])
+
+        _, first_result, _ = apply_staff_work_offer_response(first_response.pk)
+        with self.assertRaisesRegex(DecisionError, "already has an active room visit"):
+            freeze_housekeeper_choice(run.pk, housekeeper.pk)
+        with self.assertRaisesRegex(DecisionError, "no unoffered eligible staff"):
+            freeze_manager_work_choice(run.pk, manager.pk)
+        second_response = freeze_staff_work_offer_response(run.pk, second_offer.pk)
+        second_accept = next(item for item in second_response.packet["options"]
+                             if item["action"] == "accept")
+        second_response.status = V3ChoiceRequest.Status.ANSWERED
+        second_response.answer = {"answer": {"option_id": second_accept["id"]}}
+        second_response.save(update_fields=["status", "answer"])
+        _, second_result, _ = apply_staff_work_offer_response(second_response.pk)
+
+        self.assertEqual(first_result.status, V3StaffWorkOffer.Status.ACCEPTED)
+        self.assertEqual(second_result.status, V3StaffWorkOffer.Status.UNAVAILABLE)
+        self.assertEqual(
+            eligible_room_obligations(run.pk, housekeeper.pk, run.simulation_time), [],
+        )
+        self.assertEqual(
+            V3HousekeepingObligation.objects.filter(
+                pk__in=[obligations[0].pk, obligations[1].pk],
+                status=V3HousekeepingObligation.Status.CLAIMED,
+                owner=housekeeper,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            housekeeper.v3_housekeeping_visits.filter(
+                status__in=("travelling", "access_pending", "entry_permission_pending",
+                            "cleaning", "exiting", "dnd_exiting"),
+            ).count(),
+            1,
+        )
+
 
 class V3StaffWorkOfferModelTests(TestCase):
     def test_one_durable_offer_per_task_and_recipient(self):
