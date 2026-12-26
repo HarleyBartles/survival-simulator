@@ -94,6 +94,15 @@
 - [x] Obtain a fresh independent review of the exact final diff and fix all actionable findings.
 - [ ] Pass all four required exact-head hosted checks, mark the PR ready, merge it, and verify the main checkout fast-forward.
 
+### 6. Settle the post-entry timeout through the durable worker boundary
+
+**Files:** `world/v3/persistence.py` and `world/v3/tests.py`.
+
+- [x] Add an integration test that advances a definition-7 silent knock through work-key entry, reconstructs the runtime from SQL, and advances through the permission deadline after the guest has left. Assert the private response becomes departed, cleaning starts once because the room is empty, and the command receipt completes.
+- [x] Make the committed simulation time visible to boundary settlement helpers before invoking them, within the existing atomic Run transaction. Keep every due phase and its event/state changes atomic with the clock update.
+- [x] Prove the new worker-boundary test fails on the current implementation, then passes after the minimal fix. Re-run the relevant housekeeping, restaurant and worker-boundary coverage: 112 tests passed.
+- [ ] Record Run 25's observed first-hotel path and whether the fixed worker can resume it; distinguish that live provider sample from deterministic boundary/recovery coverage.
+
 ## Stop conditions
 
 - Stop and revisit the contract if all-silent entry cannot be distinguished from a shared-room partial response without disclosing individual responses.

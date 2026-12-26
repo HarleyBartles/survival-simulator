@@ -628,9 +628,15 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             if (run.observation_end_seconds is not None
                     and at > run.observation_end_seconds):
                 raise ValueError("v3 boundary cannot pass the Run observation end")
-            _grow_person_hunger(run, at - run.simulation_time, at)
-            _grow_person_fatigue(run, at - run.simulation_time, at)
-            _grow_person_thirst(run, at - run.simulation_time)
+            elapsed_seconds = at - run.simulation_time
+            _grow_person_hunger(run, elapsed_seconds, at)
+            _grow_person_fatigue(run, elapsed_seconds, at)
+            _grow_person_thirst(run, elapsed_seconds)
+            # Domain boundary helpers validate against the committed Run clock.
+            # Keep this update inside the transaction so every settlement and
+            # its clock still roll back together on failure.
+            run.simulation_time = at
+            run.save(update_fields=["simulation_time"])
             from world.v3.restaurant import close_unseated_orders_at_service_close
             closed_before_seating = close_unseated_orders_at_service_close(run, at)
             due_eating = list(V3RestaurantOrder.objects.select_for_update().filter(
@@ -848,10 +854,6 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             for journey_id in due_water:
                 journey = settle_water_journey(journey_id, at=at)
                 settled_water.append({"journey_id": journey.pk, "status": journey.status})
-            # Sleep boundary helpers verify the committed time. This update is
-            # still inside the command transaction and rolls back with effects.
-            run.simulation_time = at
-            run.save(update_fields=["simulation_time"])
             settled_sleep = []
             for episode_id in due_sleep:
                 episode = V3SleepEpisode.objects.filter(pk=episode_id).first()

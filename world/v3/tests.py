@@ -6238,6 +6238,75 @@ class V3HousekeepingTests(TestCase):
         )
         self.assertTrue(event.payload["room_empty_at_start"])
 
+    def test_definition7_post_entry_deadline_settles_after_worker_reconstruction(self):
+        from world.v3.worker import advance_one
+
+        run = _create_run(
+            HotelStart("first_hotel", self.start_at, 1, 4, 1),
+            HotelSettings(room_cleaning_seconds=30, seed=2142),
+            scenario_definition_version="7",
+        )
+        housekeeper = run.people.get(job_code="housekeeper")
+        guest = run.people.get(role=Person.Role.GUEST)
+        housekeeper.location = run.locations.get(code="lobby")
+        housekeeper.save(update_fields=["location"])
+        obligation = run.v3_housekeeping_obligations.get()
+        visit = start_room_visit(
+            claim_room_obligation(run.pk, housekeeper.pk, run.simulation_time).pk,
+            housekeeper.pk, run.simulation_time,
+        )
+
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        runtime = None
+        results = []
+        permission_deadline = None
+        try:
+            for step in range(3):
+                command, _ = submit_run_command(
+                    run.pk,
+                    idempotency_key=f"def7-post-entry-timeout-boundary-{step}",
+                    kind=RunCommand.Kind.ADVANCE,
+                )
+                self.assertEqual(
+                    claim_next_run_command(run.pk, owner, generation).pk, command.pk,
+                )
+                runtime, result = advance_one(
+                    Run.objects.get(pk=run.pk), runtime=runtime,
+                    owner_id=owner, fencing_generation=generation,
+                    command_id=command.pk,
+                )
+                results.append(result)
+                command.refresh_from_db()
+                self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+                if step == 1:
+                    visit.refresh_from_db()
+                    permission_deadline = visit.entry_response_deadline_at
+                    guest.location = run.locations.get(code="lobby")
+                    guest.save(update_fields=["location"])
+                    runtime = None
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        visit.refresh_from_db()
+        guest.refresh_from_db()
+        obligation.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(run.simulation_time, permission_deadline)
+        self.assertEqual(visit.status, V3HousekeepingVisit.Status.CLEANING)
+        self.assertEqual(visit.cleaning_started_at, permission_deadline)
+        self.assertEqual(visit.entry_responses.get(occupant=guest).status,
+                         V3HousekeepingEntryResponse.Status.DEPARTED)
+        self.assertEqual(obligation.status, V3HousekeepingObligation.Status.CLEANING)
+        self.assertEqual(results[-1]["settled_housekeeping"], [{
+            "visit_id": visit.pk,
+            "phase": "expire_entry_permission",
+            "status": V3HousekeepingVisit.Status.CLEANING,
+        }])
+        self.assertEqual(run.events.filter(
+            kind="v3.housekeeping.cleaning_started", payload__visit_id=visit.pk,
+        ).count(), 1)
+
     def test_definition7_guest_can_ask_housekeeper_to_leave_before_cleaning(self):
         self.run.scenario = "first_hotel"
         self.run.scenario_manifest = {
