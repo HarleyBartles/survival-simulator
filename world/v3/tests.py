@@ -2134,6 +2134,50 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(command.status, RunCommand.Status.COMPLETE)
         self.assertEqual(command.result["simulation_time"], due_at)
 
+    def test_current_first_hotel_rulesets_apply_positive_saved_eating_duration(self):
+        from world.v3.choices import apply_ready_meal_choice, freeze_ready_meal_choice
+
+        for definition_version, ruleset in (("10", "v3.declared_hotel.v8"),
+                                            ("11", "v3.declared_hotel.v9")):
+            with self.subTest(definition_version=definition_version):
+                run = create_run(
+                    HotelStart("first_hotel", 20 * 3600, 1, 4, 1),
+                    HotelSettings(meal_eating_seconds=600, seed=6196),
+                    scenario_definition_version=definition_version,
+                )
+                self.assertEqual(run.bootstrap_ruleset, ruleset)
+                guest = run.people.get(role=Person.Role.GUEST)
+                guest.location = run.locations.get(code="restaurant")
+                guest.hunger = Decimal("0.700")
+                guest.save(update_fields=["location", "hunger"])
+                order = V3RestaurantOrder.objects.create(
+                    run=run, person=guest, table=run.restaurant_tables.first(),
+                    arrival_order=1, arrived_at=run.simulation_time,
+                    patience_deadline=run.simulation_time + 900,
+                    meal_choice="standard", meal_outcome="ready",
+                    status=V3RestaurantOrder.Status.READY,
+                )
+                choice = freeze_ready_meal_choice(run.pk, guest.pk)
+                choice.status = V3ChoiceRequest.Status.ANSWERED
+                choice.answer = {"answer": {"option_id": f"consume:{order.pk}"}}
+                choice.save(update_fields=["status", "answer"])
+
+                apply_ready_meal_choice(choice.pk)
+
+                order.refresh_from_db()
+                guest.refresh_from_db()
+                eating_started = run.events.get(
+                    kind="v3.restaurant.eating_started", payload__order_id=order.pk,
+                )
+                self.assertEqual(order.status, V3RestaurantOrder.Status.EATING)
+                self.assertEqual(order.eating_due_at, run.simulation_time + 600)
+                self.assertEqual(eating_started.simulation_time, run.simulation_time)
+                self.assertEqual(eating_started.payload["eating_due_at"], order.eating_due_at)
+                self.assertEqual(guest.hunger, Decimal("0.700"))
+                self.assertFalse(run.events.filter(
+                    kind="v3.restaurant.meal_consumed", payload__order_id=order.pk,
+                ).exists())
+
     def test_v1_ready_meal_consumption_stays_immediate_with_new_duration_present(self):
         from world.v3.choices import apply_ready_meal_choice, freeze_ready_meal_choice
 
