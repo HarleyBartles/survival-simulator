@@ -3335,9 +3335,9 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                 guest = Person.objects.select_for_update().get(pk=choice.person_id, run=run)
                 order.consumption_choice_request = choice
                 timed_eating = (
-                    run.bootstrap_ruleset in {"v3.declared_hotel.v3", "v3.declared_hotel.v4",
-                                              "v3.declared_hotel.v5", "v3.declared_hotel.v6",
-                                              "v3.declared_hotel.v7"}
+                    run.execution_version == Run.ExecutionVersion.V3
+                    and run.bootstrap_ruleset not in {"v3.declared_hotel.v1",
+                                                      "v3.declared_hotel.v2"}
                     and run.meal_eating_seconds > 0
                 )
                 if timed_eating:
