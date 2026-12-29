@@ -186,8 +186,8 @@ def apply_sleep_choice(choice_id: int, *, owner_id, generation, command_id=None)
         raise ValueError("guest already has an active sleep episode")
     if not sleep_choice_due(person, run.simulation_time):
         raise ValueError("guest fatigue is below the current rest decision boundary")
-    from world.v3.restaurant import _shortest_route
-    route, travel_seconds = _shortest_route(run, person.location_id, destination.pk)
+    from world.v3.routing import shortest_route
+    route, travel_seconds = shortest_route(run, person.location_id, destination.pk)
     if route is None:
         raise ValueError("sleep destination is unreachable")
     if person.job_code == "receptionist" and person.location.code == "lobby":
@@ -339,8 +339,8 @@ def arrive_for_sleep_boundary(episode_id: int, *, at: int) -> V3SleepEpisode:
     destination = sleep_location_for(person)
     if destination is None:
         raise ValueError("sleep destination is no longer available")
-    from world.v3.restaurant import _shortest_route
-    route, _ = _shortest_route(run, person.location_id, destination.pk)
+    from world.v3.routing import shortest_route
+    route, _ = shortest_route(run, person.location_id, destination.pk)
     if route is None or route != episode.route:
         episode.status = V3SleepEpisode.Status.CANCELLED
         episode.active_person = None
@@ -397,8 +397,8 @@ def sleep_route_available(person) -> bool:
             status__in=(V3HousekeepingVisit.Status.CLEANING,
                         V3HousekeepingVisit.Status.EXITING)).exists():
         return False
-    from world.v3.restaurant import _shortest_route
-    route, _ = _shortest_route(person.run, person.location_id, destination.pk)
+    from world.v3.routing import shortest_route
+    route, _ = shortest_route(person.run, person.location_id, destination.pk)
     return route is not None
 
 

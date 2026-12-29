@@ -74,6 +74,7 @@ from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
 from world.v3.thirst import effective_thirst, tolerance_for
 from world.v3.restaurant import start_preparation
+from world.v3.routing import shortest_route
 
 
 _V3_UNAVAILABLE_TERMS = {
@@ -130,9 +131,8 @@ def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
     room = assignment.room
     if "watch_tv" not in room.activities or "guest" not in room.access_roles:
         return False
-    from world.v3.restaurant import _shortest_route
 
-    route, _ = _shortest_route(run, guest.location_id, room.pk)
+    route, _ = shortest_route(run, guest.location_id, room.pk)
     return route is not None
 
 
@@ -141,7 +141,6 @@ def _guest_reading_options(run: Run, guest: Person | None, *,
     """Build read choices from owner facts, the guest's assignment, and live routes."""
     from world.scenarios.manifest import run_supports_first_hotel_guest_reading
     from world.knowledge import EvidencePredicate, KnownEvidence
-    from world.v3.restaurant import _shortest_route
     from world.v3.recreation_pressure import effective_recreation
 
     if (guest is None or not run_supports_first_hotel_guest_reading(run)
@@ -189,7 +188,7 @@ def _guest_reading_options(run: Run, guest: Person | None, *,
     connections = {(edge.origin.code, edge.destination.code): edge.travel_seconds
                    for edge in run.connections.select_related("origin", "destination")}
     for place, fact, is_public in candidates:
-        route, travel_seconds = _shortest_route(run, guest.location_id, place.pk)
+        route, travel_seconds = shortest_route(run, guest.location_id, place.pk)
         if route is None or (route and route[0] != guest.location.code):
             continue
         legs = [WaterRouteLeg(
@@ -295,7 +294,6 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
     ).exists():
         return [], [], set()
     from world.knowledge import EvidencePredicate, KnownEvidence
-    from world.v3.restaurant import _shortest_route
 
     if _water_location_accessible(person, person.location):
         return [DecisionOption(
@@ -333,7 +331,7 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
     options = []
     for fact in valid:
         target = locations[fact.subject_code]
-        route, travel_seconds = _shortest_route(run, person.location_id, target.pk)
+        route, travel_seconds = shortest_route(run, person.location_id, target.pk)
         if route is None or travel_seconds <= 0:
             continue
         connections = {(edge.origin.code, edge.destination.code): edge.travel_seconds
@@ -647,7 +645,6 @@ def validate_water_choice(run: Run, person: Person, selected: DecisionOption) ->
             or effective_thirst(person.thirst, person.thirst_growth_remainder) < tolerance_for(person)):
         raise DecisionError("water_choice_unavailable", "Person thirst is below the water threshold")
     from world.knowledge import EvidencePredicate
-    from world.v3.restaurant import _shortest_route
 
     if selected.kind == "local_pressure_action":
         location = person.location
@@ -668,7 +665,7 @@ def validate_water_choice(run: Run, person: Person, selected: DecisionOption) ->
             or fact.event.sequence != selected.water_source_event_sequence
             or not _water_location_accessible(person, target)):
         raise DecisionError("water_choice_unavailable", "Known water source changed or is not accessible")
-    route, seconds = _shortest_route(run, person.location_id, target.pk)
+    route, seconds = shortest_route(run, person.location_id, target.pk)
     expected = list(zip(route, route[1:])) if route else []
     supplied = [(leg.origin_location_id, leg.destination_location_id)
                 for leg in selected.water_route]
@@ -2053,8 +2050,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         intentions[IntentionName.OBTAIN_FOOD] = INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]
         candidate_intentions[defer_hunger.id] = IntentionName.OBTAIN_FOOD.value
     if fatigue_due:
-        from world.v3.restaurant import _shortest_route
-        _, travel_seconds = _shortest_route(run, staff.location_id, destination.pk)
+        _, travel_seconds = shortest_route(run, staff.location_id, destination.pk)
         arrival_at = run.simulation_time + travel_seconds
         fatigue_at_arrival, remainder_at_arrival = grow_fatigue(
             staff.fatigue, staff.fatigue_growth_remainder,
@@ -2639,8 +2635,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             and housekeeping_visit is None:
         room = assignment.room
         if "watch_tv" in room.activities and room.access_roles and "guest" in room.access_roles:
-            from world.v3.restaurant import _shortest_route
-            route, travel_seconds = _shortest_route(run, guest.location_id, room.pk)
+            route, travel_seconds = shortest_route(run, guest.location_id, room.pk)
             if route is not None:
                 edges = {(edge.origin.code, edge.destination.code): edge.travel_seconds
                          for edge in run.connections.select_related("origin", "destination")}
@@ -2802,8 +2797,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         ))
     if fatigue_due:
         kind = sleep_kind_at(run.simulation_time)
-        from world.v3.restaurant import _shortest_route
-        _, travel_seconds = _shortest_route(
+        _, travel_seconds = shortest_route(
             run, guest.location_id, assignment.room_id,
         )
         arrival_at = run.simulation_time + travel_seconds
@@ -2932,7 +2926,6 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
 def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
                                   fencing_generation=None) -> V3ChoiceRequest:
     """Offer a diner a real wait-or-leave choice after arriving to a full room."""
-    from world.v3.restaurant import _shortest_route
 
     run = Run.objects.get(pk=run_id)
     order = V3RestaurantOrder.objects.select_related(
@@ -2943,7 +2936,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
     diner = order.person
     from world.v3.restaurant import restaurant_return_location
     return_location = restaurant_return_location(order)
-    route, travel_seconds = _shortest_route(run, diner.location_id, return_location.pk)
+    route, travel_seconds = shortest_route(run, diner.location_id, return_location.pk)
     if route is None:
         raise DecisionError("restaurant_unreachable", "Diner return location is not reachable from the restaurant")
     options = [
@@ -3515,9 +3508,9 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                     order.meal_outcome = "consumed"
                     order.table = None
                     if guest.role == Person.Role.STAFF:
-                        from world.v3.restaurant import _shortest_route, restaurant_return_location
+                        from world.v3.restaurant import restaurant_return_location
                         target = restaurant_return_location(order)
-                        route, travel_seconds = _shortest_route(run, guest.location_id, target.pk)
+                        route, travel_seconds = shortest_route(run, guest.location_id, target.pk)
                         if route is None:
                             raise DecisionError("restaurant_unreachable",
                                                 "Staff work location is not reachable from the restaurant")
