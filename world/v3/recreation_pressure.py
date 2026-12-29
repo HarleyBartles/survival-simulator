@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from world.v3.hunger import _draw_decimal
+from world.v3.seeded_draws import draw_decimal
 
 
 PROFILE_OCCURRENCE = "initial-guest"
@@ -24,7 +24,7 @@ class RecreationProfile:
 def profile_for(seed: int, person_code: str,
                 *, occurrence: str = PROFILE_OCCURRENCE) -> RecreationProfile:
     """Return a stable per-person rate near the provisional codex rate."""
-    return RecreationProfile(_draw_decimal(
+    return RecreationProfile(draw_decimal(
         seed, person_code, "recreation-growth-per-hour", occurrence,
         GROWTH_MIN, GROWTH_MAX, GROWTH_STEP,
     ))

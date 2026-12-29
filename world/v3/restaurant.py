@@ -474,12 +474,7 @@ def settle_eating(run: Run, order: V3RestaurantOrder, at: int) -> V3RestaurantOr
             or order.eating_due_at != at or order.consumption_choice_request_id is None):
         raise RestaurantRuleError("eating may settle only at its original due time")
     diner = Person.objects.select_for_update().get(pk=order.person_id, run=run)
-    from world.codex import ActivityName, PressureName
-    from world.codex import ACTIVITY_DEFINITIONS
-    from decimal import Decimal
-    effect = ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL].effect[PressureName.HUNGER]
-    diner.hunger = max(Decimal("0"), diner.hunger + Decimal(str(effect)))
-    diner.save(update_fields=["hunger"])
+    apply_completed_meal_effects(run, diner)
     order.meal_outcome = "consumed"
     order.table = None
     order.eating_due_at = None
@@ -499,9 +494,32 @@ def settle_eating(run: Run, order: V3RestaurantOrder, at: int) -> V3RestaurantOr
         run, "v3.restaurant.meal_consumed", at=at, person_id=diner.pk,
         actors=(diner.code,), location_id=diner.location_id,
         payload={"order_id": order.pk, "hunger_after": str(diner.hunger),
-                 "choice_request_id": order.consumption_choice_request_id},
+                 "choice_request_id": order.consumption_choice_request_id,
+                 **({"meal_drink_included": True}
+                    if _meal_hydration_enabled(run) else {})},
     )
     from world.v3.choices import clear_active_intention
     clear_active_intention(run, diner, reason="food_eaten",
                            choice_id=order.consumption_choice_request_id, at=at)
     return order
+
+
+def _meal_hydration_enabled(run: Run) -> bool:
+    from world.scenarios.manifest import run_supports_first_hotel_meal_hydration
+
+    return run_supports_first_hotel_meal_hydration(run)
+
+
+def apply_completed_meal_effects(run: Run, diner: Person) -> None:
+    """Apply standard meal effects only inside a consumed-meal transaction."""
+    from world.codex import ACTIVITY_DEFINITIONS, ActivityName, PressureName
+    from decimal import Decimal
+
+    effect = ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL].effect[PressureName.HUNGER]
+    diner.hunger = max(Decimal("0"), diner.hunger + Decimal(str(effect)))
+    fields = ["hunger"]
+    if _meal_hydration_enabled(run):
+        diner.thirst = Decimal("0.000")
+        diner.thirst_growth_remainder = 0
+        fields.extend(["thirst", "thirst_growth_remainder"])
+    diner.save(update_fields=fields)

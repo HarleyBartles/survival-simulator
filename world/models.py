@@ -1281,6 +1281,9 @@ class Person(models.Model):
     thirst_growth_per_hour = models.DecimalField(
         max_digits=6, decimal_places=5, null=True, blank=True,
     )
+    thirst_tolerance = models.DecimalField(
+        max_digits=5, decimal_places=3, null=True, blank=True,
+    )
     thirst_growth_remainder = models.PositiveBigIntegerField(null=True, blank=True)
     fatigue = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                   decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
@@ -1349,8 +1352,16 @@ class Person(models.Model):
             ),
             models.CheckConstraint(
                 condition=(Q(thirst_growth_per_hour__isnull=True)
-                           | Q(thirst_growth_per_hour="0.06000")),
-                name="person_thirst_growth_rate_v3_fixed",
+                           | Q(thirst_growth_per_hour="0.06000")
+                           | Q(thirst_growth_per_hour__gte="0.03500",
+                               thirst_growth_per_hour__lte="0.04500")),
+                name="person_thirst_growth_rate_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=(Q(thirst_tolerance__isnull=True)
+                           | Q(thirst_tolerance__gte="0.220",
+                               thirst_tolerance__lte="0.320")),
+                name="person_thirst_tolerance_v3_range",
             ),
             models.CheckConstraint(
                 condition=(Q(thirst_growth_remainder__isnull=True)

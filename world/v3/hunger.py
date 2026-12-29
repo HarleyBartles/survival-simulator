@@ -2,11 +2,9 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
-from hashlib import sha256
-import re
+from world.v3.seeded_draws import draw_decimal
 
 
-DRAW_VERSION = "v1"
 INITIAL_PROFILE_OCCURRENCE = "initial-guest"
 GROWTH_MIN = Decimal("0.04000")
 GROWTH_MAX = Decimal("0.07000")
@@ -17,7 +15,6 @@ TOLERANCE_STEP = Decimal("0.001")
 HUNGER_QUANTUM = Decimal("0.001")
 HUNGER_MILLI_DENOMINATOR = 360_000
 GROWTH_RATE_SCALE = 100_000
-_SAFE_IDENTITY = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 @dataclass(frozen=True)
@@ -26,41 +23,14 @@ class HungerProfile:
     tolerance: Decimal
 
 
-def _stable_integer(seed: int, subject: str, purpose: str, occurrence: str,
-                    span: int) -> int:
-    """Map a canonical identity to an unbiased integer in ``range(span)``.
-
-    The SHA-256 key is ASCII, pipe-delimited and versioned. Rejection sampling
-    avoids modulo bias; retry identity is the final numeric component.
-    """
-    if span < 1:
-        raise ValueError("stable draw span must be positive")
-    for attempt in range(1_000):
-        key = (f"survival-simulator|v3|draw|{DRAW_VERSION}|{seed}|{subject}|"
-               f"{purpose}|{occurrence}|{attempt}")
-        if any(not _SAFE_IDENTITY.fullmatch(part) for part in (subject, purpose, occurrence)):
-            raise ValueError("stable draw identity components must use safe ASCII characters")
-        sample = int.from_bytes(sha256(key.encode("ascii")).digest()[:8], "big")
-        limit = (1 << 64) - ((1 << 64) % span)
-        if sample < limit:
-            return sample % span
-    raise RuntimeError("stable draw rejection limit exceeded")
-
-
-def _draw_decimal(seed: int, subject: str, purpose: str, occurrence: str,
-                  minimum: Decimal, maximum: Decimal, step: Decimal) -> Decimal:
-    span = int((maximum - minimum) / step) + 1
-    return minimum + step * _stable_integer(seed, subject, purpose, occurrence, span)
-
-
 def profile_for(seed: int, person_code: str, *, occurrence: str = INITIAL_PROFILE_OCCURRENCE) -> HungerProfile:
     """Return persisted pressure attributes from a purpose-scoped person draw."""
     return HungerProfile(
-        growth_per_hour=_draw_decimal(
+        growth_per_hour=draw_decimal(
             seed, person_code, "hunger-growth-per-hour", occurrence,
             GROWTH_MIN, GROWTH_MAX, GROWTH_STEP,
         ),
-        tolerance=_draw_decimal(
+        tolerance=draw_decimal(
             seed, person_code, "hunger-tolerance", occurrence,
             TOLERANCE_MIN, TOLERANCE_MAX, TOLERANCE_STEP,
         ),

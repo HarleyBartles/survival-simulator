@@ -180,7 +180,7 @@ class VoluntaryCookChoiceTests(TestCase):
 
         self.cook.hunger = 0
         self.cook.fatigue = 0
-        self.cook.thirst = Decimal("0.250")
+        self.cook.thirst = self.cook.thirst_tolerance
         self.cook.save(update_fields=["hunger", "fatigue", "thirst"])
         self.run.people.exclude(pk=self.cook.pk).update(hunger=0, fatigue=0, thirst=0)
 
