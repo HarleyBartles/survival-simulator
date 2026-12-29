@@ -152,14 +152,25 @@ class SimulationApi:
     async def advance_run(self, run_id, idempotency_key):
         return await self._submit_run_command(run_id, "advance", idempotency_key)
 
-    async def resolve_run(self, run_id, idempotency_key):
-        return await self._submit_run_command(run_id, "resolve", idempotency_key)
+    async def resolve_run(self, run_id, idempotency_key, *, expected_revision=None,
+                          expected_decision_state_version=None):
+        payload = {}
+        if expected_revision is not None or expected_decision_state_version is not None:
+            payload = {
+                "expected_revision": expected_revision,
+                "expected_decision_state_version": expected_decision_state_version,
+            }
+        return await self._submit_run_command(
+            run_id, "resolve", idempotency_key, payload=payload,
+        )
 
-    async def _submit_run_command(self, run_id, action, idempotency_key):
+    async def _submit_run_command(self, run_id, action, idempotency_key, *, payload=None):
         headers = {"Idempotency-Key": idempotency_key}
+        request_payload = payload or {}
         try:
             return await self._request(
-                "POST", f"/api/runs/{run_id}/{action}/", headers=headers, json={},
+                "POST", f"/api/runs/{run_id}/{action}/", headers=headers,
+                json=request_payload,
             )
         except McpApiError as error:
             if error.code != "api_unavailable":

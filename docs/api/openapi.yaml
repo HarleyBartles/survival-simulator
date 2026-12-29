@@ -412,6 +412,12 @@ paths:
                   additionalProperties: false
                 - type: object
                   additionalProperties: false
+                  required: [expected_revision, expected_decision_state_version]
+                  properties:
+                    expected_revision: { type: integer, minimum: 0 }
+                    expected_decision_state_version: { type: integer, minimum: 0 }
+                - type: object
+                  additionalProperties: false
                   required: [action, visit_id, person_id, response]
                   properties:
                     action: { type: string, const: housekeeping_consent }
@@ -613,6 +619,7 @@ components:
     McpRunSummary:
       type: object
       required: [id, execution_version, scenario, status, simulation_time, clock, revision,
+                 decision_state_version,
                  available_person_choice, pending_decisions, pending_decisions_truncated,
                  counts, people_preview, recent_events]
       properties:
@@ -623,6 +630,7 @@ components:
         simulation_time: { type: integer, minimum: 0 }
         clock: { type: string }
         revision: { type: integer, minimum: 0 }
+        decision_state_version: { type: integer, minimum: 0 }
         available_person_choice: { type: boolean }
         pending_decisions:
           type: array

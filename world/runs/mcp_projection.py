@@ -28,6 +28,7 @@ def mcp_run_summary(run: Run) -> dict:
         "simulation_time": run.simulation_time,
         "clock": clock_label(run.simulation_time),
         "revision": run.revision,
+        "decision_state_version": run.decision_state_version,
         "available_person_choice": next_choice_available(run),
         "pending_decisions": [{
             "person_code": choice.person.code,

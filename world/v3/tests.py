@@ -4427,6 +4427,122 @@ class V3WaterJourneyTests(TransactionTestCase):
 
 
 class V3LifecycleApiTests(TestCase):
+    def _snapshot_token(self, run):
+        response = self.client.get(reverse("runs:mcp-summary", args=[run.pk]))
+        self.assertEqual(response.status_code, 200, response.json())
+        return response.json()
+
+    def _resolve_with_snapshot(self, run, snapshot, key):
+        return self.client.post(
+            reverse("runs:resolve", args=[run.pk]),
+            data=json.dumps({
+                "expected_revision": snapshot["revision"],
+                "expected_decision_state_version": snapshot["decision_state_version"],
+            }),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+    def test_mcp_snapshot_returns_decision_version_with_choice_availability(self):
+        run = create_run(
+            HotelStart("mcp-snapshot-version", 64_800, 1, 4, 1),
+            HotelSettings(seed=824),
+        )
+
+        snapshot = self._snapshot_token(run)
+
+        self.assertEqual(snapshot["revision"], run.revision)
+        self.assertEqual(snapshot["decision_state_version"], run.decision_state_version)
+        self.assertFalse(snapshot["available_person_choice"])
+
+    def test_resolve_rejects_decision_state_only_stale_snapshot_without_enqueue(self):
+        run = create_run(
+            HotelStart("mcp-stale-choice-snapshot", 64_800, 1, 4, 1),
+            HotelSettings(seed=825),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+        snapshot = self._snapshot_token(run)
+        Run.objects.filter(pk=run.pk).update(
+            decision_state_version=run.decision_state_version + 1,
+        )
+        current = Run.objects.get(pk=run.pk)
+        self.assertEqual(current.revision, snapshot["revision"])
+        self.assertNotEqual(current.decision_state_version, snapshot["decision_state_version"])
+
+        response = self._resolve_with_snapshot(run, snapshot, "mcp-stale-choice-snapshot")
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "stale_snapshot")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_resolve_with_matching_snapshot_and_no_choice_keeps_no_pending_result(self):
+        run = create_run(
+            HotelStart("mcp-no-choice-snapshot", 64_800, 1, 4, 1),
+            HotelSettings(seed=826),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+        snapshot = self._snapshot_token(run)
+
+        response = self._resolve_with_snapshot(run, snapshot, "mcp-no-choice-snapshot")
+
+        self.assertEqual(response.status_code, 409, response.json())
+        self.assertEqual(response.json()["error"], "no_pending_boundary")
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_resolve_rejects_partial_snapshot_token_without_enqueue(self):
+        run = create_run(
+            HotelStart("mcp-partial-choice-snapshot", 64_800, 1, 4, 1),
+            HotelSettings(seed=827),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+
+        response = self.client.post(
+            reverse("runs:resolve", args=[run.pk]),
+            data=json.dumps({"expected_revision": run.revision}),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-partial-choice-snapshot",
+        )
+
+        self.assertEqual(response.status_code, 400, response.json())
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+        negative_version = self.client.post(
+            reverse("runs:resolve", args=[run.pk]),
+            data=json.dumps({
+                "expected_revision": -1,
+                "expected_decision_state_version": run.decision_state_version,
+            }),
+            content_type="application/json", HTTP_IDEMPOTENCY_KEY="mcp-negative-snapshot-version",
+        )
+        self.assertEqual(negative_version.status_code, 400, negative_version.json())
+        self.assertFalse(RunCommand.objects.filter(run=run).exists())
+
+    def test_accepted_resolve_retry_returns_original_receipt_after_snapshot_changes(self):
+        run = create_run(
+            HotelStart("mcp-resolve-retry-snapshot", 64_800, 1, 4, 1),
+            HotelSettings(seed=828),
+        )
+        Run.objects.filter(pk=run.pk).update(status=Run.Status.RUNNING)
+        guest = run.people.get(code="guest-001")
+        V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=run.revision, packet={},
+            status=V3ChoiceRequest.Status.FROZEN,
+        )
+        snapshot = self._snapshot_token(run)
+        self.assertTrue(snapshot["available_person_choice"])
+
+        accepted = self._resolve_with_snapshot(run, snapshot, "mcp-resolve-retry-snapshot")
+        self.assertEqual(accepted.status_code, 202, accepted.json())
+        Run.objects.filter(pk=run.pk).update(
+            revision=run.revision + 1,
+            decision_state_version=run.decision_state_version + 1,
+        )
+
+        retried = self._resolve_with_snapshot(run, snapshot, "mcp-resolve-retry-snapshot")
+
+        self.assertEqual(retried.status_code, 202, retried.json())
+        self.assertEqual(retried.json()["command_id"], accepted.json()["command_id"])
+        self.assertFalse(retried.json()["created"])
+        self.assertEqual(RunCommand.objects.filter(run=run).count(), 1)
+
     def test_historical_v2_pause_and_resume_remain_read_only(self):
         run = Run.objects.create(scenario="historical-pause-contract")
 
@@ -7224,6 +7340,83 @@ class V3McpResolveChoiceDispatchTests(TestCase):
 
 
 class V3IndependentWorkerConnectionTests(TransactionTestCase):
+    def test_mcp_snapshot_projection_blocks_run_first_choice_writer(self):
+        run = create_run(
+            HotelStart("mcp-snapshot-concurrent-writer", 64_800, 1, 4, 1),
+            HotelSettings(seed=949),
+        )
+        snapshot_projected = threading.Event()
+        writer_attempting = threading.Event()
+        writer_finished = threading.Event()
+        reader_responses = []
+        writer_errors = []
+
+        from world.runs import mcp_projection
+        actual_next_choice_available = mcp_projection.next_choice_available
+
+        def pause_after_choice_check(locked_run):
+            available = actual_next_choice_available(locked_run)
+            snapshot_projected.set()
+            if not writer_attempting.wait(10):
+                raise AssertionError("independent writer did not attempt its Run lock")
+            if writer_finished.wait(0.1):
+                raise AssertionError("choice writer passed the locked MCP snapshot")
+            return available
+
+        def read_snapshot_from_independent_connection():
+            close_old_connections()
+            try:
+                reader_responses.append(Client().get(reverse("runs:mcp-summary", args=[run.pk])))
+            except Exception as error:
+                writer_errors.append(error)
+            finally:
+                close_old_connections()
+
+        def write_choice_from_independent_connection():
+            close_old_connections()
+            try:
+                if not snapshot_projected.wait(10):
+                    raise AssertionError("MCP reader did not reach its locked projection")
+                writer_attempting.set()
+                with transaction.atomic():
+                    locked_run = Run.objects.select_for_update().get(pk=run.pk)
+                    guest = locked_run.people.get(code="guest-001")
+                    V3ChoiceRequest.objects.create(
+                        run=locked_run, person=guest, source_revision=locked_run.revision,
+                        packet={}, status=V3ChoiceRequest.Status.FROZEN,
+                    )
+                    locked_run.decision_state_version += 1
+                    locked_run.save(update_fields=["decision_state_version"])
+            except Exception as error:
+                writer_errors.append(error)
+            finally:
+                writer_finished.set()
+                close_old_connections()
+
+        writer = threading.Thread(target=write_choice_from_independent_connection)
+        with patch.object(mcp_projection, "next_choice_available", pause_after_choice_check):
+            reader = threading.Thread(target=read_snapshot_from_independent_connection)
+            writer.start()
+            reader.start()
+            reader.join(10)
+            writer.join(10)
+
+        self.assertFalse(reader.is_alive(), "MCP snapshot reader did not finish")
+        self.assertFalse(writer.is_alive(), "independent choice writer did not finish")
+        self.assertFalse(writer_errors, writer_errors)
+        self.assertEqual(len(reader_responses), 1)
+        response = reader_responses[0]
+        self.assertEqual(response.status_code, 200, response.content)
+        before = response.json()
+        self.assertFalse(before["available_person_choice"])
+        self.assertEqual(before["pending_decisions"], [])
+        self.assertEqual(before["decision_state_version"], run.decision_state_version)
+
+        after_response = Client().get(reverse("runs:mcp-summary", args=[run.pk]))
+        after = after_response.json()
+        self.assertTrue(after["available_person_choice"])
+        self.assertEqual(after["decision_state_version"], before["decision_state_version"] + 1)
+
     def test_independent_choice_writer_invalidates_speculative_advance_before_commit(self):
         run = create_run(
             HotelStart("independent-commit-choice-race", 0, 2, 4, 1),

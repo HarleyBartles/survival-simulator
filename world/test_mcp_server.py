@@ -1,5 +1,7 @@
 """MCP protocol adapter behavior and ambiguous-command recovery."""
 
+import json
+
 import httpx
 from django.test import SimpleTestCase
 from mcp.server.mcpserver.exceptions import ToolError
@@ -423,6 +425,7 @@ class McpServerToolTests(SimpleTestCase):
             return json_response(request, {
                 "id": 7, "execution_version": "v3", "scenario": "hotel", "status": "ready",
                 "simulation_time": 90, "clock": "00:01:30", "revision": 2,
+                "decision_state_version": 4,
                 "available_person_choice": False, "pending_decisions": [],
                 "pending_decisions_truncated": False,
                 "counts": {"people": 1, "events": 0, "activities": 0, "evidence": 0},
@@ -443,6 +446,7 @@ class McpServerToolTests(SimpleTestCase):
             await api.close()
 
         self.assertEqual(run.structured_content["revision"], 2)
+        self.assertEqual(run.structured_content["decision_state_version"], 4)
         self.assertEqual(person.structured_content["needs"]["hunger"], 0.3)
         self.assertEqual(person.structured_content["revision"], 2)
         self.assertIsNone(person.structured_content["active_sleep"])
@@ -495,7 +499,10 @@ class McpServerToolTests(SimpleTestCase):
             requests.append(request)
             if request.method == "POST" and request.url.path.endswith(("/advance/", "/resolve/")):
                 self.assertEqual(request.headers["Idempotency-Key"], "mcp-command-7-1")
-                self.assertEqual(request.content, b"{}")
+                expected_body = ({"expected_revision": 12,
+                                  "expected_decision_state_version": 8}
+                                 if request.url.path.endswith("/resolve/") else {})
+                self.assertEqual(json.loads(request.content or b"{}"), expected_body)
                 return json_response(request, {
                     "command_id": "00000000-0000-0000-0000-000000000001",
                     "status": "queued", "created": True,
@@ -513,6 +520,7 @@ class McpServerToolTests(SimpleTestCase):
             })
             resolution = await server.call_tool("resolve_run", {
                 "run_id": 7, "idempotency_key": "mcp-command-7-1",
+                "expected_revision": 12, "expected_decision_state_version": 8,
             })
         finally:
             await api.close()
@@ -539,7 +547,10 @@ class McpServerToolTests(SimpleTestCase):
                 seen_posts.append(request)
                 self.assertEqual(request.url.path, "/api/runs/7/resolve/")
                 self.assertEqual(request.headers["Idempotency-Key"], "mcp-resolve-recover-1")
-                self.assertEqual(request.content, b"{}")
+                self.assertEqual(json.loads(request.content or b"{}"), {
+                    "expected_revision": 22,
+                    "expected_decision_state_version": 5,
+                })
                 raise httpx.ReadTimeout("response lost", request=request)
             if request.url.path.endswith("by-idempotency-key/"):
                 self.assertEqual(request.url.params["idempotency_key"], "mcp-resolve-recover-1")
@@ -555,6 +566,7 @@ class McpServerToolTests(SimpleTestCase):
         try:
             result = await create_server(api).call_tool("resolve_run", {
                 "run_id": 7, "idempotency_key": "mcp-resolve-recover-1",
+                "expected_revision": 22, "expected_decision_state_version": 5,
             })
         finally:
             await api.close()
@@ -563,6 +575,47 @@ class McpServerToolTests(SimpleTestCase):
         self.assertTrue(result.structured_content["reconciled"])
         self.assertFalse(result.structured_content["complete"])
         self.assertEqual(len(seen_posts), 1)
+
+    async def test_resolve_returns_typed_stale_snapshot_result(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return json_response(request, {
+                "error": "stale_snapshot",
+                "message": "Run decision state changed since get_run; refresh before resolving.",
+            }, status=409)
+
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(handler))
+        try:
+            result = await create_server(api).call_tool("resolve_run", {
+                "run_id": 7, "idempotency_key": "mcp-stale-1",
+                "expected_revision": 23, "expected_decision_state_version": 9,
+            })
+        finally:
+            await api.close()
+
+        self.assertEqual(result.structured_content["status"], "stale_snapshot")
+        self.assertFalse(result.structured_content["complete"])
+        self.assertTrue(result.structured_content["refresh_required"])
+        self.assertEqual(json.loads(requests[0].content or b"{}"), {
+            "expected_revision": 23, "expected_decision_state_version": 9,
+        })
+        self.assertEqual(len(requests), 1)
+
+    async def test_resolve_rejects_partial_snapshot_token_before_api_request(self):
+        api = SimulationApi("http://127.0.0.1:8123", "test_db",
+                            transport=httpx.MockTransport(
+                                lambda request: self.fail("partial token contacted API")))
+        try:
+            with self.assertRaisesRegex(ToolError, "both snapshot versions"):
+                await create_server(api).call_tool("resolve_run", {
+                    "run_id": 7, "idempotency_key": "mcp-partial-1",
+                    "expected_revision": 23,
+                })
+        finally:
+            await api.close()
 
     async def test_resolve_timeout_rejects_receipt_for_an_advance_with_the_same_key(self):
         def handler(request):
