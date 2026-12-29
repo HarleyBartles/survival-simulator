@@ -998,6 +998,7 @@ def next_choice_available(run: Run) -> bool:
                 and guest.pk not in active_service_waiters
                 and ((_guest_meal_choice_location_available(run, guest)
                       and guest_hunger_choice_due(guest, run.simulation_time))
+                     or _guest_meal_opportunity_due(run, guest)
                      or (sleep_choice_due(guest, run.simulation_time)
                          and sleep_route_available(guest))
                       or has_water_choice or guest_recreation_choice_due(run, guest))
