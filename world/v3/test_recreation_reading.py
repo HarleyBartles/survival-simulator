@@ -274,6 +274,35 @@ class GuestReadingChoiceTests(TransactionTestCase):
         self.assertEqual(run.events.filter(
             kind="v3.guest.recreation_completed", payload__episode_id=episode.pk,
         ).count(), 1)
+        from world.history.event_history import public_run_events
+        from world.history.person_history import _person_event_scope
+        private_recreation_kinds = {
+            "v3.guest.recreation_pressure_reached",
+            "v3.guest.recreation_travel_started",
+            "v3.guest.recreation_started",
+            "v3.guest.recreation_completed",
+            "v3.guest.recreation_interrupted",
+            "v3.guest.activity_observed",
+        }
+        self.assertFalse(public_run_events(run).filter(
+            kind__in=private_recreation_kinds,
+        ).exists())
+        guest_events = _person_event_scope(
+            run_id=run.pk, person_code=guest.code, person_id=guest.pk,
+        )
+        self.assertEqual(set(guest_events.filter(
+            kind__in=private_recreation_kinds,
+        ).values_list("kind", flat=True)), {
+            "v3.guest.recreation_travel_started",
+            "v3.guest.recreation_started",
+            "v3.guest.recreation_completed",
+        })
+        witness_events = _person_event_scope(
+            run_id=run.pk, person_code=witness.code, person_id=witness.pk,
+        )
+        self.assertEqual(witness_events.filter(
+            kind="v3.guest.activity_observed",
+        ).count(), 2)
         guest.recreation = Decimal("0.450")
         guest.save(update_fields=["recreation"])
         later_choice = freeze_guest_choice(run.pk, guest.pk)
@@ -327,6 +356,14 @@ class GuestReadingChoiceTests(TransactionTestCase):
         guest.refresh_from_db()
         self.assertEqual(episode.status, V3RecreationEpisode.Status.INTERRUPTED)
         self.assertEqual(guest.recreation, Decimal("0.450"))
+        from world.history.event_history import public_run_events
+        from world.history.person_history import _person_event_scope
+        self.assertFalse(public_run_events(run).filter(
+            kind="v3.guest.recreation_interrupted",
+        ).exists())
+        self.assertTrue(_person_event_scope(
+            run_id=run.pk, person_code=guest.code, person_id=guest.pk,
+        ).filter(kind="v3.guest.recreation_interrupted").exists())
 
     def test_assigned_room_reading_is_not_offered_during_housekeeping_visit(self):
         from world.codex import StaffJobName
