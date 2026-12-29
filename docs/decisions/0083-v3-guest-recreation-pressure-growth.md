@@ -4,6 +4,7 @@
 - Date: 2026-12-29
 - Supersedes: None
 - Amends: [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md) and [ADR-0081](0081-v3-guest-in-room-tv-recreation.md)
+- Amended by: [ADR-0084](0084-v3-voluntary-guest-reading.md)
 
 ## Context
 
@@ -25,12 +26,12 @@ At each committed v3 time boundary, the engine accrues growth only for elapsed s
 
 When the guest reaches the existing 0.45 offer threshold, the existing eligibility rules may expose a voluntary assigned-room TV choice and its finite deferral option. Growth does not select the option or override other eligible needs. The existing TV episode remains responsible for its saved travel/watch deadlines and completion-only recreation reduction.
 
-This slice applies only to guests. It does not define staff recreation or shift-duty behavior. Reading may reduce the same pressure only when reading becomes a modeled activity. Lounge TV, group viewing, and social interaction remain out of scope. No choice frequency or population calibration is claimed.
+This slice applies only to guests. It does not define staff recreation or shift-duty behavior. Reading may reduce the same pressure when implemented as a modeled activity; ADR-0084 sets the first bounded reading behavior. Lounge TV, group viewing, and social interaction remain out of scope. No choice frequency or population calibration is claimed.
 
 ## Consequences
 
 - Pressure can make a previously completed TV activity eligible again after enough awake time, while individual seeded rates create small reproducible variation.
 - Persisted remainders and sleep boundaries make pressure values independent of how committed time is partitioned and support worker replacement.
-- The new behavior requires a schema field and is restricted to definition 12/ruleset v10 so saved earlier Runs retain their prior behavior.
+- The new growth behavior requires a schema field and is restricted to definition 12/ruleset v10 so saved earlier Runs retain their prior behavior.
 - The rate band, existing threshold, and TV effect remain provisional. Deterministic mechanics and recovery tests do not establish natural choice frequency or calibrated guest behavior.
 - Staff recreation requires a separate design that honors demand-backed on-duty obligations.

@@ -1944,6 +1944,8 @@ class DecisionOption(TypedModel):
     travel_seconds: StrictInt | None = Field(default=None, ge=0)
     water_source_evidence_id: StrictInt | None = Field(default=None, gt=0)
     water_source_event_sequence: StrictInt | None = Field(default=None, gt=0)
+    reading_place_evidence_id: StrictInt | None = Field(default=None, gt=0)
+    reading_place_event_sequence: StrictInt | None = Field(default=None, gt=0)
     water_route: list[WaterRouteLeg] = Field(default_factory=list)
     travel_route: list[WaterRouteLeg] = Field(default_factory=list)
     origin_location_id: str | None = None

@@ -18,6 +18,12 @@ PERSON_SCOPED_EVENT_KINDS = frozenset({
     "v3.guest.arrival_observation_batch_completed",
     "v3.guest.meal_schedule_question_asked",
     "v3.guest.meal_schedule_communicated",
+    "v3.guest.recreation_pressure_reached",
+    "v3.guest.recreation_travel_started",
+    "v3.guest.recreation_started",
+    "v3.guest.recreation_completed",
+    "v3.guest.recreation_interrupted",
+    "v3.guest.activity_observed",
 })
 
 PERSON_SCOPED_EVENT_FILTER = (

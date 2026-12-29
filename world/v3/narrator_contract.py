@@ -419,6 +419,7 @@ _EVIDENCE_FIELDS = {
     'activity_outcome': {'outcome', 'reason_code', 'activity_code', 'target_location_code'},
     'personal_room_assignment': {'room_code'},
     'meal_service_schedule': {'breakfast', 'lunch', 'dinner'},
+    'reading_place_offered': {'activity_code', 'place_code'},
 }
 _PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'provider'}
 _OPTION_FIELDS = {
@@ -429,6 +430,8 @@ _OPTION_FIELDS = {
     'pressure_deferral': {'pressure', 'review_interval_seconds'},
     'sleep_choice': {'activity_code', 'intention_code', 'setting',
                      'expected_wake_at', 'expected_wake_label', 'travel_seconds'},
+    'recreation_reading': {'target_location_id', 'activity_code', 'intention_code',
+                           'setting', 'travel_seconds'},
     'task': {'action', 'task_code', 'task_status', 'commitment'},
     'guest_checkin': {'action', 'review_at'},
 }

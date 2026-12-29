@@ -88,9 +88,10 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0078](0078-v3-manager-directed-demand-work.md) | Let managers and deputies offer existing v3 demand work | Accepted; amends 0010, 0030 and 0070 |
 | [0079](0079-v3-preserve-unspecified-gender.md) | Preserve unspecified gender in v3 decision context | Accepted; amends 0061 |
 | [0080](0080-v3-direct-guest-reception-communication.md) | Let an arriving guest ask reception for saved meal hours | Accepted; amends 0012 and 0071 |
-| [0081](0081-v3-guest-in-room-tv-recreation.md) | Offer voluntary guest TV recreation in assigned rooms | Accepted; amends 0060; amended by 0083 |
+| [0081](0081-v3-guest-in-room-tv-recreation.md) | Offer voluntary guest TV recreation in assigned rooms | Accepted; amends 0060; amended by 0083 and 0084 |
 | [0082](0082-v3-mcp-coherent-choice-snapshots.md) | Bind v3 MCP choice resolution to a coherent snapshot | Accepted; amends 0060 and 0074 |
-| [0083](0083-v3-guest-recreation-pressure-growth.md) | Grow guest recreation pressure over awake time | Accepted; amends 0060 and 0081 |
+| [0083](0083-v3-guest-recreation-pressure-growth.md) | Grow guest recreation pressure over awake time | Accepted; amends 0060 and 0081; amended by 0084 |
+| [0084](0084-v3-voluntary-guest-reading.md) | Offer voluntary guest reading in known hotel places | Accepted; amends 0060, 0081, and 0083 |
 
 ## Writing and changing decisions
 

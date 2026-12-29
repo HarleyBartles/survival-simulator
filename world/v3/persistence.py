@@ -33,6 +33,7 @@ from world.scenarios.catalog import resolve_scenario
 from world.scenarios.manifest import (
     run_supports_first_hotel_hydration, run_supports_first_hotel_guest_tv_recreation,
     run_supports_first_hotel_guest_recreation_growth,
+    run_supports_first_hotel_guest_reading,
     scenario_manifest_for_preset,
     scenario_manifest_payload,
 )
@@ -261,12 +262,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -309,12 +310,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11", "12"} else {}),
+                    and preset.version in {"9", "10", "11", "12", "13"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -322,7 +323,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v10" if checkin_enabled and preset.version == "12"
+        bootstrap_ruleset=("v3.declared_hotel.v11" if checkin_enabled and preset.version == "13"
+                           else "v3.declared_hotel.v10" if checkin_enabled and preset.version == "12"
                            else "v3.declared_hotel.v9" if checkin_enabled and preset.version == "11"
                            else "v3.declared_hotel.v8" if checkin_enabled and preset.version == "10"
                            else "v3.declared_hotel.v7" if checkin_enabled and preset.version == "9"
@@ -333,6 +335,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
     recreation_growth_enabled = run_supports_first_hotel_guest_recreation_growth(run)
+    reading_enabled = run_supports_first_hotel_guest_reading(run)
     thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
                      if hydration_enabled else {})
 
@@ -342,7 +345,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     locations = {
         "lobby": Location.objects.create(
             run=run, code="lobby", name="Lobby", x=0, y=0,
-            activities=offered_activities("rest"), capacities={}, access_roles=[],
+            activities=offered_activities(*(["rest", "read"] if reading_enabled else ["rest"])),
+            capacities={}, access_roles=[],
             known_to_roles=["guest", "staff"],
         ),
         "restaurant": Location.objects.create(
@@ -361,6 +365,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             known_to_roles=["staff"],
         ),
     }
+    if reading_enabled:
+        locations["lounge"] = Location.objects.create(
+            run=run, code="lounge", name="Lounge", x=50, y=100,
+            activities=["read"], capacities={}, access_roles=[],
+            known_to_roles=["guest", "staff"],
+        )
     for index in range(1, start.guest_count + 1):
         code = f"room-{index:03d}"
         room_activities = ["sleep"]
@@ -368,6 +378,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         if run_supports_first_hotel_guest_tv_recreation(run):
             room_activities.append("watch_tv")
             room_capacities["watch_tv"] = 1
+        if reading_enabled:
+            room_activities.append("read")
         locations[code] = Location.objects.create(
             run=run, code=code, name=f"Guest room {index}", x=index * 10, y=200,
             activities=offered_activities(*room_activities), capacities=room_capacities,
@@ -387,7 +399,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11", "12"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13"}:
         Person.objects.create(
             run=run, code="staff-deputy", name="Deputy manager", role=Person.Role.STAFF,
             job_code=StaffJobName.DEPUTY_MANAGER.value,
@@ -517,8 +529,11 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}:
         _seed_initial_meal_schedule_knowledge(run)
+    if reading_enabled:
+        for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("code"):
+            seed_guest_reading_place_knowledge(run, guest)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
     return run
@@ -554,6 +569,48 @@ def _seed_scenario_water_source_knowledge(run: Run) -> None:
             )
             for location in sources
         ])
+
+
+def seed_guest_reading_place_knowledge(run: Run, guest: Person, *, source_event=None) -> None:
+    """Give one guest owner-scoped facts about public places that offer reading."""
+    from world.knowledge.contracts import EvidencePredicate
+    from world.v3.events import append_event
+
+    places = list(run.locations.filter(
+        code__in=("lobby", "lounge"),
+    ).order_by("code"))
+    places = [place for place in places if "read" in place.activities
+              and guest.role == Person.Role.GUEST
+              and guest.role in place.known_to_roles]
+    if not places:
+        return
+    existing_codes = set(Evidence.objects.filter(
+        run=run, owner=guest,
+        predicate=EvidencePredicate.READING_PLACE_OFFERED.value,
+        subject_code__in=[place.code for place in places],
+    ).values_list("subject_code", flat=True))
+    places = [place for place in places if place.code not in existing_codes]
+    if not places:
+        return
+    event = source_event or append_event(
+        run, "v3.scenario.reading_places_known", at=run.simulation_time,
+        person_id=guest.pk, actors=(guest.code,),
+        payload={"place_codes": [place.code for place in places]},
+    )
+    for place in places:
+        Evidence.objects.get_or_create(
+            run=run, owner=guest, subject_kind=EvidenceSubjectKind.WORLD.value,
+            subject_code=place.code,
+            predicate=EvidencePredicate.READING_PLACE_OFFERED.value,
+            event=event,
+            defaults={
+                "value": {"activity_code": "read", "place_code": place.code},
+                "kind": EvidenceKind.GENERATED.value,
+                "source": ("guest_arrival" if source_event else "first_hotel_definition_v13"),
+                "learned_at": event.simulation_time,
+                "effective_at": event.simulation_time,
+            },
+        )
 
 
 def _seed_initial_room_knowledge(run: Run) -> None:
@@ -668,7 +725,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         run_id=run_id,
     ).filter(
         Q(status=V3RecreationEpisode.Status.TRAVELLING, arrival_due_at=at)
-        | Q(status=V3RecreationEpisode.Status.WATCHING, watch_due_at=at),
+        | Q(status__in=(V3RecreationEpisode.Status.WATCHING,
+                       V3RecreationEpisode.Status.READING), activity_due_at=at),
     ).order_by("selected_at", "pk").values_list("pk", flat=True))
     attended = set(attended_order_ids)
     try:
@@ -829,6 +887,9 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                         actors=(guest.code,), location_id=lobby.pk,
                         payload={"arrival_id": arrival.pk, "arrival_order": arrival.arrival_order},
                     )
+                    from world.scenarios.manifest import run_supports_first_hotel_guest_reading
+                    if run_supports_first_hotel_guest_reading(run):
+                        seed_guest_reading_place_knowledge(run, guest, source_event=event)
                     if arrival_awareness_enabled:
                         from world.v3.awareness import record_guest_arrival_observations
 
@@ -957,11 +1018,15 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             from world.v3.recreation import settle_recreation_episode
             for episode_id in due_recreation:
                 episode = V3RecreationEpisode.objects.select_for_update().select_related(
-                    "person", "room", "choice",
+                    "person", "location", "choice",
                 ).get(pk=episode_id, run=run)
                 settle_recreation_episode(run, episode, at)
-                settled_recreation.append({"episode_id": episode.pk, "status": episode.status,
-                                           "watch_due_at": episode.watch_due_at})
+                deadline_key = ("watch_due_at" if episode.activity_code == "watch_tv"
+                                else "activity_due_at")
+                settled_recreation.append({
+                    "episode_id": episode.pk, "status": episode.status,
+                    deadline_key: episode.activity_due_at,
+                })
             from world.v3.meal_service_wait import settle_meal_service_wait
             settled_meal_service_waits = []
             for wait_id in due_meal_service_waits:

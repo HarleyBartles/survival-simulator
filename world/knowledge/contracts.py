@@ -36,9 +36,11 @@ class EvidencePredicate(StrEnum):
     NOTICE_OBSERVATION = "notice_observation"
     RESTAURANT_ENTRANCE_SIGN_READ = "restaurant_entrance_sign_read"
     WATER_SOURCE_OFFERED = "water_source_offered"
+    READING_PLACE_OFFERED = "reading_place_offered"
     PERSONAL_ROOM_ASSIGNMENT = "personal_room_assignment"
     CHECKIN_SERVICE_OBSERVED = "checkin_service_observed"
     GUEST_ARRIVAL_OBSERVED = "guest_arrival_observed"
+    ACTIVITY_OBSERVED = "activity_observed"
 
 
 class ActivityExperienceOutcome(StrEnum):
