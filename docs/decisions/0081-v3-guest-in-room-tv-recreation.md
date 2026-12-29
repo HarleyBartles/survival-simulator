@@ -4,6 +4,7 @@
 - Date: 2026-12-26
 - Supersedes: None
 - Amends: [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md)
+- Amended by: [ADR-0083](0083-v3-guest-recreation-pressure-growth.md)
 
 ## Context
 
