@@ -80,7 +80,7 @@
 - [x] Add ADR-0082 and update the decision index with the accepted coherent pair, legacy omission behavior, stale rejection, idempotency and refresh procedure.
 - [x] Update the API OpenAPI contract, MCP spec and runbook to document same-snapshot fields, optional all-or-nothing token use, definite stale refresh/new intent, and same-key retry after ambiguous outcomes.
 - [x] Run the repository-required checks. The complete Django suite passed 593 tests, and the post-review targeted rerun passed 4 tests.
-- [ ] Inspect the exact final diff, request fresh independent review, address findings, and repeat review/checks on the final head before integration.
+- [x] Inspect the exact final diff, request fresh independent review, address findings, and repeat review/checks on the final head before integration.
 
 ## Stop Conditions
 
