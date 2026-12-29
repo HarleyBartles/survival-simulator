@@ -32,6 +32,53 @@ GUEST_ARRIVAL_ATTENTION_SPAN = 10_000
 
 
 @transaction.atomic
+def record_shared_activity_observations(run: Run, source_event: WorldEvent) -> None:
+    """Record owner-scoped passive observations of a public activity event."""
+    locked_run = Run.objects.select_for_update().get(pk=run.pk)
+    source = WorldEvent.objects.get(pk=source_event.pk, run=locked_run)
+    if (source.kind not in {"v3.guest.recreation_started", "v3.guest.recreation_completed"}
+            or source.location_id is None or source.location.code not in {"lobby", "lounge"}
+            or not source.actors):
+        raise ValueError("shared activity observation requires a public recreation event")
+    travelling_ids = _travelling_person_ids(locked_run)
+    observers = Person.objects.filter(
+        run=locked_run, location_id=source.location_id,
+    ).exclude(code__in=source.actors).exclude(pk__in=travelling_ids).order_by("code")
+    for observer in observers:
+        value = {
+            "event_kind": source.kind,
+            "participants": list(source.actors),
+            "activity_code": source.payload.get("activity_code"),
+            "location_code": source.location.code,
+        }
+        _, created = Evidence.objects.get_or_create(
+            run=locked_run, owner=observer,
+            subject_kind=EvidenceSubjectKind.EVENT.value,
+            subject_code=f"world-event:{source.sequence}",
+            predicate=EvidencePredicate.ACTIVITY_OBSERVED.value,
+            event=source,
+            defaults={
+                "value": value, "kind": EvidenceKind.OBSERVED.value,
+                "source": source.kind,
+                "learned_at": source.simulation_time,
+                "effective_at": source.simulation_time,
+            },
+        )
+        if created:
+            append_event(
+                locked_run, "v3.guest.activity_observed", at=source.simulation_time,
+                person_id=observer.pk, actors=(observer.code,),
+                location_id=source.location_id,
+                payload={"source_event_sequence": source.sequence,
+                         "event_kind": source.kind,
+                         "participants": list(source.actors),
+                         "activity_code": source.payload.get("activity_code"),
+                         "location_code": source.location.code},
+                causal_event_sequence=source.sequence,
+            )
+
+
+@transaction.atomic
 def record_checkin_service_observations(run: Run, source_event: WorldEvent) -> None:
     """Persist the lobby observers for one service-start event exactly once.
 

@@ -60,13 +60,14 @@ def serialize_run(run):
         episode.person_id: episode
         for episode in run.v3_recreation_episodes.filter(
             status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                        V3RecreationEpisode.Status.WATCHING),
-        ).select_related("room")
+                        V3RecreationEpisode.Status.WATCHING,
+                        V3RecreationEpisode.Status.READING),
+        ).select_related("location")
     }
     latest_recreation = {}
     for episode in run.v3_recreation_episodes.filter(
             status=V3RecreationEpisode.Status.COMPLETE,
-    ).select_related("room").order_by("person_id", "-completed_at", "-pk"):
+    ).select_related("location").order_by("person_id", "-completed_at", "-pk"):
         latest_recreation.setdefault(episode.person_id, episode)
     latest_water_outcomes = {}
     for journey in run.v3_water_journeys.filter(
@@ -169,20 +170,26 @@ def serialize_run(run):
             }
         recreation = active_recreation.get(person.pk)
         if recreation is not None:
-            deadline = recreation.arrival_due_at or recreation.watch_due_at
+            deadline = recreation.arrival_due_at or recreation.activity_due_at
             item["recreation_episode"] = {
                 "id": recreation.pk, "status": recreation.status,
-                "room_code": recreation.room.code,
+                "activity_code": recreation.activity_code,
+                **({"room_code": recreation.location.code}
+                   if recreation.location.code.startswith("room-") else
+                   {"location_code": recreation.location.code}),
                 "deadline_at": deadline,
                 "remaining_seconds": (max(0, deadline - run.simulation_time)
                                       if deadline is not None else 0),
             }
-        latest_tv = latest_recreation.get(person.pk)
-        if latest_tv is not None:
+        latest_episode = latest_recreation.get(person.pk)
+        if latest_episode is not None:
             item["latest_recreation_outcome"] = {
-                "episode_id": latest_tv.pk, "activity_code": "watch_tv",
-                "room_code": latest_tv.room.code,
-                "completed_at": latest_tv.completed_at,
+                "episode_id": latest_episode.pk,
+                "activity_code": latest_episode.activity_code,
+                **({"room_code": latest_episode.location.code}
+                   if latest_episode.location.code.startswith("room-") else
+                   {"location_code": latest_episode.location.code}),
+                "completed_at": latest_episode.completed_at,
             }
         visit = active_visits.get(person.pk)
         occupant_visit = guest_cleaning_visits.get(person.pk)

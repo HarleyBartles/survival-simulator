@@ -282,12 +282,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         next_due = min([due for due in (next_due, runtime.next_sleep_due_at)
                         if due is not None])
     recreation_due = run.v3_recreation_episodes.filter(
-        status__in=("travelling", "watching"),
-    ).values_list("status", "arrival_due_at", "watch_due_at")
-    for status, arrival_due_at, watch_due_at in recreation_due:
-        due = arrival_due_at if status == "travelling" else watch_due_at
+        status__in=("travelling", "watching", "reading"),
+    ).values_list("status", "arrival_due_at", "activity_due_at")
+    for status, arrival_due_at, activity_due_at in recreation_due:
+        due = arrival_due_at if status == "travelling" else activity_due_at
         if due is None:
-            raise DecisionError("recreation_deadline_missing", "Active TV episode has no saved deadline")
+            raise DecisionError("recreation_deadline_missing", "Active recreation has no saved deadline")
         next_due = min([value for value in (next_due, due) if value is not None])
     for person in run.people.filter(role=Person.Role.GUEST).only("pressure_deferrals"):
         review_at = (person.pressure_deferrals or {}).get("recreation", {}).get("review_at")

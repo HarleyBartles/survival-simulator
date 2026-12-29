@@ -1,27 +1,71 @@
-"""Durable voluntary guest TV recreation for versioned first-hotel Runs."""
+"""Durable voluntary recreation activities for versioned first-hotel Runs."""
 
 from decimal import Decimal
 
 from world.codex import ActivityName, ACTIVITY_DEFINITIONS, PressureName
-from world.models import V3RecreationEpisode
+from world.models import Evidence, V3RecreationEpisode
 from world.v3.events import append_event
-from world.v3.recreation_pressure import effective_recreation
 
 
-def begin_tv_episode(run, person, choice, option):
-    """Revalidate and persist a personal trip to the guest's own room TV."""
+ACTIVE_STATUSES = (
+    V3RecreationEpisode.Status.TRAVELLING,
+    V3RecreationEpisode.Status.WATCHING,
+    V3RecreationEpisode.Status.READING,
+)
+
+
+def _activity_for_code(code):
+    try:
+        return ActivityName(code)
+    except ValueError as error:
+        raise ValueError(f"unsupported recreation activity {code!r}") from error
+
+
+def begin_recreation_episode(run, person, choice, option):
+    """Revalidate and persist a personal trip/activity at its saved deadline."""
     from world.decision import DecisionError
     from world.v3.restaurant import _shortest_route
+    from world.v3.recreation_pressure import effective_recreation
 
+    activity = _activity_for_code(option.get("activity_code"))
+    location = run.locations.filter(code=option.get("target_location_id")).first()
     assignment = getattr(person, "v3_room_assignment", None)
-    room = assignment.room if assignment is not None else None
-    if (person.role != "guest" or room is None or "guest" not in room.access_roles
-            or "watch_tv" not in room.activities
-            or effective_recreation(
-                person.recreation, person.recreation_growth_remainder,
-            ) < Decimal("0.45")
+    if activity == ActivityName.WATCH_TV:
+        available = (option.get("kind") == "recreation_tv"
+                     and option.get("id") == "tv:assigned-room"
+                     and location is not None and assignment is not None
+                     and assignment.room_id == location.pk
+                     and "watch_tv" in location.activities)
+    elif activity == ActivityName.READ:
+        from world.scenarios.manifest import run_supports_first_hotel_guest_reading
+        from world.knowledge import EvidencePredicate
+
+        room_is_own = assignment is not None and assignment.room_id == getattr(location, "pk", None)
+        public_place = location is not None and location.code in {"lobby", "lounge"}
+        known_public_place = Evidence.objects.filter(
+            run=run, owner=person, subject_code=option.get("target_location_id"),
+            predicate=EvidencePredicate.READING_PLACE_OFFERED.value,
+            event__sequence=option.get("reading_place_event_sequence"),
+            pk=option.get("reading_place_evidence_id"),
+            value={"activity_code": "read", "place_code": option.get("target_location_id")},
+        ).exists()
+        room_known = room_is_own and (
+            not run_supports_first_hotel_reading_checkin(run)
+            or _known_room_assignment(run, person, location.code)
+        )
+        available = (option.get("kind") == "recreation_reading"
+                     and option.get("id") == f"reading:{option.get('target_location_id')}"
+                     and run_supports_first_hotel_guest_reading(run)
+                     and location is not None and "read" in location.activities
+                     and (room_known or public_place and known_public_place))
+    else:
+        available = False
+    if (person.role != "guest" or not available or location is None
+            or (location.access_roles and "guest" not in location.access_roles)
+            or effective_recreation(person.recreation, person.recreation_growth_remainder)
+            < Decimal("0.45")
             or person.location.code != option.get("origin_location_id")):
-        raise DecisionError("recreation_unavailable", "Guest room TV is no longer available")
+        raise DecisionError("recreation_unavailable", "The selected recreation place is no longer available")
     if (run.v3_restaurant_orders.filter(
             person=person, status__in=("travelling", "returning", "wait_choice", "waiting",
                                        "seated", "preparing", "ready", "eating"),
@@ -33,78 +77,100 @@ def begin_tv_episode(run, person, choice, option):
             person=person, status__in=("travelling", "waiting"),
     ).exists()):
         raise DecisionError("recreation_conflict", "Guest already has a personal journey in progress")
-    from world.v3.housekeeping import active_housekeeping_visit_for_occupant
-    if active_housekeeping_visit_for_occupant(run, person) is not None:
-        raise DecisionError("recreation_conflict", "Guest room is in an active housekeeping visit")
-    route, travel_seconds = _shortest_route(run, person.location_id, room.pk)
+    if activity == ActivityName.WATCH_TV:
+        from world.v3.housekeeping import active_housekeeping_visit_for_occupant
+        if active_housekeeping_visit_for_occupant(run, person) is not None:
+            raise DecisionError("recreation_conflict", "Guest room is in an active housekeeping visit")
+    route, travel_seconds = _shortest_route(run, person.location_id, location.pk)
     legs = option.get("travel_route", [])
     leg_origin = lambda leg: (leg.origin_location_id if hasattr(leg, "origin_location_id")
                               else leg["origin_location_id"])
     leg_destination = lambda leg: (leg.destination_location_id if hasattr(leg, "destination_location_id")
                                    else leg["destination_location_id"])
     saved_route = ([leg_origin(legs[0]), *(leg_destination(leg) for leg in legs)]
-                   if legs else [room.code])
+                   if legs else [location.code])
     if (route is None or route != saved_route
             or travel_seconds != option.get("route_duration_seconds")):
-        raise DecisionError("recreation_route_changed", "The saved route to your room is no longer feasible")
-    duration = ACTIVITY_DEFINITIONS[ActivityName.WATCH_TV].duration_seconds
+        raise DecisionError("recreation_route_changed", "The saved route is no longer feasible")
+    duration = ACTIVITY_DEFINITIONS[activity].duration_seconds
+    active_status = (V3RecreationEpisode.Status.WATCHING
+                     if activity == ActivityName.WATCH_TV
+                     else V3RecreationEpisode.Status.READING)
     episode = V3RecreationEpisode.objects.create(
-        run=run, person=person, active_person=person, room=room, choice=choice,
-        status=(V3RecreationEpisode.Status.TRAVELLING if travel_seconds
-                else V3RecreationEpisode.Status.WATCHING),
+        run=run, person=person, active_person=person, location=location,
+        activity_code=activity.value, choice=choice,
+        status=(V3RecreationEpisode.Status.TRAVELLING if travel_seconds else active_status),
         route=route, selected_at=run.simulation_time,
         arrival_due_at=(run.simulation_time + travel_seconds if travel_seconds else None),
-        watch_started_at=(None if travel_seconds else run.simulation_time),
-        watch_due_at=(None if travel_seconds else run.simulation_time + duration),
+        activity_started_at=(None if travel_seconds else run.simulation_time),
+        activity_due_at=(None if travel_seconds else run.simulation_time + duration),
     )
-    if travel_seconds == 0:
-        append_event(
-            run, "v3.guest.recreation_started", at=run.simulation_time,
-            person_id=person.pk, actors=(person.code,), location_id=room.pk,
-            payload={"episode_id": episode.pk, "choice_request_id": choice.pk,
-                     "activity_code": ActivityName.WATCH_TV.value,
-                     "due_at": episode.watch_due_at},
-        )
+    if not travel_seconds:
+        _record_activity_started(run, episode, person, run.simulation_time)
     else:
         append_event(
             run, "v3.guest.recreation_travel_started", at=run.simulation_time,
             person_id=person.pk, actors=(person.code,), location_id=person.location_id,
             payload={"episode_id": episode.pk, "choice_request_id": choice.pk,
-                     "room_code": room.code, "arrival_due_at": episode.arrival_due_at,
-                     "route": route},
+                     "activity_code": activity.value, "location_code": location.code,
+                     "arrival_due_at": episode.arrival_due_at, "route": route},
         )
     return episode
 
+def _known_room_assignment(run, person, room_code):
+    from world.knowledge import EvidencePredicate
+    return Evidence.objects.filter(
+        run=run, owner=person, subject_code=room_code,
+        predicate=EvidencePredicate.PERSONAL_ROOM_ASSIGNMENT.value,
+        learned_at__lte=run.simulation_time,
+    ).exists()
+
+
+def run_supports_first_hotel_reading_checkin(run):
+    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    return run_supports_first_hotel_checkin(run)
+
+
+def _record_activity_started(run, episode, person, at):
+    event = append_event(
+        run, "v3.guest.recreation_started", at=at,
+        person_id=person.pk, actors=(person.code,), location_id=episode.location_id,
+        payload={"episode_id": episode.pk, "choice_request_id": episode.choice_id,
+                 "activity_code": episode.activity_code,
+                 "location_code": episode.location.code,
+                 "due_at": episode.activity_due_at},
+    )
+    if episode.location.code in {"lobby", "lounge"}:
+        from world.v3.awareness import record_shared_activity_observations
+        record_shared_activity_observations(run, event)
+    return event
+
 
 def settle_recreation_episode(run, episode, at):
-    """Settle one persisted arrival or TV deadline exactly once."""
+    """Settle one persisted arrival or activity deadline exactly once."""
     from world.decision import DecisionError
 
+    activity = _activity_for_code(episode.activity_code)
+    active_status = (V3RecreationEpisode.Status.WATCHING
+                     if activity == ActivityName.WATCH_TV
+                     else V3RecreationEpisode.Status.READING)
     if episode.status == V3RecreationEpisode.Status.TRAVELLING:
         if episode.arrival_due_at != at:
-            raise DecisionError("recreation_not_due", "Guest room arrival is not due")
-        episode.person.location = episode.room
+            raise DecisionError("recreation_not_due", "Activity arrival is not due")
+        episode.person.location = episode.location
         episode.person.save(update_fields=["location"])
-        duration = ACTIVITY_DEFINITIONS[ActivityName.WATCH_TV].duration_seconds
-        episode.status = V3RecreationEpisode.Status.WATCHING
+        episode.status = active_status
         episode.active_person = episode.person
         episode.arrival_due_at = None
-        episode.watch_started_at = at
-        episode.watch_due_at = at + duration
+        episode.activity_started_at = at
+        episode.activity_due_at = at + ACTIVITY_DEFINITIONS[activity].duration_seconds
         episode.save(update_fields=["status", "active_person", "arrival_due_at",
-                                    "watch_started_at", "watch_due_at"])
-        append_event(
-            run, "v3.guest.recreation_started", at=at, person_id=episode.person_id,
-            actors=(episode.person.code,), location_id=episode.room_id,
-            payload={"episode_id": episode.pk, "choice_request_id": episode.choice_id,
-                     "activity_code": ActivityName.WATCH_TV.value,
-                     "due_at": episode.watch_due_at},
-        )
+                                    "activity_started_at", "activity_due_at"])
+        _record_activity_started(run, episode, episode.person, at)
         return episode
-    if (episode.status != V3RecreationEpisode.Status.WATCHING
-            or episode.watch_due_at != at):
-        raise DecisionError("recreation_not_due", "TV activity is not due")
-    effect = ACTIVITY_DEFINITIONS[ActivityName.WATCH_TV].effect
+    if episode.status != active_status or episode.activity_due_at != at:
+        raise DecisionError("recreation_not_due", "Recreation activity is not due")
+    effect = ACTIVITY_DEFINITIONS[activity].effect
     recreation_effect = Decimal(str(effect[PressureName.RECREATION]))
     episode.person.recreation = max(Decimal("0"), episode.person.recreation + recreation_effect)
     episode.person.save(update_fields=["recreation"])
@@ -112,35 +178,42 @@ def settle_recreation_episode(run, episode, at):
     episode.active_person = None
     episode.completed_at = at
     episode.save(update_fields=["status", "active_person", "completed_at"])
-    append_event(
+    event = append_event(
         run, "v3.guest.recreation_completed", at=at, person_id=episode.person_id,
-        actors=(episode.person.code,), location_id=episode.room_id,
+        actors=(episode.person.code,), location_id=episode.location_id,
         payload={"episode_id": episode.pk, "choice_request_id": episode.choice_id,
-                 "activity_code": ActivityName.WATCH_TV.value,
+                 "activity_code": activity.value,
                  "effect": {"recreation": float(recreation_effect)},
                  "completed_at": at},
     )
+    if episode.location.code in {"lobby", "lounge"}:
+        from world.v3.awareness import record_shared_activity_observations
+        record_shared_activity_observations(run, event)
     return episode
 
 
-def interrupt_tv_episode_for_housekeeping(run, person_id, choice):
-    """End an awake guest's TV episode when they answer an in-room work-key request."""
+def interrupt_recreation_for_housekeeping(run, person_id, choice):
+    """Interrupt an active assigned-room recreation activity for its occupant response."""
     from world.models import Person
 
     episode = V3RecreationEpisode.objects.select_for_update().filter(
-        run=run, person_id=person_id, status=V3RecreationEpisode.Status.WATCHING,
+        run=run, person_id=person_id,
+        status__in=(V3RecreationEpisode.Status.WATCHING, V3RecreationEpisode.Status.READING),
     ).first()
     if episode is None:
         return None
     person = Person.objects.select_for_update().get(pk=person_id, run=run)
+    assignment = getattr(person, "v3_room_assignment", None)
+    if assignment is None or assignment.room_id != episode.location_id:
+        return None
     episode.status = V3RecreationEpisode.Status.INTERRUPTED
     episode.active_person = None
     episode.save(update_fields=["status", "active_person"])
     append_event(
         run, "v3.guest.recreation_interrupted", at=run.simulation_time,
-        person_id=person.pk, actors=(person.code,), location_id=episode.room_id,
+        person_id=person.pk, actors=(person.code,), location_id=episode.location_id,
         payload={"episode_id": episode.pk, "choice_request_id": choice.pk,
-                 "activity_code": ActivityName.WATCH_TV.value,
+                 "activity_code": episode.activity_code,
                  "reason": "responded_to_housekeeping"},
     )
     return episode

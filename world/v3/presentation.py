@@ -212,9 +212,16 @@ def _recent_history(choice):
                 recreation = V3RecreationEpisode.objects.filter(
                     choice_id=previous.pk,
                     status=V3RecreationEpisode.Status.COMPLETE,
-                ).values_list("completed_at", flat=True).first()
+                ).select_related("location").first()
                 if recreation is not None:
-                    experienced_outcome = "You watched TV in your assigned room and felt some recreation relief."
+                    if recreation.activity_code == "watch_tv":
+                        experienced_outcome = (
+                            "You watched TV in your assigned room and felt some recreation relief."
+                        )
+                    else:
+                        experienced_outcome = (
+                            f"You read in the {recreation.location.name} and felt some recreation relief."
+                        )
             if experienced_outcome is None:
                 accepted = WorldEvent.objects.filter(
                     run_id=choice.run_id, person_id=choice.person_id,

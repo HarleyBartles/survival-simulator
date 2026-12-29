@@ -35,7 +35,7 @@
 - Modify: `world/scenarios/catalog.py`
 - Modify: `world/scenarios/manifest.py`
 - Modify: `world/v3/persistence.py`
-- Modify: `world/v3/checkin.py`
+- Modify: `world/v3/narrator_contract.py`
 - Modify: `world/knowledge/contracts.py`
 - Test: `world/scenarios/tests/test_scenario_catalog.py`
 - Test: `world/scenarios/tests/test_scenario_manifest.py`
@@ -46,38 +46,40 @@
 - `run_supports_first_hotel_guest_reading(run) -> bool` is true only for first-hotel definition 13/ruleset v11.
 - `EvidencePredicate.READING_PLACE_OFFERED` identifies a guest owner's source-linked knowledge of a public reading place.
 
-- [ ] **Step 1: Add failure-first scenario tests** proving definition 12 has no lounge or read offering, definition 13 has one lounge and lobby/assigned-room reading, and the restaurant stays without read.
-- [ ] **Step 2: Add definition 13/ruleset v11** and carry forward every supported definition-12 capability without changing older gates.
-- [ ] **Step 3: Declare the v13 lounge and read offerings** in the lobby, lounge, and each assigned guest room; leave restaurant activities unchanged and do not add a chair allocator.
-- [ ] **Step 4: Seed public-place knowledge for each arriving guest** from scenario-declared guest knowledge, linked to that owner's scenario/arrival event; use the existing personal-room assignment fact for the assigned room. Revalidate live access and offering at choice admission.
-- [ ] **Step 5: Run scenario and knowledge tests**, including a scheduled guest learning public reading places on arrival and a checked-in guest learning their own room through the existing assignment event.
+- [x] **Step 1: Add failure-first scenario tests** proving definition 12 has no lounge or read offering, definition 13 has one lounge and lobby/assigned-room reading, and the restaurant stays without read.
+- [x] **Step 2: Add definition 13/ruleset v11** and carry forward every supported definition-12 capability without changing older gates.
+- [x] **Step 3: Declare the v13 lounge and read offerings** in the lobby, lounge, and each assigned guest room; leave restaurant activities unchanged and do not add a chair allocator.
+- [x] **Step 4: Seed public-place knowledge for each arriving guest** from scenario-declared guest knowledge, linked to that owner's scenario/arrival event; use the existing personal-room assignment fact for the assigned room. Revalidate live access and offering at choice admission.
+- [x] **Step 5: Run scenario and knowledge tests**, including arrival-event-linked public-place knowledge and the checked-in guest's own room assignment fact.
 
 ### Task 2: Generalize durable recreation episodes
 
 **Files:**
 - Modify: `world/models.py`
-- Create: generated `world/migrations/0117_v3_guest_reading_episode_fields.py`
+- Create: generated `world/migrations/0117_v3_recreation_activity_fields.py`
+- Create: generated `world/migrations/0118_v3_recreation_activity_status_constraint.py`
 - Modify: `world/v3/recreation.py`
 - Modify: `world/v3/persistence.py`
 - Modify: `world/v3/worker.py`
-- Modify: `world/v3/runtime.py`
 - Modify: `world/v3/projections.py`
 - Modify: `world/v3/awareness.py`
 - Modify: `world/knowledge/contracts.py`
+- Modify: `world/v3/narrator_contract.py`
+- Modify: `world/v3/presentation.py`
 - Test: `world/v3/test_recreation_reading.py`
 - Test: `world/v3/tests.py`
 
 **Interfaces:**
 - `V3RecreationEpisode` records an `activity_code`, target `location`, travel deadline, activity start and activity deadline. Existing rows migrate as `watch_tv` episodes with their original target and times.
-- `begin_reading_episode(run, person, choice, option)` validates owner, knowledge, access, location offering, pressure, active journeys and exact saved route before persisting one episode.
+- `begin_recreation_episode(run, person, choice, option)` validates owner, knowledge, access, location offering, pressure, active journeys and exact saved route before persisting one TV or reading episode.
 - `settle_recreation_episode(run, episode, at)` settles arrival or activity completion at the saved due time and applies the selected activity's effect only on completion.
 
-- [ ] **Step 1: Add failure-first reading lifecycle tests** for a local read, a trip to a public place, and a replaced worker settling the saved activity deadline once.
-- [ ] **Step 2: Add and verify an additive, data-preserving migration** that renames room/watch fields to location/activity fields, sets preexisting episodes to `watch_tv`, and adds a reading-active status.
-- [ ] **Step 3: Generalize episode creation and settlement** using declared `ActivityDefinition` duration and effect, retaining existing TV events and completion semantics.
-- [ ] **Step 4: Derive reading travel and activity timers from persisted episode state** and settle each exact phase once across replacement.
-- [ ] **Step 5: Update person/run projections** to expose the active activity, target location and deadline, and the latest activity-specific outcome.
-- [ ] **Step 6: Record idempotent source-linked passive observations** of reading starts/completions by visible co-present people in lobby/lounge, without waking them or creating interaction; private-room reading has no bystander.
+- [x] **Step 1: Add failure-first reading lifecycle tests** for a local read, a trip to a public place, and a replaced worker settling the saved activity deadline once.
+- [x] **Step 2: Add and verify an additive, data-preserving migration** that renames room/watch fields to location/activity fields, sets preexisting episodes to `watch_tv`, and adds a reading-active status.
+- [x] **Step 3: Generalize episode creation and settlement** using declared `ActivityDefinition` duration and effect, retaining existing TV events and completion semantics.
+- [x] **Step 4: Derive reading travel and activity timers from persisted episode state** and settle each exact phase once across replacement.
+- [x] **Step 5: Update person/run projections** to expose the active activity, target location and deadline, and the latest activity-specific outcome.
+- [x] **Step 6: Record idempotent source-linked passive observations** of reading starts/completions by visible co-present people in lobby/lounge, without waking them or creating interaction; private-room reading has no bystander.
 
 ### Task 3: Offer and revalidate voluntary reading choices
 
@@ -92,11 +94,11 @@
 - Reading choices use `DecisionOption` with kind `recreation_reading`, activity `read`, a stable location-specific ID, current origin and saved route/duration.
 - `freeze_guest_choice` offers each known, currently accessible, reachable allowed reading place alongside existing recreation and pressure choices.
 
-- [ ] **Step 1: Verify a new positive reading choice test fails** before implementing the option path.
-- [ ] **Step 2: Offer room, lobby, and lounge choices** only for definition 13, when recreation is due and no conflicting personal activity is active.
-- [ ] **Step 3: Revalidate pressure, definition, guest role, saved owner knowledge, destination whitelist, access, read offering, route and journey conflicts on acceptance.** Reject restaurant and unassigned-room destinations even if a forged packet names them.
-- [ ] **Step 4: Wire reading through the same exclusive durable episode path as TV** and let the existing choice/defer flow remain voluntary.
-- [ ] **Step 5: Exercise the failure-first negative cases** for restaurant access while open/closed, unknown lounge, inaccessible room, changed route and competing journey.
+- [x] **Step 1: Verify a new positive reading choice test fails** before implementing the option path.
+- [x] **Step 2: Offer room, lobby, and lounge choices** only for definition 13, when recreation is due and no conflicting personal activity is active.
+- [x] **Step 3: Revalidate pressure, definition, guest role, saved owner knowledge, destination whitelist, access, read offering, route and journey conflicts on acceptance.** Reject restaurant and unassigned-room destinations even if a forged packet names them.
+- [x] **Step 4: Wire reading through the same exclusive durable episode path as TV** and let the existing choice/defer flow remain voluntary.
+- [x] **Step 5: Exercise the failure-first negative cases** for restaurant access while open/closed, unknown lounge, inaccessible destination, changed route and competing journey.
 
 ### Task 4: Recovery, interruption, and closeout
 
@@ -113,9 +115,9 @@
 - Create: `docs/decisions/0084-v3-voluntary-guest-reading.md`
 - Remove: `.agents/plans/v3-guest-recreation-pressure-growth.md`
 
-- [ ] **Step 1: Interrupt active assigned-room reading when the guest answers housekeeping**, preserving the owner response and applying no reading effect; keep public reading uninterrupted by unrelated co-presence.
-- [ ] **Step 2: Test person-scoped start, completion and interruption history**, including causal choice IDs, target location, exact times, passive shared-place observations and no social-interaction event.
-- [ ] **Step 3: Verify migration preservation and definition 11/12 TV behavior** along with v13 reading and restaurant exclusion.
+- [x] **Step 1: Interrupt active assigned-room reading when the guest answers housekeeping**, preserving the owner response and applying no reading effect; keep public reading uninterrupted by unrelated co-presence.
+- [x] **Step 2: Test person-scoped start, completion and interruption history**, including causal choice IDs, target location, exact times, passive shared-place observations and no social-interaction event.
+- [x] **Step 3: Verify migration preservation and definition 11/12 TV behavior** along with v13 reading and restaurant exclusion.
 - [ ] **Step 4: Update ADR links, feature disposition and the Stage 5 roadmap** to reflect merged PR #427 and this reading slice; retire the fully delivered recreation-pressure plan because its accepted decision and implementation are already in the successor base.
 - [ ] **Step 5: Run focused and full required checks, review the final change against ADR-0008, ADR-0011, ADR-0012, ADR-0060, ADR-0083 and ADR-0084, obtain fresh exact-head review, integrate, and verify the local MCP target and schema.**
 

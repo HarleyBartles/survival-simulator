@@ -116,7 +116,8 @@ def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
             or V3RecreationEpisode.objects.filter(
                 run=run, person=guest,
                 status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                            V3RecreationEpisode.Status.WATCHING),
+                            V3RecreationEpisode.Status.WATCHING,
+                            V3RecreationEpisode.Status.READING),
             ).exists()
             or effective_recreation(
                 guest.recreation, guest.recreation_growth_remainder,
@@ -133,6 +134,94 @@ def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
 
     route, _ = _shortest_route(run, guest.location_id, room.pk)
     return route is not None
+
+
+def _guest_reading_options(run: Run, guest: Person | None) -> tuple[list[DecisionOption], list, set[str]]:
+    """Build read choices from owner facts, the guest's assignment, and live routes."""
+    from world.scenarios.manifest import run_supports_first_hotel_guest_reading
+    from world.knowledge import EvidencePredicate, KnownEvidence
+    from world.v3.restaurant import _shortest_route
+    from world.v3.recreation_pressure import effective_recreation
+
+    if (guest is None or not run_supports_first_hotel_guest_reading(run)
+            or effective_recreation(
+                guest.recreation, guest.recreation_growth_remainder,
+            ) < Decimal(str(PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at))):
+        return [], [], set()
+    if V3RecreationEpisode.objects.filter(
+        run=run, person=guest,
+        status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING),
+    ).exists():
+        return [], [], set()
+    public_facts = list(Evidence.objects.filter(
+        run=run, owner=guest,
+        predicate=EvidencePredicate.READING_PLACE_OFFERED.value,
+        subject_code__in=("lobby", "lounge"),
+    ).select_related("event").order_by("subject_code", "-learned_at", "-pk"))
+    facts_by_code = {}
+    locations = {place.code: place for place in run.locations.filter(
+        code__in=("lobby", "lounge"),
+    )}
+    for fact in public_facts:
+        place = locations.get(fact.subject_code)
+        if (fact.event_id is not None and fact.value == {
+                "activity_code": ActivityName.READ.value, "place_code": fact.subject_code,
+        } and place is not None
+                and "read" in place.activities
+                and (not place.access_roles or guest.role in place.access_roles)
+                and guest.role in place.known_to_roles):
+            facts_by_code.setdefault(place.code, fact)
+    room_fact = _personal_room_fact(run, guest)
+    assignment = getattr(guest, "v3_room_assignment", None)
+    candidates = []
+    if (assignment is not None and room_fact is not None
+            and room_fact.subject_code == assignment.room.code
+            and "read" in assignment.room.activities
+            and guest.role in assignment.room.access_roles):
+        candidates.append((assignment.room, room_fact, False))
+    candidates.extend((locations[code], fact, True)
+                      for code, fact in sorted(facts_by_code.items()))
+    options, known = [], []
+    known_codes = set()
+    connections = {(edge.origin.code, edge.destination.code): edge.travel_seconds
+                   for edge in run.connections.select_related("origin", "destination")}
+    for place, fact, is_public in candidates:
+        route, travel_seconds = _shortest_route(run, guest.location_id, place.pk)
+        if route is None or (route and route[0] != guest.location.code):
+            continue
+        legs = [WaterRouteLeg(
+            origin_location_id=origin, destination_location_id=destination,
+            travel_seconds=connections[(origin, destination)],
+        ) for origin, destination in zip(route, route[1:])]
+        options.append(DecisionOption(
+            id=f"reading:{place.code}", kind="recreation_reading",
+            target_location_id=place.code, origin_location_id=guest.location.code,
+            activity_code=ActivityName.READ.value,
+            intention_code=IntentionName.RECREATION,
+            setting=(SettingName.PRIVATE.value if not is_public else
+                     SettingName.QUIET_PUBLIC.value if place.code == "lobby" else
+                     SettingName.COMMUNAL.value),
+            reason=(f"Your recreation pressure {effective_recreation(guest.recreation, guest.recreation_growth_remainder):.3f} "
+                    f"has reached the leisure threshold. {place.name} offers reading."),
+            label=("Read in your room" if not is_public else f"Go to {place.name} and read")
+            if travel_seconds else f"Read in the {place.name.lower()}",
+            estimated_duration_seconds=travel_seconds + ACTIVITY_DEFINITIONS[ActivityName.READ].duration_seconds,
+            travel_route=legs, route_duration_seconds=travel_seconds,
+            reading_place_evidence_id=fact.pk if is_public else None,
+            reading_place_event_sequence=fact.event.sequence if is_public else None,
+        ))
+        if is_public:
+            known_codes.add(place.code)
+            known.append(KnownEvidence(
+                subject_kind=fact.subject_kind, subject_id=fact.subject_code,
+                predicate=fact.predicate, value=fact.value, kind=fact.kind,
+                source=fact.source, learned_at=fact.learned_at,
+                effective_at=fact.effective_at,
+                source_event_sequence=fact.event.sequence,
+            ))
+    return options, known, known_codes
 
 
 def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOption | None:
@@ -2387,7 +2476,7 @@ def _known_personal_room_code(run: Run, guest: Person) -> str | None:
 
 def _relevant_room_evidence(run: Run, guest: Person, options: list) -> list:
     room_relevant = any(
-        option.kind in {"sleep_choice", "restaurant_meal_choice"}
+        option.kind in {"sleep_choice", "restaurant_meal_choice", "recreation_reading"}
         or (option.kind == "intention" and any(
             action_id.startswith("sleep:")
             for action_id in option.feasible_action_ids
@@ -2422,7 +2511,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -2486,7 +2575,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     active_recreation_episode = (V3RecreationEpisode.objects.filter(
         run=run, person=guest,
         status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                    V3RecreationEpisode.Status.WATCHING),
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING),
     ).first() if guest is not None else None)
     active_recreation = active_recreation_episode is not None
     hunger_candidate = (guest is not None
@@ -2555,6 +2645,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                     estimated_duration_seconds=travel_seconds + duration,
                     travel_route=legs, route_duration_seconds=travel_seconds,
                 )
+    reading_options, reading_evidence, reading_place_codes = _guest_reading_options(run, guest)
     if (guest is None or assignment is None
             or guest.v3_sleep_episodes.filter(
                 status__in=("travelling", "sleeping"),
@@ -2565,10 +2656,13 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             ).exists()
             or (active_recreation and not (
                 housekeeping_visit is not None
-                and active_recreation_episode.status == V3RecreationEpisode.Status.WATCHING
+                and active_recreation_episode.status in (
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING,
+                )
             ))
             or not (hunger_candidate or fatigue_candidate or thirst_candidate
-                    or tv_option is not None
+                    or tv_option is not None or bool(reading_options)
                     or housekeeping_visit is not None)
             or (active_meal and housekeeping_visit is None)):
         raise DecisionError("guest_choice_unavailable", "Guest has no current restaurant journey choice")
@@ -2577,7 +2671,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         gender=guest.gender,
         conditions=guest.conditions, location_id=guest.location.code,
         known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code]
-                                        + list(water_source_codes))),
+                                        + list(water_source_codes)
+                                        + list(reading_place_codes))),
         personal_room_code=_known_personal_room_code(run, guest),
         needs={"hunger": float(effective_hunger(
                    guest.hunger, guest.hunger_growth_remainder,
@@ -2652,7 +2747,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     options.extend(water_options)
     if tv_option is not None:
         options.append(tv_option)
-    if tv_option is not None:
+    options.extend(reading_options)
+    if tv_option is not None or reading_options:
         repeat_count = int(recreation_defer.get("repeat_count", 0))
         interval = pressure_deferral_review_interval(repeat_count)
         options.append(PressureDeferralOption(
@@ -2719,7 +2815,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             candidate_intentions[option.id] = IntentionName.HANDLE_ROOM_VISIT.value
         elif option.id.startswith("sleep:") or option.id == "defer:fatigue":
             candidate_intentions[option.id] = IntentionName.REST.value
-        elif option.id == "defer:recreation" or option.id == "tv:assigned-room":
+        elif (option.id == "defer:recreation" or option.id == "tv:assigned-room"
+              or option.kind == "recreation_reading"):
             candidate_intentions[option.id] = IntentionName.RECREATION.value
         elif isinstance(option, DecisionOption):
             candidate_intentions[option.id] = option.intention_code.value
@@ -2733,6 +2830,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         activity_keys.add(ActivityName.SLEEP)
     if tv_option is not None:
         activity_keys.add(ActivityName.WATCH_TV)
+    if reading_options:
+        activity_keys.add(ActivityName.READ)
     activity_keys.update(ActivityName(option.activity_code) for option in water_options)
     setting_keys = ({SettingName.DINING} if any(
         option.id in {"meal:standard", "meal:wait-for-service"} for option in options
@@ -2741,6 +2840,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         setting_keys.add(SettingName.PRIVATE)
     if tv_option is not None:
         setting_keys.add(SettingName.PRIVATE)
+    setting_keys.update(SettingName(option.setting) for option in reading_options)
     setting_keys.update(SettingName(option.setting) for option in water_options)
     activity_definitions = {key: ACTIVITY_DEFINITIONS[key] for key in activity_keys}
     if fatigue_due:
@@ -2781,7 +2881,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         intention_definitions={key: INTENTION_DEFINITIONS[key] for key in intention_keys},
         activity_definitions=activity_definitions,
         setting_definitions={key: SETTING_DEFINITIONS[key] for key in setting_keys},
-        known_evidence=[*water_evidence, *_relevant_room_evidence(run, guest, options),
+        known_evidence=[*water_evidence, *reading_evidence,
+                        *_relevant_room_evidence(run, guest, options),
                         *_relevant_meal_schedule_evidence(run, guest, options)],
         active_housekeeping_cleaning=(HousekeepingCleaningContext(
             visit_id=housekeeping_visit.pk, room_code=housekeeping_visit.obligation.room.code,
@@ -3107,11 +3208,20 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if person.role != Person.Role.GUEST or V3RecreationEpisode.objects.filter(
                         run=run, person=person,
                         status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                                    V3RecreationEpisode.Status.WATCHING),
+                                    V3RecreationEpisode.Status.WATCHING,
+                                    V3RecreationEpisode.Status.READING),
                 ).exists():
                     raise DecisionError("recreation_unavailable", "Guest is already engaged in an activity")
-                from world.v3.recreation import begin_tv_episode
-                recreation_episode = begin_tv_episode(run, person, choice, selected.model_dump())
+                from world.v3.recreation import begin_recreation_episode
+                recreation_episode = begin_recreation_episode(run, person, choice, selected.model_dump())
+            elif (isinstance(selected, DecisionOption)
+                    and selected.kind == "recreation_reading"
+                    and selected.activity_code == ActivityName.READ.value):
+                person = Person.objects.select_for_update().select_related(
+                    "location", "v3_room_assignment__room",
+                ).get(pk=choice.person_id, run=run)
+                from world.v3.recreation import begin_recreation_episode
+                recreation_episode = begin_recreation_episode(run, person, choice, selected.model_dump())
             elif (isinstance(selected, DecisionOption)
                     and selected.kind in {"local_pressure_action", "travel_to_water"}):
                 person = Person.objects.select_for_update().select_related("location").get(
@@ -3233,8 +3343,8 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 else:
                     raise DecisionError("invalid_guest_choice", "Wait choice names an unknown action")
             elif isinstance(selected, HousekeepingCleaningResponseOption):
-                from world.v3.recreation import interrupt_tv_episode_for_housekeeping
-                interrupt_tv_episode_for_housekeeping(run, choice.person_id, choice)
+                from world.v3.recreation import interrupt_recreation_for_housekeeping
+                interrupt_recreation_for_housekeeping(run, choice.person_id, choice)
                 from world.v3.housekeeping import respond_to_entry_permission
                 visit = V3HousekeepingVisit.objects.filter(
                     pk=selected.visit_id, run=run,
