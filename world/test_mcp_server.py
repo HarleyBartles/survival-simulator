@@ -4,7 +4,10 @@ import json
 
 import httpx
 from django.test import SimpleTestCase
-from mcp.server.fastmcp.exceptions import ToolError
+try:
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:  # MCP SDK v1 compatibility for local legacy environments.
+    from mcp.server.fastmcp.exceptions import ToolError
 from world.mcp.api import McpApiError, SimulationApi
 from world.mcp.server import create_server
 

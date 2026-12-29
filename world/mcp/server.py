@@ -11,8 +11,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+try:
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:  # MCP SDK v1 compatibility for local legacy environments.
+    from mcp.server.fastmcp import FastMCP as MCPServer
+    from mcp.server.fastmcp.exceptions import ToolError
 
 from world.mcp.api import McpApiError, SimulationApi
 from world.mcp.lifecycle import ApplicationLifecycle, LifecycleError
@@ -29,8 +33,8 @@ def _checked(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
-def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = None) -> FastMCP:
-    server = FastMCP(
+def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = None) -> MCPServer:
+    server = MCPServer(
         name="survival-simulator-local",
         instructions=("Control one explicitly configured local Survival Simulator worktree and its Runs. "
                       "Use get_app_status, start_app, and stop_app for its database, API, and Run dispatcher. "
