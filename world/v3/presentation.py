@@ -1,6 +1,5 @@
 """Build and recover owner-scoped v3 decision presentations."""
 import json
-import hashlib
 import os
 from uuid import uuid4
 
@@ -19,6 +18,7 @@ from world.provider_attempt_history import (
     create_choice_invocation_locked,
 )
 from world.run_runtime_commands import assert_run_lease_locked
+from world.v3.fingerprints import canonical_json_digest
 from world.v3.narrator_contract import (
     NarratorHistoryEntry, NarratorOutput, narrator_input, narrator_payload, output_schema_for,
 )
@@ -34,11 +34,6 @@ PROMPT_VERSION = 'typed-person-scene-v13'
 def _advance(run):
     run.decision_state_version += 1
     run.save(update_fields=['decision_state_version'])
-
-
-def _packet_digest(packet):
-    data = json.dumps(packet, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-    return hashlib.sha256(data.encode('utf-8')).hexdigest()
 
 
 def request_scene(facts):
@@ -274,7 +269,7 @@ def presentation_for(choice_id, owner_id, generation):
         if choice.status != choice.Status.FROZEN or choice.source_revision != run.revision:
             raise DecisionError('stale_scene', 'Choice changed before scene generation')
         packet = DecisionPacket.model_validate(choice.packet)
-        digest = _packet_digest(choice.packet)
+        digest = canonical_json_digest(choice.packet)
         saved = choice.presentation
         if saved and saved.get('packet_digest') != digest:
             raise DecisionError('stale_scene', 'Writer attempt belongs to a different frozen packet')
@@ -356,7 +351,7 @@ def presentation_for(choice_id, owner_id, generation):
         current = V3ChoiceRequest.objects.select_for_update().get(pk=choice_id)
         if (run.revision != current.source_revision or run.decision_state_version != version
                 or current.status != current.Status.FROZEN
-                or _packet_digest(current.packet) != digest
+                or canonical_json_digest(current.packet) != digest
                 or not current.presentation or current.presentation.get('attempt') != attempt):
             raise DecisionError('stale_scene', 'Decision changed during scene generation')
         input_data = (narrator_payload(typed_input)
@@ -367,7 +362,8 @@ def presentation_for(choice_id, owner_id, generation):
                                 'attempt': attempt, 'packet_digest': digest, 'reason': reason,
                                 'submission_id': str(submission_id),
                                 'narration': structured, 'input': input_data,
-                                'input_digest': _packet_digest(input_data) if input_data is not None else None}
+                                'input_digest': canonical_json_digest(input_data)
+                                if input_data is not None else None}
         current.save(update_fields=['presentation'])
         _advance(run)
     return text

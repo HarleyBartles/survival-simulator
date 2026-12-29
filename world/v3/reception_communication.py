@@ -20,6 +20,7 @@ from world.models import (
 from world.run_runtime_commands import complete_run_command_locked
 from world.v3.choices import TERMS, freeze_choice
 from world.v3.events import append_event
+from world.v3.pressure_definitions import pressure_definitions_for_person
 
 
 def current_meal_schedule_fact(run, owner):
@@ -141,7 +142,6 @@ def _response_packet(run, question, receptionist):
         StaffProfile, STAFF_JOB_DEFINITIONS, StaffScheduleName, TRAIT_DEFINITIONS,
         TraitName, staff_duty_context,
     )
-    from world.v3.choices import _pressure_definitions_for_guest
     schedule, duty, remaining = staff_duty_context(receptionist.staff_schedule_code, run.simulation_time)
     job = STAFF_JOB_DEFINITIONS[StaffJobName.RECEPTIONIST]
     profile = StaffProfile(
@@ -176,7 +176,7 @@ def _response_packet(run, question, receptionist):
         person=state,
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(receptionist),
+        pressure_definitions=pressure_definitions_for_person(receptionist),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
         activity_definitions={}, setting_definitions={},

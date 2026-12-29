@@ -1,6 +1,7 @@
 from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
+from decimal import Decimal
 from unittest.mock import patch
 
 from world.knowledge import EvidenceKind, EvidencePredicate
@@ -40,6 +41,29 @@ class V3GuestReceptionMealScheduleCommunicationTests(TestCase):
             status=V3ScheduledGuestArrival.Status.ARRIVED, profile={},
         )
         self.receptionist = self.run.people.get(code="receptionist-001")
+
+    def test_response_packet_projects_the_receptionists_own_pressure_profile(self):
+        self.receptionist.hunger_tolerance = Decimal("0.417")
+        self.receptionist.hunger_growth_per_hour = Decimal("0.06123")
+        self.receptionist.fatigue_tolerance = Decimal("0.883")
+        self.receptionist.fatigue_growth_per_hour = Decimal("0.05234")
+        self.receptionist.thirst_tolerance = Decimal("0.297")
+        self.receptionist.thirst_growth_per_hour = Decimal("0.03987")
+        self.receptionist.save(update_fields=(
+            "hunger_tolerance", "hunger_growth_per_hour", "fatigue_tolerance",
+            "fatigue_growth_per_hour", "thirst_tolerance", "thirst_growth_per_hour",
+        ))
+        question = self._ask()
+
+        response = freeze_meal_schedule_response(self.run.pk, question.pk)
+        definitions = response.packet["pressure_definitions"]
+
+        self.assertEqual(definitions["hunger"]["offers_at"], 0.417)
+        self.assertEqual(definitions["hunger"]["growth_per_hour"], 0.06123)
+        self.assertEqual(definitions["fatigue"]["offers_at"], 0.883)
+        self.assertEqual(definitions["fatigue"]["growth_per_hour"], 0.05234)
+        self.assertEqual(definitions["thirst"]["offers_at"], 0.297)
+        self.assertEqual(definitions["thirst"]["growth_per_hour"], 0.03987)
 
     def _ask(self):
         choice = freeze_arriving_guest_choice(self.run.pk, self.guest.pk)
