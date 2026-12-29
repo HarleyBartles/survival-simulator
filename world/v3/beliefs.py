@@ -1,9 +1,8 @@
 """Persist optional narrator beliefs only when their owner's choice is applied."""
 from decimal import Decimal
-import hashlib
-import json
 
 from world.models import ProviderSubmission, V3PersonBelief
+from world.v3.fingerprints import canonical_json_digest
 
 
 def persist_applied_scene_beliefs(choice):
@@ -14,10 +13,8 @@ def persist_applied_scene_beliefs(choice):
             or not isinstance(narration, dict) or not isinstance(source, dict)
             or not submission_id):
         return []
-    from world.v3.presentation import _packet_digest
-
-    if (saved.get("packet_digest") != _packet_digest(choice.packet)
-            or saved.get("input_digest") != _packet_digest(source)
+    if (saved.get("packet_digest") != canonical_json_digest(choice.packet)
+            or saved.get("input_digest") != canonical_json_digest(source)
             or saved.get("owner_person_id") != choice.person_id):
         return []
     valid_sources = {item["id"] for item in source.get("source_references", [])
@@ -29,9 +26,7 @@ def persist_applied_scene_beliefs(choice):
     ).first()
     if submission is None:
         return []
-    digest = hashlib.sha256(json.dumps(
-        source, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-    ).encode("utf-8")).hexdigest()
+    digest = canonical_json_digest(source)
     created = []
     active = {str(item.pk): item for item in V3PersonBelief.objects.select_for_update().filter(
         run=choice.run, owner=choice.person, status=V3PersonBelief.Status.ACTIVE,

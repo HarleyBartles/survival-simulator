@@ -346,7 +346,7 @@ class SleepHousekeepingInteractionTests(TestCase):
     def test_applied_sleep_choice_persists_owner_belief_without_changing_nap_mechanics(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
         from world.v3.narrator_contract import NarratorOutput, narrator_input, narrator_payload
-        from world.v3.presentation import _packet_digest
+        from world.v3.fingerprints import canonical_json_digest
         from world.v3.sleep import apply_sleep_choice
 
         run = create_run(HotelStart("sleep-belief-application", 8 * 3600, 1, 4, 1),
@@ -386,8 +386,8 @@ class SleepHousekeepingInteractionTests(TestCase):
         choice.presentation = {
             "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
             "owner_person_id": guest.pk, "submission_id": str(submission.pk),
-            "packet_digest": _packet_digest(choice.packet),
-            "input_digest": _packet_digest(source_input), "input": source_input,
+            "packet_digest": canonical_json_digest(choice.packet),
+            "input_digest": canonical_json_digest(source_input), "input": source_input,
             "narration": output.model_dump(mode="json"),
         }
         choice.save(update_fields=["status", "answer", "presentation"])

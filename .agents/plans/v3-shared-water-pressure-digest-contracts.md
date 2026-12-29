@@ -26,31 +26,31 @@
 
 **Files:** `world/v3/water.py`, `world/v3/choices.py`, water tests in `world/v3/tests.py`.
 
-- [ ] Move the water-specific setting projection and physical accessibility rule to public water-owned helpers.
-- [ ] Update choice generation and validation to use those helpers while retaining owner-scoped evidence filtering and route checks in choices.
-- [ ] Keep local drink-start and travel-arrival revalidation in water execution, calling the same water-owned rule.
-- [ ] Exercise local offering changes, private-room ownership, role access, owner knowledge and route revalidation with the existing focused water tests plus a direct helper test where current coverage has a real gap.
+- [x] Move the water-specific setting projection and physical accessibility rule to public water-owned helpers.
+- [x] Update choice generation and validation to use those helpers while retaining owner-scoped evidence filtering and route checks in choices.
+- [x] Keep local drink-start and travel-arrival revalidation in water execution, calling the same water-owned rule.
+- [x] Exercise local offering changes, private-room ownership, role access, owner knowledge and route revalidation with the existing focused water tests plus a direct helper test where current coverage has a real gap.
 
 ### Task 2: Share person-specific pressure-definition projection
 
 **Files:** new `world/v3/pressure_definitions.py`, `world/v3/choices.py`, `world/v3/reception_communication.py`, and focused packet tests.
 
-- [ ] Move the current person-profile projection to `pressure_definitions_for_person(person)` and replace private cross-module imports.
-- [ ] Keep all existing packet producers' call coverage and add a reception-response assertion for the receptionist's own hunger, fatigue and thirst profile values.
+- [x] Move the current person-profile projection to `pressure_definitions_for_person(person)` and replace private cross-module imports.
+- [x] Keep all existing packet producers' call coverage and add a reception-response assertion for the receptionist's own hunger, fatigue and thirst profile values.
 
 ### Task 3: Share the presentation/belief canonical JSON digest contract
 
 **Files:** new `world/v3/fingerprints.py`, `world/v3/presentation.py`, `world/v3/beliefs.py`, digest-related tests.
 
-- [ ] Add `canonical_json_digest(value)` with the current presentation serialization and SHA-256 behavior.
-- [ ] Replace presentation's private `_packet_digest` and beliefs' duplicate digest calculation with the shared helper; update test consumers to use the shared contract.
-- [ ] Add a stable digest assertion that covers key-order independence, UTF-8 Unicode and request-id inclusion. Leave `world.decision_packet_fingerprint` unchanged and document the distinct semantics in this plan.
+- [x] Add `canonical_json_digest(value)` with the current presentation serialization and SHA-256 behavior.
+- [x] Replace presentation's private `_packet_digest` and beliefs' duplicate digest calculation with the shared helper; update test consumers to use the shared contract.
+- [x] Add a stable digest assertion that covers key-order independence, UTF-8 Unicode and request-id inclusion. Leave `world.decision_packet_fingerprint` unchanged and document the distinct semantics in this plan.
 
 ### Task 4: Validate, review and integrate
 
-- [ ] Run focused water, reception, presentation/belief and digest tests, Django checks and migration-state validation, then the full Django suite.
-- [ ] Confirm no v3 runtime code imports the moved private water, pressure or packet-digest helpers.
-- [ ] Confirm no ADR or feature-map change is needed for these behavior-preserving extractions; update the roadmap's active plan link.
+- [x] Run focused water, reception, presentation/belief and digest tests, Django checks and migration-state validation, then the full Django suite.
+- [x] Confirm no v3 runtime code imports the moved private water, pressure or packet-digest helpers.
+- [x] Confirm no ADR or feature-map change is needed for these behavior-preserving extractions; update the roadmap's active plan link.
 - [ ] Obtain fresh independent exact-head review, pass all four required hosted checks, merge, fast-forward main, and verify root MCP status and Run inventory.
 
 ## Stop conditions

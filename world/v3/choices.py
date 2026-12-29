@@ -72,9 +72,11 @@ from world.provider_attempt_history import (
 from world.models import ProviderInvocation, ProviderSubmission
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
+from world.v3.pressure_definitions import pressure_definitions_for_person
 from world.v3.thirst import effective_thirst, tolerance_for
 from world.v3.restaurant import start_preparation
 from world.v3.routing import shortest_route
+from world.v3.water import water_source_accessible, water_source_setting
 
 
 _V3_UNAVAILABLE_TERMS = {
@@ -258,30 +260,6 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     )
 
 
-def _pressure_definitions_for_guest(guest):
-    definitions = dict(PRESSURE_DEFINITIONS)
-    if (guest.hunger_tolerance is not None
-            and guest.hunger_growth_per_hour is not None):
-        definitions[PressureName.HUNGER] = definitions[PressureName.HUNGER].model_copy(
-            update={
-                "offers_at": float(guest.hunger_tolerance),
-                "growth_per_hour": float(guest.hunger_growth_per_hour),
-            },
-        )
-    if (guest.fatigue_tolerance is not None
-            and guest.fatigue_growth_per_hour is not None):
-        definitions[PressureName.FATIGUE] = definitions[PressureName.FATIGUE].model_copy(
-            update={"offers_at": float(guest.fatigue_tolerance),
-                    "growth_per_hour": float(guest.fatigue_growth_per_hour)},
-        )
-    if guest.thirst_growth_per_hour is not None:
-        definitions[PressureName.THIRST] = definitions[PressureName.THIRST].model_copy(
-            update={"offers_at": float(tolerance_for(guest)),
-                    "growth_per_hour": float(guest.thirst_growth_per_hour)},
-        )
-    return definitions
-
-
 def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list, set[str]]:
     """Build local or owner-evidence-backed water choices from current topology."""
     if (person.thirst_growth_per_hour is None
@@ -295,12 +273,12 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
         return [], [], set()
     from world.knowledge import EvidencePredicate, KnownEvidence
 
-    if _water_location_accessible(person, person.location):
+    if water_source_accessible(person, person.location):
         return [DecisionOption(
             id="water:drink-here", kind="local_pressure_action",
             target_location_id=person.location.code,
             activity_code=ActivityName.DRINK_WATER.value,
-            intention_code=IntentionName.QUENCH_THIRST, setting=_setting_for_location(person.location),
+            intention_code=IntentionName.QUENCH_THIRST, setting=water_source_setting(person.location),
             reason=f"Your thirst {effective_thirst(person.thirst, person.thirst_growth_remainder):.3f} has reached the water threshold.",
             label="Drink water here", estimated_duration_seconds=5,
         )], [], set()
@@ -314,7 +292,7 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
     for fact in evidence:
         location = locations.get(fact.subject_code)
         if (fact.event_id is None or location is None
-                or not _water_location_accessible(person, location)):
+                or not water_source_accessible(person, location)):
             continue
         current = valid_by_source.get(fact.subject_code)
         if current is None or (fact.learned_at, fact.effective_at, fact.pk) > (
@@ -344,7 +322,7 @@ def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list
             id=f"water:travel:{target.code}", kind="travel_to_water",
             target_location_id=target.code,
             activity_code=ActivityName.TRAVEL_TO_WATER_SOURCE.value,
-            intention_code=IntentionName.QUENCH_THIRST, setting=_setting_for_location(target),
+            intention_code=IntentionName.QUENCH_THIRST, setting=water_source_setting(target),
             reason=f"You know water is offered at {target.name}, and a route is currently reachable.",
             label=f"Go to {target.name} for water", estimated_duration_seconds=travel_seconds,
             water_source_evidence_id=fact.pk,
@@ -451,31 +429,6 @@ def _known_guest_arrival_observations(run: Run, person: Person) -> list:
             source_event_sequence=source.sequence,
         ))
     return known
-
-
-def _setting_for_location(location) -> SettingName:
-    if location.code.startswith("room-"):
-        return SettingName.PRIVATE
-    if location.code == "restaurant":
-        return SettingName.DINING
-    if location.code in {"kitchen", "staffroom"}:
-        return SettingName.STAFF_ONLY
-    return SettingName.COMMUNAL
-
-
-def _water_location_accessible(person: Person, location) -> bool:
-    """Match water source eligibility to the typed drink activity contract."""
-    if ("drink_water" not in location.activities
-            or (location.access_roles and person.role not in location.access_roles)):
-        return False
-    if _setting_for_location(location) == SettingName.PRIVATE:
-        if person.role != Person.Role.GUEST:
-            return False
-        from world.models import V3GuestRoomAssignment
-        return V3GuestRoomAssignment.objects.filter(
-            person_id=person.pk, room_id=location.pk,
-        ).exists()
-    return True
 
 
 @transaction.atomic
@@ -650,7 +603,7 @@ def validate_water_choice(run: Run, person: Person, selected: DecisionOption) ->
         location = person.location
         if (selected.activity_code != ActivityName.DRINK_WATER.value
                 or selected.target_location_id != location.code
-                or not _water_location_accessible(person, location)):
+                or not water_source_accessible(person, location)):
             raise DecisionError("water_choice_unavailable", "Local water is no longer offered or accessible")
         return
     if selected.kind != "travel_to_water":
@@ -663,7 +616,7 @@ def validate_water_choice(run: Run, person: Person, selected: DecisionOption) ->
     if (fact is None or fact.event_id is None or target is None
             or fact.subject_code != target.code
             or fact.event.sequence != selected.water_source_event_sequence
-            or not _water_location_accessible(person, target)):
+            or not water_source_accessible(person, target)):
         raise DecisionError("water_choice_unavailable", "Known water source changed or is not accessible")
     route, seconds = shortest_route(run, person.location_id, target.pk)
     expected = list(zip(route, route[1:])) if route else []
@@ -2130,7 +2083,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        meal_service_windows={}, pressure_definitions=_pressure_definitions_for_guest(staff),
+        meal_service_windows={}, pressure_definitions=pressure_definitions_for_person(staff),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions=intentions,
         activity_definitions=activities,
@@ -2291,7 +2244,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(receptionist),
+        pressure_definitions=pressure_definitions_for_person(receptionist),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
         activity_definitions=ACTIVITY_DEFINITIONS, setting_definitions=SETTING_DEFINITIONS,
@@ -2468,7 +2421,7 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         guest_checkin_situation=situation,
         meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(guest),
+        pressure_definitions=pressure_definitions_for_person(guest),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions=intentions,
         activity_definitions=activity_definitions, setting_definitions=setting_definitions,
@@ -2895,7 +2848,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(guest),
+        pressure_definitions=pressure_definitions_for_person(guest),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={key: INTENTION_DEFINITIONS[key] for key in intention_keys},
         activity_definitions=activity_definitions,
@@ -3032,7 +2985,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(diner),
+        pressure_definitions=pressure_definitions_for_person(diner),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={IntentionName.OBTAIN_FOOD:
                                INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
@@ -3134,7 +3087,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
         meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
-        pressure_definitions=_pressure_definitions_for_guest(diner),
+        pressure_definitions=pressure_definitions_for_person(diner),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={IntentionName.OBTAIN_FOOD:
                                INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},

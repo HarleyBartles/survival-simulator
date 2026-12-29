@@ -2822,10 +2822,11 @@ class V3WaterJourneyTests(TransactionTestCase):
             effective_at=run.simulation_time, event=event,
         )
 
-        from world.v3.choices import _water_location_accessible, _water_options
+        from world.v3.choices import _water_options
+        from world.v3.water import water_source_accessible
         options = _water_options(run, guest)[0]
 
-        self.assertFalse(_water_location_accessible(guest, other_room))
+        self.assertFalse(water_source_accessible(guest, other_room))
         self.assertNotIn(f"water:travel:{other_room.code}", {option.id for option in options})
 
     def test_repeated_evidence_for_one_source_creates_one_travel_option(self):
@@ -3580,7 +3581,7 @@ class V3WaterJourneyTests(TransactionTestCase):
 
     def test_applied_qwen_belief_reaches_the_same_persons_next_decision(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
-        from world.v3.presentation import _packet_digest
+        from world.v3.fingerprints import canonical_json_digest
 
         run = create_run(HotelStart("belief-continuity", 28800, 1, 4, 1),
                          HotelSettings(seed=289))
@@ -3607,8 +3608,8 @@ class V3WaterJourneyTests(TransactionTestCase):
             "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
             "owner_person_id": guest.pk,
             "submission_id": str(submission.pk),
-            "packet_digest": _packet_digest(choice.packet),
-            "input_digest": _packet_digest(source_input), "input": source_input,
+            "packet_digest": canonical_json_digest(choice.packet),
+            "input_digest": canonical_json_digest(source_input), "input": source_input,
             "narration": {
                 "beliefs": [{"claim": "You expect the restaurant to be calm right now.",
                              "uncertainty": 0.123456, "source_ids": ["situation"],
@@ -3650,8 +3651,8 @@ class V3WaterJourneyTests(TransactionTestCase):
             "state": "ready", "source": "qwen", "version": "typed-person-scene-v3",
             "owner_person_id": guest.pk,
             "submission_id": str(next_submission.pk),
-            "packet_digest": _packet_digest(next_choice.packet),
-            "input_digest": _packet_digest(next_source_input), "input": next_source_input,
+            "packet_digest": canonical_json_digest(next_choice.packet),
+            "input_digest": canonical_json_digest(next_source_input), "input": next_source_input,
             "narration": {
                 "beliefs": [{"claim": stored.claim,
                              "uncertainty": float(stored.uncertainty),
@@ -3670,7 +3671,7 @@ class V3WaterJourneyTests(TransactionTestCase):
     def test_belief_origin_relationships_cannot_cross_run_or_person_boundaries(self):
         from django.core.exceptions import ValidationError
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
-        from world.v3.presentation import _packet_digest
+        from world.v3.fingerprints import canonical_json_digest
 
         run = create_run(HotelStart("belief-origin-validation", 28800, 2, 4, 1),
                          HotelSettings(seed=2904))
@@ -3719,7 +3720,7 @@ class V3WaterJourneyTests(TransactionTestCase):
                 "run": run, "owner": guest, "origin_choice": choice,
                 "origin_submission": submission, "ordinal": 1,
                 "claim": "A personal expectation.", "uncertainty": Decimal("0.400"),
-                "source_ids": ["situation"], "source_input_digest": _packet_digest(source_input),
+                "source_ids": ["situation"], "source_input_digest": canonical_json_digest(source_input),
                 "model_code": "qwen", "prompt_version": "test",
                 "simulation_time": run.simulation_time,
             }
@@ -3733,7 +3734,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             run=run, owner=other_guest, origin_choice=other_choice,
             origin_submission=other_submission, ordinal=1, claim="Another person's expectation.",
             uncertainty=Decimal("0.400"), source_ids=["situation"],
-            source_input_digest=_packet_digest(other_source_input),
+            source_input_digest=canonical_json_digest(other_source_input),
             model_code="qwen", prompt_version="test",
             simulation_time=run.simulation_time,
         )
@@ -3743,7 +3744,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             run=run, owner=other_guest, origin_choice=other_choice,
             origin_submission=other_submission, ordinal=2, claim="A later expectation.",
             uncertainty=Decimal("0.400"), source_ids=["situation"],
-            source_input_digest=_packet_digest(other_source_input),
+            source_input_digest=canonical_json_digest(other_source_input),
             model_code="qwen", prompt_version="test",
             simulation_time=run.simulation_time,
         )
@@ -3775,7 +3776,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             run=other_run, owner=other_run_guest, origin_choice=other_run_choice,
             origin_submission=other_run_submission, ordinal=1,
             claim="A belief from another Run.", uncertainty=Decimal("0.400"),
-            source_ids=["situation"], source_input_digest=_packet_digest(other_run_source_input),
+            source_ids=["situation"], source_input_digest=canonical_json_digest(other_run_source_input),
             model_code="qwen", prompt_version="test", simulation_time=other_run.simulation_time,
         )
         other_run_belief.full_clean()
@@ -3821,7 +3822,7 @@ class V3WaterJourneyTests(TransactionTestCase):
         guest.save(update_fields=["hunger"])
 
         def apply_scene(choice, source_ids, beliefs=(), retractions=()):
-            from world.v3.presentation import _packet_digest
+            from world.v3.fingerprints import canonical_json_digest
 
             choice.status = V3ChoiceRequest.Status.ANSWERED
             choice.answer = {"answer": {"option_id": "defer:hunger"}}
@@ -3842,8 +3843,8 @@ class V3WaterJourneyTests(TransactionTestCase):
                 "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
                 "owner_person_id": guest.pk,
                 "submission_id": str(submission.pk),
-                "packet_digest": _packet_digest(choice.packet),
-                "input_digest": _packet_digest(source_input), "input": source_input,
+                "packet_digest": canonical_json_digest(choice.packet),
+                "input_digest": canonical_json_digest(source_input), "input": source_input,
                 "narration": {"beliefs": list(beliefs), "retractions": list(retractions)},
             }
             choice.save(update_fields=["answer", "status", "presentation"])
@@ -3896,7 +3897,7 @@ class V3WaterJourneyTests(TransactionTestCase):
 
     def test_raw_fallback_cannot_persist_a_saved_belief(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
-        from world.v3.presentation import _packet_digest
+        from world.v3.fingerprints import canonical_json_digest
 
         run = create_run(HotelStart("belief-raw-fallback", 28800, 1, 4, 1),
                          HotelSettings(seed=2902))
@@ -3923,8 +3924,8 @@ class V3WaterJourneyTests(TransactionTestCase):
             "state": "ready", "source": "fallback_invalid", "version": "typed-person-scene-test",
             "owner_person_id": guest.pk,
             "submission_id": str(submission.pk),
-            "packet_digest": _packet_digest(choice.packet),
-            "input_digest": _packet_digest(source_input), "input": source_input,
+            "packet_digest": canonical_json_digest(choice.packet),
+            "input_digest": canonical_json_digest(source_input), "input": source_input,
             "narration": {"beliefs": [{
                 "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
                 "source_ids": ["situation"], "revision_of": None,
@@ -3938,7 +3939,7 @@ class V3WaterJourneyTests(TransactionTestCase):
 
     def test_saved_belief_rejects_mismatched_input_digest_and_person_owner(self):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
-        from world.v3.presentation import _packet_digest
+        from world.v3.fingerprints import canonical_json_digest
 
         run = create_run(HotelStart("belief-input-fence", 28800, 2, 4, 1),
                          HotelSettings(seed=2903))
@@ -3967,7 +3968,7 @@ class V3WaterJourneyTests(TransactionTestCase):
                 "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
                 "owner_person_id": saved_owner_id,
                 "submission_id": str(submission.pk),
-                "packet_digest": _packet_digest(choice.packet),
+                "packet_digest": canonical_json_digest(choice.packet),
                 "input_digest": input_digest(source_input), "input": source_input,
                 "narration": {"beliefs": [{
                     "claim": "You expect the restaurant to be calm.", "uncertainty": 0.4,
@@ -3980,7 +3981,7 @@ class V3WaterJourneyTests(TransactionTestCase):
         first_guest = run.people.get(code="guest-001")
         apply_saved_belief(first_guest, first_guest.pk, lambda source: "0" * 64)
         second_guest = run.people.get(code="guest-002")
-        apply_saved_belief(second_guest, first_guest.pk, _packet_digest)
+        apply_saved_belief(second_guest, first_guest.pk, canonical_json_digest)
 
         self.assertFalse(V3PersonBelief.objects.filter(run=run).exists())
 
@@ -3988,7 +3989,7 @@ class V3WaterJourneyTests(TransactionTestCase):
         from world.models import ProviderInvocation, ProviderSubmission, V3PersonBelief
         from world.v3.choices import apply_housekeeper_choice, freeze_housekeeper_choice
         from world.v3.narrator_contract import NarratorOutput, narrator_input, narrator_payload
-        from world.v3.presentation import _packet_digest
+        from world.v3.fingerprints import canonical_json_digest
 
         run = create_run(HotelStart("housekeeper-belief-application", 28800, 1, 4, 1),
                          HotelSettings(seed=2905))
@@ -4023,8 +4024,8 @@ class V3WaterJourneyTests(TransactionTestCase):
         choice.presentation = {
             "state": "ready", "source": "qwen", "version": "typed-person-scene-test",
             "owner_person_id": housekeeper.pk, "submission_id": str(submission.pk),
-            "packet_digest": _packet_digest(choice.packet),
-            "input_digest": _packet_digest(source_input), "input": source_input,
+            "packet_digest": canonical_json_digest(choice.packet),
+            "input_digest": canonical_json_digest(source_input), "input": source_input,
             "narration": output.model_dump(mode="json"),
         }
         choice.save(update_fields=["status", "answer", "presentation"])

@@ -2,12 +2,37 @@
 
 from django.db import transaction
 
+from world.codex import SettingName
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
-from world.models import Evidence, Person, Run, V3ChoiceRequest, V3WaterJourney
+from world.models import (
+    Evidence, Person, Run, V3ChoiceRequest, V3GuestRoomAssignment, V3WaterJourney,
+)
 from world.v3.events import append_event
 
 
 DRINK_SECONDS = 5
+
+
+def water_source_setting(location) -> SettingName:
+    if location.code.startswith("room-"):
+        return SettingName.PRIVATE
+    if location.code == "restaurant":
+        return SettingName.DINING
+    if location.code in {"kitchen", "staffroom"}:
+        return SettingName.STAFF_ONLY
+    return SettingName.COMMUNAL
+
+
+def water_source_accessible(person: Person, location) -> bool:
+    """Check only the physical offering and access rules for this water source."""
+    if ("drink_water" not in location.activities
+            or (location.access_roles and person.role not in location.access_roles)):
+        return False
+    if water_source_setting(location) == SettingName.PRIVATE:
+        return (person.role == Person.Role.GUEST and V3GuestRoomAssignment.objects.filter(
+            person_id=person.pk, room_id=location.pk,
+        ).exists())
+    return True
 
 
 def sync_water_timers(runtime, run: Run) -> None:
@@ -56,9 +81,8 @@ def begin_local_water_drink(run: Run, person: Person, choice: V3ChoiceRequest,
                             selected) -> V3WaterJourney:
     run = Run.objects.select_for_update().get(pk=run.pk)
     person = Person.objects.select_for_update().get(pk=person.pk, run=run)
-    from world.v3.choices import _water_location_accessible
     if (person.location.code != selected.target_location_id
-            or not _water_location_accessible(person, person.location)):
+            or not water_source_accessible(person, person.location)):
         raise ValueError("local water is no longer offered or accessible")
     journey = V3WaterJourney.objects.select_for_update().filter(
         run=run, person=person, status=V3WaterJourney.Status.ARRIVED,
@@ -102,8 +126,7 @@ def settle_water_journey(journey_id: int, *, at: int) -> V3WaterJourney:
     person = Person.objects.select_for_update().get(pk=journey.person_id, run=run)
     if (journey.status == V3WaterJourney.Status.TRAVELLING
             and journey.arrival_due_at == at):
-        from world.v3.choices import _water_location_accessible
-        if not _water_location_accessible(person, journey.source_location):
+        if not water_source_accessible(person, journey.source_location):
             journey.status = V3WaterJourney.Status.FAILED
             journey.arrival_due_at = None
             journey.completed_at = at
