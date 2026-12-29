@@ -1,10 +1,11 @@
-"""Durable voluntary guest TV recreation for definition-11 first-hotel Runs."""
+"""Durable voluntary guest TV recreation for versioned first-hotel Runs."""
 
 from decimal import Decimal
 
 from world.codex import ActivityName, ACTIVITY_DEFINITIONS, PressureName
 from world.models import V3RecreationEpisode
 from world.v3.events import append_event
+from world.v3.recreation_pressure import effective_recreation
 
 
 def begin_tv_episode(run, person, choice, option):
@@ -16,7 +17,9 @@ def begin_tv_episode(run, person, choice, option):
     room = assignment.room if assignment is not None else None
     if (person.role != "guest" or room is None or "guest" not in room.access_roles
             or "watch_tv" not in room.activities
-            or person.recreation < Decimal("0.45")
+            or effective_recreation(
+                person.recreation, person.recreation_growth_remainder,
+            ) < Decimal("0.45")
             or person.location.code != option.get("origin_location_id")):
         raise DecisionError("recreation_unavailable", "Guest room TV is no longer available")
     if (run.v3_restaurant_orders.filter(

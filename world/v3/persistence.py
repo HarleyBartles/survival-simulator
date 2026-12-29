@@ -32,6 +32,7 @@ from world.run_runtime_commands import (
 from world.scenarios.catalog import resolve_scenario
 from world.scenarios.manifest import (
     run_supports_first_hotel_hydration, run_supports_first_hotel_guest_tv_recreation,
+    run_supports_first_hotel_guest_recreation_growth,
     scenario_manifest_for_preset,
     scenario_manifest_payload,
 )
@@ -47,6 +48,9 @@ from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
 )
 from world.v3.thirst import grow_thirst, next_person_thirst_boundary
+from world.v3.recreation_pressure import (
+    next_guest_recreation_boundary, profile_for as recreation_profile_for,
+)
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,7 @@ class RuntimeSnapshot:
     hunger_timers: tuple[tuple[int, int], ...]
     fatigue_timers: tuple[tuple[int, int], ...]
     thirst_timers: tuple[tuple[int, int], ...]
+    recreation_timers: tuple[tuple[int, int], ...]
     water_timers: tuple[tuple[int, int], ...]
     sleep_timers: tuple[tuple[int, int], ...]
 
@@ -119,8 +124,12 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
     hunger_timers = []
     fatigue_timers = []
     thirst_timers = []
+    recreation_timers = []
     active_sleepers = set(run.v3_sleep_episodes.filter(
         status__in=("travelling", "sleeping"),
+    ).values_list("person_id", flat=True))
+    sleeping_people = set(run.v3_sleep_episodes.filter(
+        status=V3SleepEpisode.Status.SLEEPING,
     ).values_list("person_id", flat=True))
     for person in run.people.order_by("code"):
         if (person.pk not in active_diner_ids and person.pk not in active_sleepers
@@ -139,6 +148,12 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
             due_at = next_person_thirst_boundary(person, run.simulation_time)
             if due_at is not None and due_at > run.simulation_time:
                 thirst_timers.append((person.pk, due_at))
+        if (person.role == Person.Role.GUEST
+                and person.recreation_growth_per_hour is not None
+                and person.pk not in sleeping_people):
+            due_at = next_guest_recreation_boundary(person, run.simulation_time)
+            if due_at is not None and due_at > run.simulation_time:
+                recreation_timers.append((person.pk, due_at))
     sleep_timers = []
     for episode_id, status, arrival_due_at, wake_due_at in run.v3_sleep_episodes.filter(
             status__in=("travelling", "sleeping"),
@@ -192,6 +207,7 @@ def collect_runtime_snapshot(run_id: int, *, owner_id: UUID,
         hunger_timers=tuple(sorted(hunger_timers)),
         fatigue_timers=tuple(sorted(fatigue_timers)),
         thirst_timers=tuple(sorted(thirst_timers)),
+        recreation_timers=tuple(sorted(recreation_timers)),
         water_timers=tuple(sorted(water_timers)),
         sleep_timers=tuple(sorted(sleep_timers)),
     )
@@ -229,6 +245,8 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         runtime.schedule_person_fatigue(person_id, due_at)
     for person_id, due_at in snapshot.thirst_timers:
         runtime.schedule_person_thirst(person_id, due_at)
+    for person_id, due_at in snapshot.recreation_timers:
+        runtime.schedule_person_recreation(person_id, due_at)
     runtime.replace_water_journey_timers(dict(snapshot.water_timers))
     runtime.replace_sleep_timers(dict(snapshot.sleep_timers))
     if not runtime_snapshot_is_current(
@@ -243,12 +261,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -291,12 +309,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11"} else {}),
+                    and preset.version in {"9", "10", "11", "12"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -304,7 +322,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v9" if checkin_enabled and preset.version == "11"
+        bootstrap_ruleset=("v3.declared_hotel.v10" if checkin_enabled and preset.version == "12"
+                           else "v3.declared_hotel.v9" if checkin_enabled and preset.version == "11"
                            else "v3.declared_hotel.v8" if checkin_enabled and preset.version == "10"
                            else "v3.declared_hotel.v7" if checkin_enabled and preset.version == "9"
                            else "v3.declared_hotel.v6" if checkin_enabled and preset.version == "8"
@@ -313,6 +332,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                            else "v3.declared_hotel.v3"),
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
+    recreation_growth_enabled = run_supports_first_hotel_guest_recreation_growth(run)
     thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
                      if hydration_enabled else {})
 
@@ -367,7 +387,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         **thirst_fields,
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12"}:
         Person.objects.create(
             run=run, code="staff-deputy", name="Deputy manager", role=Person.Role.STAFF,
             job_code=StaffJobName.DEPUTY_MANAGER.value,
@@ -414,6 +434,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         guest_code = f"guest-{index:03d}"
         hunger_profile = profile_for(settings.seed, guest_code)
         fatigue_profile = fatigue_profile_for(settings.seed, guest_code)
+        recreation_profile = recreation_profile_for(settings.seed, guest_code)
         guest = Person.objects.create(
             run=run, code=guest_code, name=f"Guest {index}",
             role=Person.Role.GUEST, age=30, gender="unspecified", location=room,
@@ -425,6 +446,9 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             fatigue_growth_remainder=0,
             recreation=(Decimal("0.45") if run_supports_first_hotel_guest_tv_recreation(run)
                         else Decimal("0")),
+            recreation_growth_per_hour=(recreation_profile.growth_per_hour
+                                        if recreation_growth_enabled else None),
+            recreation_growth_remainder=0,
             **thirst_fields,
         )
         V3GuestRoomAssignment.objects.create(
@@ -439,6 +463,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         for arrival_order, code in enumerate(sorted(scheduled_guest_codes), start=1):
             hunger_profile = profile_for(settings.seed, code)
             fatigue_profile = fatigue_profile_for(settings.seed, code)
+            recreation_profile = recreation_profile_for(settings.seed, code)
             V3ScheduledGuestArrival.objects.create(
                 run=run,
                 guest_code=code,
@@ -455,6 +480,10 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                     "fatigue_recovery_seconds": fatigue_profile.recovery_seconds,
                     "thirst_growth_per_hour": "0.06000" if hydration_enabled else None,
                     "recreation": "0.45" if run_supports_first_hotel_guest_tv_recreation(run) else "0",
+                    "recreation_growth_per_hour": (
+                        str(recreation_profile.growth_per_hour)
+                        if recreation_growth_enabled else None
+                    ),
                 },
                 status=V3ScheduledGuestArrival.Status.PENDING,
             )
@@ -488,7 +517,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}:
         _seed_initial_meal_schedule_knowledge(run)
     for index in range(1, settings.restaurant_tables + 1):
         RestaurantTable.objects.create(run=run, code=f"table-{index:02d}", seat_capacity=2)
@@ -605,6 +634,7 @@ def commit_boundary(run_id: int, outcome: BoundaryOutcome, *, owner_id: UUID,
             raise ValueError("v3 boundary cannot move simulation time backwards")
         _grow_person_hunger(run, outcome.simulation_time - run.simulation_time,
                            outcome.simulation_time)
+        _grow_person_recreation(run, run.simulation_time, outcome.simulation_time)
         run.simulation_time = outcome.simulation_time
         run.revision += 1
         run.save(update_fields=["simulation_time", "revision"])
@@ -631,6 +661,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     due_hunger = runtime.take_due_person_hunger(at)
     due_fatigue = runtime.take_due_person_fatigue(at)
     due_thirst = runtime.take_due_person_thirst(at)
+    due_recreation_boundaries = runtime.take_due_person_recreation(at)
     due_water = runtime.take_due_water_journeys(at)
     due_sleep = runtime.take_due_sleep(at)
     due_recreation = list(V3RecreationEpisode.objects.filter(
@@ -680,6 +711,9 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             _grow_person_hunger(run, elapsed_seconds, at)
             _grow_person_fatigue(run, elapsed_seconds, at)
             _grow_person_thirst(run, elapsed_seconds)
+            recreation_pressure_reached = _grow_person_recreation(
+                run, run.simulation_time, at,
+            )
             # Domain boundary helpers validate against the committed Run clock.
             # Keep this update inside the transaction so every settlement and
             # its clock still roll back together on failure.
@@ -787,6 +821,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                         thirst_growth_per_hour=profile["thirst_growth_per_hour"],
                         thirst_growth_remainder=0 if profile["thirst_growth_per_hour"] is not None else None,
                         recreation=profile.get("recreation", "0"),
+                        recreation_growth_per_hour=profile.get("recreation_growth_per_hour"),
+                        recreation_growth_remainder=0,
                     )
                     event = append_event(
                         run, "v3.guest.arrived", at=at, person_id=guest.pk,
@@ -958,6 +994,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "hunger_boundaries": sorted(due_hunger),
                 "fatigue_boundaries": sorted(due_fatigue),
                 "thirst_boundaries": sorted(due_thirst),
+                "recreation_boundaries": sorted(due_recreation_boundaries),
+                "recreation_pressure_reached": sorted(recreation_pressure_reached),
                 "settled_sleep": settled_sleep,
                 "settled_recreation": settled_recreation,
                 "settled_meal_service_waits": settled_meal_service_waits,
@@ -988,6 +1026,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
         sync_person_hunger_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_fatigue_timers(runtime, Run.objects.get(pk=run_id))
         sync_person_thirst_timers(runtime, Run.objects.get(pk=run_id))
+        from world.v3.recreation_pressure import sync_person_recreation_timers
+        sync_person_recreation_timers(runtime, Run.objects.get(pk=run_id))
         sync_water_timers(runtime, Run.objects.get(pk=run_id))
         sync_sleep_timers(runtime, Run.objects.get(pk=run_id))
         return result
@@ -1027,6 +1067,67 @@ def _grow_person_hunger(run: Run, elapsed_seconds: int, boundary_at: int) -> Non
             person.pressure_deferrals = state
             fields.append("pressure_deferrals")
         person.save(update_fields=fields)
+
+
+def _grow_person_recreation(run: Run, from_at: int, to_at: int) -> tuple[int, ...]:
+    """Grow supported guest boredom across committed awake seconds exactly once."""
+    if (to_at <= from_at
+            or not run_supports_first_hotel_guest_recreation_growth(run)):
+        return ()
+    from world.models import Person, V3SleepEpisode
+    from world.v3.recreation_pressure import (
+        THRESHOLD, effective_recreation, grow_recreation,
+    )
+    sleep_intervals = {
+        person_id: (started_at, wake_due_at)
+        for person_id, started_at, wake_due_at in V3SleepEpisode.objects.filter(
+            run=run, status=V3SleepEpisode.Status.SLEEPING,
+            sleep_started_at__lt=to_at, wake_due_at__gt=from_at,
+        ).values_list("person_id", "sleep_started_at", "wake_due_at")
+    }
+    reached = []
+    for person in Person.objects.select_for_update().filter(
+            run=run, role=Person.Role.GUEST,
+            recreation_growth_per_hour__isnull=False,
+    ).order_by("code"):
+        sleep_interval = sleep_intervals.get(person.pk)
+        asleep_seconds = 0
+        if sleep_interval is not None:
+            sleep_started_at, wake_due_at = sleep_interval
+            asleep_seconds = max(
+                0, min(to_at, wake_due_at) - max(from_at, sleep_started_at),
+            )
+        awake_seconds = to_at - from_at - asleep_seconds
+        if awake_seconds <= 0:
+            continue
+        previous = effective_recreation(
+            person.recreation, person.recreation_growth_remainder,
+        )
+        person.recreation, person.recreation_growth_remainder = grow_recreation(
+            person.recreation, person.recreation_growth_remainder,
+            person.recreation_growth_per_hour, awake_seconds,
+        )
+        current = effective_recreation(
+            person.recreation, person.recreation_growth_remainder,
+        )
+        person.save(update_fields=["recreation", "recreation_growth_remainder"])
+        if previous < THRESHOLD <= current:
+            from world.v3.events import append_event
+
+            event = append_event(
+                run, "v3.guest.recreation_pressure_reached", at=to_at,
+                person_id=person.pk, actors=(person.code,),
+                location_id=person.location_id,
+                payload={
+                    "pressure": "recreation",
+                    "previous_value": str(previous),
+                    "current_value": str(current),
+                    "growth_per_hour": str(person.recreation_growth_per_hour),
+                    "awake_seconds": awake_seconds,
+                },
+            )
+            reached.append(person.pk)
+    return tuple(reached)
 
 
 def _grow_person_fatigue(run: Run, elapsed_seconds: int, boundary_at: int) -> None:

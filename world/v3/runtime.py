@@ -39,6 +39,8 @@ class RunRuntime:
         self._scheduled_person_fatigue: dict[int, int] = {}
         self._due_person_thirst: dict[int, list[tuple[int, int]]] = defaultdict(list)
         self._scheduled_person_thirst: dict[int, int] = {}
+        self._due_person_recreation: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        self._scheduled_person_recreation: dict[int, int] = {}
         self._due_water_journeys: dict[int, list[tuple[int, int]]] = defaultdict(list)
         self._scheduled_water_journeys: dict[int, int] = {}
         self._due_sleep: dict[int, list[tuple[int, int]]] = defaultdict(list)
@@ -274,6 +276,47 @@ class RunRuntime:
         for person_id, due_at in events:
             if self._scheduled_person_thirst.get(person_id) == due_at:
                 self._scheduled_person_thirst.pop(person_id, None)
+                ready.append(person_id)
+        return tuple(ready)
+
+    def replace_person_recreation_timers(self, timers: dict[int, int]) -> None:
+        timers = {int(person_id): int(due_at) for person_id, due_at in timers.items()}
+        old = self._scheduled_person_recreation.copy()
+        self._scheduled_person_recreation = {}
+        for person_id, due_at in sorted(timers.items()):
+            if old.get(person_id) == due_at:
+                self._scheduled_person_recreation[person_id] = due_at
+                continue
+            self.schedule_person_recreation(person_id, due_at)
+
+    def schedule_person_recreation(self, person_id: int, due_at: int) -> None:
+        if self.invalidated:
+            raise RuntimeError("v3 Run runtime is invalidated")
+        person_id, due_at = int(person_id), int(due_at)
+        if due_at < self.env.now:
+            raise ValueError("person recreation boundary cannot precede the runtime clock")
+        if self._scheduled_person_recreation.get(person_id) == due_at:
+            return
+        self._scheduled_person_recreation[person_id] = due_at
+        self.env.process(self._person_recreation_timer(person_id, due_at))
+        self.env.step()
+
+    def _person_recreation_timer(self, person_id: int, due_at: int):
+        yield self.env.timeout(due_at - self.env.now)
+        self._due_person_recreation[int(self.env.now)].append((person_id, due_at))
+
+    @property
+    def next_person_recreation_due_at(self) -> int | None:
+        return min(self._scheduled_person_recreation.values(), default=None)
+
+    def take_due_person_recreation(self, at: int) -> tuple[int, ...]:
+        due_times = [due_at for due_at in self._due_person_recreation if due_at <= at]
+        events = tuple((person_id, due_at) for due_at in due_times
+                       for person_id, due_at in self._due_person_recreation.pop(due_at, ()))
+        ready = []
+        for person_id, due_at in events:
+            if self._scheduled_person_recreation.get(person_id) == due_at:
+                self._scheduled_person_recreation.pop(person_id, None)
                 ready.append(person_id)
         return tuple(ready)
 

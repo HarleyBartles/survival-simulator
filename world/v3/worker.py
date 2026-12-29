@@ -272,6 +272,9 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     if runtime.next_person_thirst_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_person_thirst_due_at)
                         if due is not None])
+    if runtime.next_person_recreation_due_at is not None:
+        next_due = min([due for due in (next_due, runtime.next_person_recreation_due_at)
+                        if due is not None])
     if runtime.next_water_journey_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_water_journey_due_at)
                         if due is not None])
@@ -627,6 +630,8 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
     sync_housekeeping_timers(runtime, current_run)
     sync_person_hunger_timers(runtime, current_run)
+    from world.v3.recreation_pressure import sync_person_recreation_timers
+    sync_person_recreation_timers(runtime, current_run)
     from world.v3.sleep import sync_person_fatigue_timers
     from world.v3.thirst import sync_person_thirst_timers
     from world.v3.sleep import sync_sleep_timers
@@ -749,6 +754,8 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
     sync_person_hunger_timers(runtime, current_run)
     sync_person_fatigue_timers(runtime, current_run)
     sync_person_thirst_timers(runtime, current_run)
+    from world.v3.recreation_pressure import sync_person_recreation_timers
+    sync_person_recreation_timers(runtime, current_run)
     sync_water_timers(runtime, current_run)
     from world.v3.sleep import sync_sleep_timers
     sync_sleep_timers(runtime, current_run)
