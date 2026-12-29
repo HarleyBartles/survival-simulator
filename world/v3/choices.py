@@ -636,6 +636,13 @@ def _phase_options(run: Run, person: Person, options: list, candidate_intentions
 
 def validate_water_choice(run: Run, person: Person, selected: DecisionOption) -> None:
     """Recheck owner evidence, current offer/access and exact route under Run lock."""
+    if V3RecreationEpisode.objects.filter(
+            run=run, person=person,
+            status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                        V3RecreationEpisode.Status.WATCHING,
+                        V3RecreationEpisode.Status.READING),
+    ).exists():
+        raise DecisionError("water_choice_unavailable", "Person is engaged in recreation")
     if (person.thirst_growth_per_hour is None
             or effective_thirst(person.thirst, person.thirst_growth_remainder) < THRESHOLD):
         raise DecisionError("water_choice_unavailable", "Person thirst is below the water threshold")
@@ -2824,6 +2831,9 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             expected_wake_at=wake_at, expected_wake_label=wake_label,
             travel_seconds=travel_seconds,
         ))
+    if active_recreation:
+        options = [option for option in options
+                   if isinstance(option, HousekeepingCleaningResponseOption)]
     candidate_intentions = {}
     for option in options:
         if isinstance(option, HousekeepingCleaningResponseOption):

@@ -72,7 +72,7 @@ class GuestReadingChoiceTests(TransactionTestCase):
         apply_guest_choice(choice.pk)
 
         guest.refresh_from_db()
-        guest.thirst = Decimal("0.250")
+        guest.thirst = Decimal("1.000")
         guest.save(update_fields=["thirst"])
 
         from world.v3.worker import resolve_guest_one
@@ -137,6 +137,69 @@ class GuestReadingChoiceTests(TransactionTestCase):
         self.assertEqual(run.simulation_time, expected_arrival_due_at)
         self.assertEqual(episode.status, V3RecreationEpisode.Status.READING)
         self.assertEqual(episode.activity_started_at, expected_arrival_due_at)
+
+    def test_housekeeping_response_does_not_offer_or_start_water_during_reading(self):
+        from world.codex import DecisionPacket, StaffJobName
+        from world.v3.choices import _water_options, validate_water_choice
+
+        run, guest = self._run()
+        guest.thirst = Decimal("1.000")
+        guest.save(update_fields=["thirst"])
+        water_options, _, _ = _water_options(run, guest)
+        self.assertTrue(water_options)
+        water_option = water_options[0]
+        guest.thirst = Decimal("0")
+        guest.save(update_fields=["thirst"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        packet = DecisionPacket.model_validate(choice.packet)
+        reading_option = next(option for option in packet.options
+                              if option.id == "reading:room-001")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": reading_option.id}}
+        choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(choice.pk)
+        guest.refresh_from_db()
+        guest.thirst = Decimal("1.000")
+        guest.save(update_fields=["thirst"])
+
+        room = guest.v3_room_assignment.room
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.save(update_fields=["location"])
+        visit = V3HousekeepingVisit.objects.create(
+            run=run, obligation=run.v3_housekeeping_obligations.get(room=room),
+            housekeeper=housekeeper, route=[room.code], started_at=run.simulation_time,
+            arrived_at=run.simulation_time,
+            entry_response_deadline_at=run.simulation_time + 300,
+            status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        )
+        V3HousekeepingEntryResponse.objects.create(visit=visit, occupant=guest)
+        append_event(
+            run, "v3.housekeeping.work_key_used", at=run.simulation_time,
+            person_id=housekeeper.pk, actors=(housekeeper.code,), location_id=room.pk,
+            payload={"visit_id": visit.pk},
+        )
+
+        response = freeze_guest_choice(run.pk, guest.pk)
+
+        self.assertEqual(
+            {option["kind"] for option in response.packet["options"]},
+            {"housekeeping_cleaning_response"},
+        )
+        with self.assertRaises(DecisionError) as raised:
+            validate_water_choice(run, guest, water_option)
+        self.assertEqual(raised.exception.code, "water_choice_unavailable")
+
+        stop_option = next(option for option in response.packet["options"]
+                           if option["id"] == f"housekeeping-stop:{visit.pk}")
+        response.status = V3ChoiceRequest.Status.ANSWERED
+        response.answer = {"answer": {"option_id": stop_option["id"]}}
+        response.save(update_fields=["status", "answer"])
+        apply_guest_choice(response.pk)
+
+        episode = V3RecreationEpisode.objects.get(run=run, person=guest)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.INTERRUPTED)
+        validate_water_choice(run, guest, water_option)
 
     def test_restaurant_never_becomes_a_reading_destination(self):
         for start_time in (36_000, 70_000):
