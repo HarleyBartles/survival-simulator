@@ -327,4 +327,3 @@ class GuestReadingChoiceTests(TransactionTestCase):
         guest.refresh_from_db()
         self.assertEqual(episode.status, V3RecreationEpisode.Status.INTERRUPTED)
         self.assertEqual(guest.recreation, Decimal("0.450"))
-
