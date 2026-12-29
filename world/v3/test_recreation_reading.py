@@ -420,11 +420,11 @@ class GuestReadingChoiceTests(TransactionTestCase):
             person_id=housekeeper.pk, actors=(housekeeper.code,), location_id=room.pk,
             payload={"visit_id": visit.pk},
         )
-        response = freeze_guest_choice(run.pk, guest.pk)
         from world.v3.worker import _guest_choice_due
 
         self.assertTrue(next_choice_available(run))
         self.assertTrue(_guest_choice_due(guest, run))
+        response = freeze_guest_choice(run.pk, guest.pk)
         stop = next(item for item in response.packet["options"]
                     if item["id"] == f"housekeeping-stop:{visit.pk}")
         response.status = V3ChoiceRequest.Status.ANSWERED
