@@ -1,5 +1,6 @@
 """Definition-5+ v3 restaurant service-window contract."""
 
+from world.codex import MealWindowName
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from world.scenario_contract import SECONDS_PER_DAY
@@ -40,6 +41,7 @@ DEFAULT_V3_MEAL_WINDOWS = {
     "dinner": {"start_seconds": 18 * 3600, "end_seconds": 22 * 3600},
 }
 MAX_MEAL_SERVICE_WAIT_SECONDS = 60 * 60
+MEAL_OPPORTUNITY_ATTENTION_SPAN_SECONDS = 60 * 60
 
 
 def resolve_v3_meal_windows(windows=None):
@@ -54,7 +56,7 @@ def resolve_v3_meal_windows(windows=None):
 
 def meal_windows_for_run(run):
     """Return persisted definition-5+ windows, leaving historical Runs unchanged."""
-    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}):
+    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"}):
         return None
     settings = (run.v3_configuration or {}).get("effective_settings", {})
     windows = settings.get("meal_service_windows")
@@ -130,3 +132,55 @@ def meal_service_wait_deadline(run, at: int) -> int | None:
     if opening is None or opening - at > MAX_MEAL_SERVICE_WAIT_SECONDS:
         return None
     return opening
+
+
+def meal_service_window_at(run, at: int):
+    """Return the active saved service window and its absolute boundaries."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return None
+    day_start = at - at % SECONDS_PER_DAY
+    second_of_day = at - day_start
+    for name, window in windows.items():
+        if window["start_seconds"] <= second_of_day < window["end_seconds"]:
+            return (MealWindowName(name), day_start + window["start_seconds"],
+                    day_start + window["end_seconds"])
+    return None
+
+
+def next_meal_service_window_after(run, at: int):
+    """Return the next saved service window after this time, including tomorrow."""
+    from world.scenario_contract import SECONDS_PER_DAY
+
+    windows = meal_windows_for_run(run)
+    if windows is None:
+        return None
+    day_start = at - at % SECONDS_PER_DAY
+    openings = [
+        (day_start + day_offset * SECONDS_PER_DAY + window["start_seconds"],
+         MealWindowName(name), window["end_seconds"])
+        for day_offset in (0, 1)
+        for name, window in windows.items()
+    ]
+    next_opening = min((item for item in openings if item[0] > at), default=None)
+    if next_opening is None:
+        return None
+    opening_at, name, close_seconds = next_opening
+    return name, opening_at, opening_at - (opening_at % SECONDS_PER_DAY) + close_seconds
+
+
+def guest_meal_opportunity_attention_at(run, person_code: str, service_window,
+                                        window_start: int, window_end: int) -> int:
+    """Choose a stable individual reconsideration instant in the first hour."""
+    from world.v3.seeded_draws import stable_integer
+
+    duration = window_end - window_start
+    span = min(MEAL_OPPORTUNITY_ATTENTION_SPAN_SECONDS, duration)
+    day = window_start // 86_400
+    offset = stable_integer(
+        run.seed, person_code, "guest-meal-window-attention-v1",
+        f"day-{day}-{MealWindowName(service_window).value}", span,
+    )
+    return window_start + offset

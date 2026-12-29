@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-29
+- Amended by: [ADR-0086](0086-v3-guest-meal-opportunities.md)
 - Supersedes: None
 - Amends: [ADR-0036](0036-seeded-live-guest-sleep.md), [ADR-0054](0054-curated-versioned-scenario-definitions.md), [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md), and [ADR-0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md)
 

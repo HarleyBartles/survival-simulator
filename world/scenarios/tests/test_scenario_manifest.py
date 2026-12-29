@@ -113,12 +113,12 @@ class ScenarioManifestApiTests(TestCase):
         self.assertFalse(run_supports_first_hotel_direct_reception_communication(older))
         self.assertFalse(run_supports_first_hotel_direct_reception_communication(mismatched))
 
-    def test_default_first_hotel_saves_provisional_arrival_attention_values_and_communication_gate(self):
+    def test_default_first_hotel_saves_provisional_arrival_attention_values_and_meal_opportunity_gate(self):
         run = create_run(
             HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
         )
-        self.assertEqual(run.scenario_manifest["definition_version"], "14")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v12")
+        self.assertEqual(run.scenario_manifest["definition_version"], "15")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v13")
         self.assertEqual(
             run.v3_configuration["effective_settings"]["guest_arrival_attention"],
             {"salience_basis_points": 8_000,
@@ -137,6 +137,7 @@ class ScenarioManifestApiTests(TestCase):
         self.assertTrue(scenario_manifest.run_supports_off_duty_reception_volunteer(run))
         self.assertTrue(scenario_manifest.run_supports_off_duty_cook_volunteer(run))
         self.assertTrue(scenario_manifest.run_supports_manager_directed_work(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_guest_meal_opportunities(run))
 
     def test_first_hotel_hydration_uses_only_saved_supported_definitions(self):
         version_four = Run.objects.create(
