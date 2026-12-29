@@ -120,7 +120,7 @@
 - [x] **Step 2: Test person-scoped start, completion and interruption history**, including causal choice IDs, target location, exact times, passive shared-place observations and no social-interaction event.
 - [x] **Step 3: Verify migration preservation and definition 11/12 TV behavior** along with v13 reading and restaurant exclusion.
 - [x] **Step 4: Update ADR links, feature disposition and the Stage 5 roadmap** to reflect merged PR #427 and this reading slice; retire the fully delivered recreation-pressure plan because its accepted decision and implementation are already in the successor base.
-- [ ] **Step 5: Run focused and required checks, review the final change against ADR-0008, ADR-0011, ADR-0012, ADR-0060, ADR-0081, ADR-0083 and ADR-0084, obtain fresh exact-head review, integrate, and verify the local MCP target and schema.**
+- [x] **Step 5: Run focused and required checks, review the final change against ADR-0008, ADR-0011, ADR-0012, ADR-0060, ADR-0081, ADR-0083 and ADR-0084, obtain fresh exact-head review, integrate, and verify the local MCP target and schema.**
 
 ### Task 5: Keep active recreation choice availability coherent
 
