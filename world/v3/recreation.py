@@ -81,6 +81,11 @@ def begin_recreation_episode(run, person, choice, option):
         from world.v3.housekeeping import active_housekeeping_visit_for_occupant
         if active_housekeeping_visit_for_occupant(run, person) is not None:
             raise DecisionError("recreation_conflict", "Guest room is in an active housekeeping visit")
+    elif activity == ActivityName.READ and location is not None and assignment is not None \
+            and assignment.room_id == location.pk:
+        from world.v3.housekeeping import active_housekeeping_visit_for_occupant
+        if active_housekeeping_visit_for_occupant(run, person) is not None:
+            raise DecisionError("recreation_conflict", "Guest room is in an active housekeeping visit")
     route, travel_seconds = _shortest_route(run, person.location_id, location.pk)
     legs = option.get("travel_route", [])
     leg_origin = lambda leg: (leg.origin_location_id if hasattr(leg, "origin_location_id")

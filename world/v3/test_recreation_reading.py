@@ -327,3 +327,54 @@ class GuestReadingChoiceTests(TransactionTestCase):
         guest.refresh_from_db()
         self.assertEqual(episode.status, V3RecreationEpisode.Status.INTERRUPTED)
         self.assertEqual(guest.recreation, Decimal("0.450"))
+
+    def test_assigned_room_reading_is_not_offered_during_housekeeping_visit(self):
+        from world.codex import StaffJobName
+
+        run, guest = self._run()
+        room = guest.v3_room_assignment.room
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.save(update_fields=["location"])
+        visit = V3HousekeepingVisit.objects.create(
+            run=run, obligation=run.v3_housekeeping_obligations.get(room=room),
+            housekeeper=housekeeper, route=[room.code], started_at=run.simulation_time,
+            arrived_at=run.simulation_time, entry_response_deadline_at=run.simulation_time + 300,
+            status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        )
+        V3HousekeepingEntryResponse.objects.create(visit=visit, occupant=guest)
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        reading = {item["id"] for item in choice.packet["options"]
+                   if item["kind"] == "recreation_reading"}
+        self.assertNotIn("reading:room-001", reading)
+
+    def test_frozen_assigned_room_reading_is_rejected_if_housekeeping_arrives(self):
+        from world.codex import StaffJobName
+
+        run, guest = self._run()
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        option = next(item for item in choice.packet["options"]
+                      if item["id"] == "reading:room-001")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": option["id"]}}
+        choice.save(update_fields=["status", "answer"])
+
+        room = guest.v3_room_assignment.room
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.save(update_fields=["location"])
+        visit = V3HousekeepingVisit.objects.create(
+            run=run, obligation=run.v3_housekeeping_obligations.get(room=room),
+            housekeeper=housekeeper, route=[room.code], started_at=run.simulation_time,
+            arrived_at=run.simulation_time, entry_response_deadline_at=run.simulation_time + 300,
+            status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        )
+        V3HousekeepingEntryResponse.objects.create(visit=visit, occupant=guest)
+
+        with self.assertRaises(DecisionError) as raised:
+            apply_guest_choice(choice.pk)
+
+        self.assertEqual(raised.exception.code, "recreation_conflict")
+        self.assertFalse(V3RecreationEpisode.objects.filter(run=run, person=guest).exists())

@@ -838,7 +838,9 @@ class V3RunCreationTests(TestCase):
         from world.v3.worker import advance_one
 
         run = _create_run(HotelStart("first_hotel", 64_800, 4, 4, 1),
-                          HotelSettings(seed=8061), scenario_definition_version="10")
+                          HotelSettings(seed=8061), scenario_definition_version="13")
+        run.people.update(hunger=0, fatigue=0, thirst=0, recreation=0,
+                          recreation_growth_remainder=0)
         owner = uuid4()
         generation = acquire_run_lease(run.pk, owner)
         try:

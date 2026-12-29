@@ -81,7 +81,7 @@ def run_supports_first_hotel_meal_windows(run) -> bool:
 
 
 def run_supports_first_hotel_arrival_awareness(run) -> bool:
-    """Enable seeded scheduled-arrival attention for first-hotel definitions 9 through 12."""
+    """Enable seeded scheduled-arrival attention for first-hotel definitions 9 through 13."""
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"

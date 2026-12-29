@@ -101,7 +101,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}
             and guest.location.code == "restaurant")
 
 
@@ -136,7 +136,8 @@ def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
     return route is not None
 
 
-def _guest_reading_options(run: Run, guest: Person | None) -> tuple[list[DecisionOption], list, set[str]]:
+def _guest_reading_options(run: Run, guest: Person | None, *,
+                           room_unavailable: bool = False) -> tuple[list[DecisionOption], list, set[str]]:
     """Build read choices from owner facts, the guest's assignment, and live routes."""
     from world.scenarios.manifest import run_supports_first_hotel_guest_reading
     from world.knowledge import EvidencePredicate, KnownEvidence
@@ -176,7 +177,7 @@ def _guest_reading_options(run: Run, guest: Person | None) -> tuple[list[Decisio
     room_fact = _personal_room_fact(run, guest)
     assignment = getattr(guest, "v3_room_assignment", None)
     candidates = []
-    if (assignment is not None and room_fact is not None
+    if (not room_unavailable and assignment is not None and room_fact is not None
             and room_fact.subject_code == assignment.room.code
             and "read" in assignment.room.activities
             and guest.role in assignment.room.access_roles):
@@ -228,7 +229,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -2645,7 +2646,9 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                     estimated_duration_seconds=travel_seconds + duration,
                     travel_route=legs, route_duration_seconds=travel_seconds,
                 )
-    reading_options, reading_evidence, reading_place_codes = _guest_reading_options(run, guest)
+    reading_options, reading_evidence, reading_place_codes = _guest_reading_options(
+        run, guest, room_unavailable=housekeeping_visit is not None,
+    )
     if (guest is None or assignment is None
             or guest.v3_sleep_episodes.filter(
                 status__in=("travelling", "sleeping"),
@@ -3291,7 +3294,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
