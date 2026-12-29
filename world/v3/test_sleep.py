@@ -9,7 +9,7 @@ from django.urls import reverse
 
 from world.codex import DecisionPacket, DecisionPhaseName
 from world.decision import DecisionError
-from world.models import Person, RunCommand, V3ChoiceRequest, V3SleepEpisode, WorldEvent
+from world.models import Person, Run, RunCommand, V3ChoiceRequest, V3SleepEpisode, WorldEvent
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError, acquire_run_lease, claim_next_run_command,
     release_run_lease, submit_run_command,
@@ -69,6 +69,62 @@ class FatigueModelTests(SimpleTestCase):
 
 
 class SleepHousekeepingInteractionTests(TestCase):
+    def test_thirst_crosses_during_nap_without_waking_and_is_offered_after_recovery(self):
+        run = create_run(
+            HotelStart("first_hotel", 8 * 3600, 1, 4, 1),
+            HotelSettings(seed=448), scenario_definition_version="14",
+        )
+        run.v3_housekeeping_obligations.update(
+            status="completed", completed_at=run.simulation_time,
+        )
+        guest = run.people.get(role=Person.Role.GUEST)
+        guest.fatigue = Decimal("1.000")
+        guest.recreation = Decimal("0.000")
+        guest.save(update_fields=["fatigue", "recreation"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": "sleep:nap"}}
+        choice.save(update_fields=["status", "answer"])
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        from world.v3.sleep import apply_sleep_choice
+        apply_sleep_choice(choice.pk, owner_id=owner, generation=generation)
+
+        episode = V3SleepEpisode.objects.get(person=guest)
+        self.assertEqual(episode.status, V3SleepEpisode.Status.SLEEPING)
+        guest.refresh_from_db()
+        guest.thirst = guest.thirst_tolerance - Decimal("0.001")
+        guest.thirst_growth_remainder = 0
+        guest.save(update_fields=["thirst", "thirst_growth_remainder"])
+
+        try:
+            snapshot = collect_runtime_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            self.assertNotIn(guest.pk, dict(snapshot.thirst_timers))
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="sleep-thirst-crossing-no-wake",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk, command.pk)
+            runtime.advance_to(episode.wake_due_at)
+            result = commit_preparation_boundary(
+                run.pk, runtime, episode.wake_due_at, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        guest.refresh_from_db()
+        episode.refresh_from_db()
+        self.assertEqual(result["simulation_time"], episode.wake_due_at)
+        self.assertEqual(episode.status, V3SleepEpisode.Status.COMPLETE)
+        self.assertGreaterEqual(guest.thirst, guest.thirst_tolerance)
+        self.assertTrue(next_choice_available(Run.objects.get(pk=run.pk)))
+
     def test_unversioned_mixed_pressure_keeps_the_existing_single_choice_contract(self):
         run = create_run(HotelStart("sleep-choice-legacy", 20 * 3600, 1, 4, 1),
                          HotelSettings(seed=443))

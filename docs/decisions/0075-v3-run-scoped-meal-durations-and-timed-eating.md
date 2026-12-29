@@ -4,6 +4,7 @@
 - Date: 2026-12-25
 - Supersedes: None
 - Amends: [ADR-0056](0056-meal-window-duty-and-cooking-takeover.md), [ADR-0068](0068-v3-voluntary-staff-meals.md), and [ADR-0073](0073-v3-daily-meal-service-windows.md)
+- Amended by: [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md)
 
 ## Context
 

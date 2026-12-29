@@ -4,6 +4,7 @@
 - Date: 2026-12-18
 - Supersedes: None
 - Amends: [ADR-0003](0003-record-runs-for-replay-and-intervention.md), [ADR-0018](0018-typed-codex-catalog.md), and [ADR-0051](0051-first-class-sandbox-settings.md)
+- Amended by: [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md)
 
 ## Context
 

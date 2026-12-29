@@ -34,6 +34,7 @@ from world.scenarios.manifest import (
     run_supports_first_hotel_hydration, run_supports_first_hotel_guest_tv_recreation,
     run_supports_first_hotel_guest_recreation_growth,
     run_supports_first_hotel_guest_reading,
+    run_supports_first_hotel_personal_thirst_profile,
     scenario_manifest_for_preset,
     scenario_manifest_payload,
 )
@@ -48,7 +49,7 @@ from world.v3.meal_schedule import resolve_v3_meal_windows
 from world.v3.sleep import (
     next_person_fatigue_boundary, profile_for as fatigue_profile_for,
 )
-from world.v3.thirst import grow_thirst, next_person_thirst_boundary
+from world.v3.thirst import grow_thirst, next_person_thirst_boundary, profile_for as thirst_profile_for
 from world.v3.recreation_pressure import (
     next_guest_recreation_boundary, profile_for as recreation_profile_for,
 )
@@ -262,12 +263,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -310,12 +311,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11", "12", "13"} else {}),
+                    and preset.version in {"9", "10", "11", "12", "13", "14"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -323,7 +324,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v11" if checkin_enabled and preset.version == "13"
+        bootstrap_ruleset=("v3.declared_hotel.v12" if checkin_enabled and preset.version == "14"
+                           else "v3.declared_hotel.v11" if checkin_enabled and preset.version == "13"
                            else "v3.declared_hotel.v10" if checkin_enabled and preset.version == "12"
                            else "v3.declared_hotel.v9" if checkin_enabled and preset.version == "11"
                            else "v3.declared_hotel.v8" if checkin_enabled and preset.version == "10"
@@ -334,10 +336,24 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                            else "v3.declared_hotel.v3"),
     )
     hydration_enabled = run_supports_first_hotel_hydration(run)
+    personal_thirst_enabled = run_supports_first_hotel_personal_thirst_profile(run)
     recreation_growth_enabled = run_supports_first_hotel_guest_recreation_growth(run)
     reading_enabled = run_supports_first_hotel_guest_reading(run)
-    thirst_fields = ({"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
-                     if hydration_enabled else {})
+    def thirst_fields(person_code: str, *, staff: bool = False) -> dict:
+        if not hydration_enabled:
+            return {}
+        if personal_thirst_enabled:
+            profile = thirst_profile_for(
+                settings.seed, person_code,
+                occurrence="initial-staff" if staff else "initial-guest",
+            )
+            return {
+                "thirst": profile.initial_thirst,
+                "thirst_growth_per_hour": profile.growth_per_hour,
+                "thirst_tolerance": profile.tolerance,
+                "thirst_growth_remainder": 0,
+            }
+        return {"thirst_growth_per_hour": "0.06000", "thirst_growth_remainder": 0}
 
     def offered_activities(*activities: str) -> list[str]:
         return [*activities, "drink_water"] if hydration_enabled else list(activities)
@@ -396,16 +412,16 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         job_code=StaffJobName.HOTEL_MANAGER.value,
         staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
         age=40, gender="unspecified", location=locations["lobby"],
-        **thirst_fields,
+        **thirst_fields("staff-manager", staff=True),
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14"}:
         Person.objects.create(
             run=run, code="staff-deputy", name="Deputy manager", role=Person.Role.STAFF,
             job_code=StaffJobName.DEPUTY_MANAGER.value,
             staff_schedule_code=StaffScheduleName.OVERNIGHT_DEPUTY.value,
             supervisor=manager, age=40, gender="unspecified", location=locations["lobby"],
-            **thirst_fields,
+            **thirst_fields("staff-deputy", staff=True),
             **_staff_pressure_fields(settings.seed, "staff-deputy"),
         )
     head_chef = Person.objects.create(
@@ -413,7 +429,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         job_code=StaffJobName.HEAD_CHEF.value,
         staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
         supervisor=manager, age=40, gender="unspecified", location=locations["kitchen"],
-        **thirst_fields,
+        **thirst_fields("staff-head-chef", staff=True),
         **_staff_pressure_fields(settings.seed, "staff-head-chef"),
     )
     if checkin_enabled:
@@ -434,7 +450,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 age=30,
                 gender="unspecified",
                 location=locations["lobby"],
-                **thirst_fields,
+                **thirst_fields(f"receptionist-{index:03d}", staff=True),
                 **_staff_pressure_fields(settings.seed, f"receptionist-{index:03d}"),
             )
     in_house_indices = [
@@ -461,7 +477,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             recreation_growth_per_hour=(recreation_profile.growth_per_hour
                                         if recreation_growth_enabled else None),
             recreation_growth_remainder=0,
-            **thirst_fields,
+            **thirst_fields(guest_code),
         )
         V3GuestRoomAssignment.objects.create(
             run=run, person=guest, room=room, assigned_at=start.start_time,
@@ -490,7 +506,18 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                     "fatigue_growth_per_hour": str(fatigue_profile.growth_per_hour),
                     "fatigue_tolerance": str(fatigue_profile.tolerance),
                     "fatigue_recovery_seconds": fatigue_profile.recovery_seconds,
-                    "thirst_growth_per_hour": "0.06000" if hydration_enabled else None,
+                    "thirst_growth_per_hour": (
+                        str(thirst_profile_for(settings.seed, code).growth_per_hour)
+                        if personal_thirst_enabled else "0.06000" if hydration_enabled else None
+                    ),
+                    "thirst_tolerance": (
+                        str(thirst_profile_for(settings.seed, code).tolerance)
+                        if personal_thirst_enabled else None
+                    ),
+                    "initial_thirst": (
+                        str(thirst_profile_for(settings.seed, code).initial_thirst)
+                        if personal_thirst_enabled else "0.000"
+                    ),
                     "recreation": "0.45" if run_supports_first_hotel_guest_tv_recreation(run) else "0",
                     "recreation_growth_per_hour": (
                         str(recreation_profile.growth_per_hour)
@@ -505,7 +532,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
             staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
             supervisor=manager, age=30, gender="unspecified", location=locations["staffroom"],
-            **thirst_fields,
+            **thirst_fields(f"housekeeper-{index:03d}", staff=True),
             **_staff_pressure_fields(settings.seed, f"housekeeper-{index:03d}"),
         )
     cook_schedules = list(COOK_ROTA)
@@ -521,7 +548,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
             supervisor=head_chef, age=30, gender="unspecified", location=locations["kitchen"],
-            **thirst_fields,
+            **thirst_fields(f"cook-{index:03d}", staff=True),
             **_staff_pressure_fields(settings.seed, f"cook-{index:03d}"),
         )
     if hydration_enabled:
@@ -529,7 +556,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}:
         _seed_initial_meal_schedule_knowledge(run)
     if reading_enabled:
         for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("code"):
@@ -877,6 +904,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                         fatigue_recovery_seconds=profile["fatigue_recovery_seconds"],
                         fatigue_growth_remainder=0,
                         thirst_growth_per_hour=profile["thirst_growth_per_hour"],
+                        thirst_tolerance=profile.get("thirst_tolerance"),
+                        thirst=profile.get("initial_thirst", "0.000"),
                         thirst_growth_remainder=0 if profile["thirst_growth_per_hour"] is not None else None,
                         recreation=profile.get("recreation", "0"),
                         recreation_growth_per_hour=profile.get("recreation_growth_per_hour"),
@@ -1236,5 +1265,6 @@ def _grow_person_thirst(run: Run, elapsed_seconds: int) -> None:
             raise ValueError("hydration-enabled person is missing its thirst remainder")
         person.thirst, person.thirst_growth_remainder = grow_thirst(
             person.thirst, person.thirst_growth_remainder, elapsed_seconds,
+            growth_per_hour=person.thirst_growth_per_hour,
         )
         person.save(update_fields=["thirst", "thirst_growth_remainder"])

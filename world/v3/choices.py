@@ -72,7 +72,7 @@ from world.provider_attempt_history import (
 from world.models import ProviderInvocation, ProviderSubmission
 from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
-from world.v3.thirst import THRESHOLD, effective_thirst
+from world.v3.thirst import effective_thirst, tolerance_for
 from world.v3.restaurant import start_preparation
 
 
@@ -101,7 +101,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}
             and guest.location.code == "restaurant")
 
 
@@ -229,7 +229,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -277,7 +277,7 @@ def _pressure_definitions_for_guest(guest):
         )
     if guest.thirst_growth_per_hour is not None:
         definitions[PressureName.THIRST] = definitions[PressureName.THIRST].model_copy(
-            update={"offers_at": float(THRESHOLD),
+            update={"offers_at": float(tolerance_for(guest)),
                     "growth_per_hour": float(guest.thirst_growth_per_hour)},
         )
     return definitions
@@ -286,7 +286,7 @@ def _pressure_definitions_for_guest(guest):
 def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list, set[str]]:
     """Build local or owner-evidence-backed water choices from current topology."""
     if (person.thirst_growth_per_hour is None
-            or effective_thirst(person.thirst, person.thirst_growth_remainder) < THRESHOLD):
+            or effective_thirst(person.thirst, person.thirst_growth_remainder) < tolerance_for(person)):
         return [], [], set()
     from world.models import V3WaterJourney
     if V3WaterJourney.objects.filter(
@@ -644,7 +644,7 @@ def validate_water_choice(run: Run, person: Person, selected: DecisionOption) ->
     ).exists():
         raise DecisionError("water_choice_unavailable", "Person is engaged in recreation")
     if (person.thirst_growth_per_hour is None
-            or effective_thirst(person.thirst, person.thirst_growth_remainder) < THRESHOLD):
+            or effective_thirst(person.thirst, person.thirst_growth_remainder) < tolerance_for(person)):
         raise DecisionError("water_choice_unavailable", "Person thirst is below the water threshold")
     from world.knowledge import EvidencePredicate
     from world.v3.restaurant import _shortest_route
@@ -2005,7 +2005,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, staff.hunger_tolerance),
             (PressureName.FATIGUE, staff.fatigue_tolerance),
-            (PressureName.THIRST, THRESHOLD if staff.thirst_growth_per_hour is not None else None),
+            (PressureName.THIRST, tolerance_for(staff) if staff.thirst_growth_per_hour is not None else None),
         ) if value is not None},
         pressure_growth_per_hour={key: float(value) for key, value in (
             (PressureName.HUNGER, staff.hunger_growth_per_hour),
@@ -2212,7 +2212,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, receptionist.hunger_tolerance),
             (PressureName.FATIGUE, receptionist.fatigue_tolerance),
-            (PressureName.THIRST, THRESHOLD if receptionist.thirst_growth_per_hour is not None else None),
+            (PressureName.THIRST, tolerance_for(receptionist) if receptionist.thirst_growth_per_hour is not None else None),
         ) if value is not None},
         pressure_growth_per_hour={key: float(value) for key, value in (
             (PressureName.HUNGER, receptionist.hunger_growth_per_hour),
@@ -2397,7 +2397,7 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, guest.hunger_tolerance),
             (PressureName.FATIGUE, guest.fatigue_tolerance),
-            (PressureName.THIRST, THRESHOLD if guest.thirst_growth_per_hour is not None else None),
+            (PressureName.THIRST, tolerance_for(guest) if guest.thirst_growth_per_hour is not None else None),
             (PressureName.RECREATION,
              float(PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at)
              if run_supports_first_hotel_guest_tv_recreation(run) else None),
@@ -2531,7 +2531,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -2708,7 +2708,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, guest.hunger_tolerance),
             (PressureName.FATIGUE, guest.fatigue_tolerance),
-            (PressureName.THIRST, THRESHOLD if guest.thirst_growth_per_hour is not None else None),
+            (PressureName.THIRST, tolerance_for(guest) if guest.thirst_growth_per_hour is not None else None),
             (PressureName.RECREATION,
              PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at
              if run_supports_first_hotel_guest_tv_recreation(run) else None),
@@ -3316,7 +3316,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
@@ -3508,11 +3508,9 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                                  "eating_due_at": order.eating_due_at},
                     )
                 else:
-                    effect = ACTIVITY_DEFINITIONS[ActivityName.CONSUME_STANDARD_MEAL].effect[
-                        PressureName.HUNGER
-                    ]
-                    guest.hunger = max(Decimal("0"), guest.hunger + Decimal(str(effect)))
-                    guest.save(update_fields=["hunger"])
+                    from world.v3.restaurant import apply_completed_meal_effects
+
+                    apply_completed_meal_effects(run, guest)
                     order.status = V3RestaurantOrder.Status.SERVED
                     order.meal_outcome = "consumed"
                     order.table = None
@@ -3530,13 +3528,16 @@ def apply_ready_meal_choice(choice_id: int, *, owner_id=None, fencing_generation
                                               "consumption_choice_request",
                                               "arrival_due_at", "travel_route"])
                     from world.v3.events import append_event
+                    from world.scenarios.manifest import run_supports_first_hotel_meal_hydration
 
                     append_event(
                         run, "v3.restaurant.meal_consumed", at=run.simulation_time,
                         person_id=guest.pk, actors=(guest.code,),
                         location_id=guest.location_id,
                         payload={"order_id": order.pk, "hunger_after": str(guest.hunger),
-                                 "choice_request_id": choice.pk},
+                                 "choice_request_id": choice.pk,
+                                 **({"meal_drink_included": True}
+                                    if run_supports_first_hotel_meal_hydration(run) else {})},
                     )
                     clear_active_intention(run, guest, reason="food_eaten",
                                            choice_id=choice.pk)

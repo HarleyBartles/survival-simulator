@@ -4,6 +4,7 @@
 - Date: 2026-12-11
 - Supersedes: None
 - Amends: [ADR-0022](0022-record-engine-owned-activity-outcomes.md)
+- Amended by: [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md)
 
 ## Context
 

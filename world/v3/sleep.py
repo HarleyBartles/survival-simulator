@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from django.db import transaction
 
-from world.v3.hunger import _draw_decimal, _stable_integer
+from world.v3.seeded_draws import draw_decimal, stable_integer
 from world.models import (Person, Run, V3ChoiceRequest, V3GuestRoomAssignment,
                           V3HousekeepingVisit, V3SleepEpisode)
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
@@ -30,12 +30,12 @@ class FatigueProfile:
 
 def profile_for(seed: int, person_code: str, *, occurrence: str = PROFILE_OCCURRENCE) -> FatigueProfile:
     """Return stable per-person v1 fatigue assumptions for a new person."""
-    growth = _draw_decimal(seed, person_code, "fatigue-growth-per-hour", occurrence,
+    growth = draw_decimal(seed, person_code, "fatigue-growth-per-hour", occurrence,
                            Decimal("0.04500"), Decimal("0.05500"), Decimal("0.00001"))
-    tolerance = _draw_decimal(seed, person_code, "fatigue-tolerance", occurrence,
+    tolerance = draw_decimal(seed, person_code, "fatigue-tolerance", occurrence,
                               Decimal("0.800"), Decimal("0.950"), Decimal("0.001"))
     # Triangular 5-10 hour distribution, mode 9 hours, with a versioned stable draw.
-    u = Decimal(_stable_integer(seed, person_code, "sleep-recovery-duration",
+    u = Decimal(stable_integer(seed, person_code, "sleep-recovery-duration",
                                 occurrence, 1_000_000)) / 1_000_000
     hours = (Decimal(5) + (u * 20).sqrt()) if u < Decimal("0.8") else (
         Decimal(10) - ((1 - u) * 5).sqrt()
