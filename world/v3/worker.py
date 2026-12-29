@@ -2,7 +2,7 @@
 
 from world.decision import DecisionError
 from world.models import (
-    Person, Run, RunCommand, V3ChoiceRequest, V3GuestCheckIn,
+    Person, Run, RunCommand, V3ChoiceRequest, V3GuestCheckIn, V3RecreationEpisode,
     V3HousekeepingVisit, V3MealServiceWait, V3RestaurantOrder,
 )
 from world.v3.persistence import commit_preparation_boundary
@@ -777,6 +777,13 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
             active_person=person, status__in=("travelling", "drinking"),
     ).exists():
         return False
+    if run.v3_recreation_episodes.filter(
+            person=person,
+            status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                        V3RecreationEpisode.Status.WATCHING,
+                        V3RecreationEpisode.Status.READING),
+    ).exists():
+        return _guest_can_stop_cleaning(person, run)
     if (_guest_meal_choice_location_available(run, person)
             and guest_hunger_choice_due(person, run.simulation_time)):
         return True

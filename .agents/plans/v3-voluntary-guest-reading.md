@@ -25,6 +25,7 @@
 - Worker replacement preserves travel and activity deadlines; completion applies effect and owner history exactly once.
 - Interrupting in-room reading for a guest's housekeeping response records interruption and applies no recreation effect.
 - Reading in lobby, lounge, and room does not remove separately eligible food, water, rest, sleep, or TV options.
+- An active reading episode cannot advertise a pressure choice that `freeze_guest_choice` will reject; housekeeping response remains the supported interruption.
 - Existing TV episodes and history remain readable after the model fields are generalized.
 
 ---
@@ -119,7 +120,24 @@
 - [x] **Step 2: Test person-scoped start, completion and interruption history**, including causal choice IDs, target location, exact times, passive shared-place observations and no social-interaction event.
 - [x] **Step 3: Verify migration preservation and definition 11/12 TV behavior** along with v13 reading and restaurant exclusion.
 - [x] **Step 4: Update ADR links, feature disposition and the Stage 5 roadmap** to reflect merged PR #427 and this reading slice; retire the fully delivered recreation-pressure plan because its accepted decision and implementation are already in the successor base.
-- [ ] **Step 5: Run focused and full required checks, review the final change against ADR-0008, ADR-0011, ADR-0012, ADR-0060, ADR-0081, ADR-0083 and ADR-0084, obtain fresh exact-head review, integrate, and verify the local MCP target and schema.**
+- [ ] **Step 5: Run focused and required checks, review the final change against ADR-0008, ADR-0011, ADR-0012, ADR-0060, ADR-0081, ADR-0083 and ADR-0084, obtain fresh exact-head review, integrate, and verify the local MCP target and schema.**
+
+### Task 5: Keep active recreation choice availability coherent
+
+**Files:**
+- Modify: `world/v3/choices.py`
+- Modify: `world/v3/worker.py`
+- Test: `world/v3/test_recreation_reading.py`
+
+**Interfaces:**
+- `next_choice_available(run)` and `_guest_choice_due(person, run)` must not advertise or dispatch ordinary guest pressure choices while a durable recreation episode is travelling, watching, or reading.
+- An active housekeeping visit remains a valid reason to offer the existing guest response that interrupts assigned-room recreation.
+
+- [x] **Step 1: Add a negative test** named `test_active_reading_does_not_advertise_or_dispatch_pressure_choice`: start assigned-room reading, make water choice pressure due, assert no current choice is advertised or dispatched, and assert the reading episode remains active.
+- [x] **Step 2: Run the new test against the current code** and confirm it fails because active reading is treated as a due thirst choice.
+- [x] **Step 3: Suppress ordinary pressure-choice availability during active recreation** in `next_choice_available` and `_guest_choice_due`, preserving the housekeeping interruption path.
+- [x] **Step 4: Run the new test and existing recreation/reading tests**; confirm the active episode and saved deadline remain intact and housekeeping interruption still passes.
+- [x] **Step 5: Update the Stage 5 roadmap with the live observation and the fixed availability/resolution mismatch; keep its single-Run limitations explicit.**
 
 ## Stop Conditions
 

@@ -856,6 +856,11 @@ def next_choice_available(run: Run) -> bool:
     active_water_people = set(run.v3_water_journeys.filter(
         status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
     ).values_list("active_person_id", flat=True))
+    active_recreation_people = set(run.v3_recreation_episodes.filter(
+        status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING),
+    ).values_list("person_id", flat=True))
     active_checkin_guests = set(run.v3_guest_checkins.filter(
         status__in=(V3GuestCheckIn.Status.SERVICING, V3GuestCheckIn.Status.TRAVELLING),
     ).values_list("guest_id", flat=True))
@@ -871,6 +876,7 @@ def next_choice_available(run: Run) -> bool:
                 and active_housekeeping_visit_for_occupant(run, guest) is not None):
             return True
         if (guest.pk not in active_sleepers and guest.pk not in active_water_people
+                and guest.pk not in active_recreation_people
                 and guest.pk not in active_checkin_guests
                 and guest.pk not in active_service_waiters
                 and ((_guest_meal_choice_location_available(run, guest)

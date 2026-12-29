@@ -10,7 +10,7 @@ from world.models import (
 from world.knowledge.contracts import EvidencePredicate
 from world.run_runtime_commands import submit_run_command
 from world.run_runtime_worker import RunRuntimeWorker
-from world.v3.choices import apply_guest_choice, freeze_guest_choice
+from world.v3.choices import apply_guest_choice, freeze_guest_choice, next_choice_available
 from world.v3.hotel import HotelSettings, HotelStart
 from world.v3.persistence import create_run, seed_guest_reading_place_knowledge
 from world.v3.events import append_event
@@ -60,6 +60,29 @@ class GuestReadingChoiceTests(TransactionTestCase):
                             for item in reading_facts))
         self.assertTrue(any(item["predicate"] == EvidencePredicate.PERSONAL_ROOM_ASSIGNMENT.value
                             and item["subject_id"] == "room-001" for item in evidence))
+
+    def test_active_reading_does_not_advertise_or_dispatch_pressure_choice(self):
+        run, guest = self._run()
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        option = next(item for item in choice.packet["options"]
+                      if item["id"] == "reading:room-001")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": option["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        apply_guest_choice(choice.pk)
+
+        guest.refresh_from_db()
+        guest.thirst = Decimal("0.250")
+        guest.save(update_fields=["thirst"])
+
+        from world.v3.worker import resolve_guest_one
+
+        self.assertFalse(next_choice_available(run))
+        self.assertIsNone(resolve_guest_one(
+            run, runtime=None, owner_id=None, fencing_generation=None, command_id=1,
+        ))
+        episode = V3RecreationEpisode.objects.get(run=run, person=guest)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.READING)
 
     def test_restaurant_never_becomes_a_reading_destination(self):
         for start_time in (36_000, 70_000):
