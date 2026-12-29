@@ -24,7 +24,7 @@ def _activity_for_code(code):
 def begin_recreation_episode(run, person, choice, option):
     """Revalidate and persist a personal trip/activity at its saved deadline."""
     from world.decision import DecisionError
-    from world.v3.restaurant import _shortest_route
+    from world.v3.routing import shortest_route
     from world.v3.recreation_pressure import effective_recreation
 
     activity = _activity_for_code(option.get("activity_code"))
@@ -86,7 +86,7 @@ def begin_recreation_episode(run, person, choice, option):
         from world.v3.housekeeping import active_housekeeping_visit_for_occupant
         if active_housekeeping_visit_for_occupant(run, person) is not None:
             raise DecisionError("recreation_conflict", "Guest room is in an active housekeeping visit")
-    route, travel_seconds = _shortest_route(run, person.location_id, location.pk)
+    route, travel_seconds = shortest_route(run, person.location_id, location.pk)
     legs = option.get("travel_route", [])
     leg_origin = lambda leg: (leg.origin_location_id if hasattr(leg, "origin_location_id")
                               else leg["origin_location_id"])

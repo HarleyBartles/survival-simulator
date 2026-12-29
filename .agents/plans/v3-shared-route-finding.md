@@ -28,25 +28,25 @@
 
 **Files:** new `world/v3/test_routing.py`.
 
-- [ ] Add a small Run graph fixture and behavior tests for direction, locked edges, shortest path, location-ID tie-breaking, same-location and unreachable results.
-- [ ] Cover reachable distances with directed and locked edges, including the existing travel-distance ranking contract.
-- [ ] Prove the tie-breaking assertion fails when the comparator is deliberately changed to choose the competing path, then restore the implementation.
+- [x] Add a small Run graph fixture and behavior tests for direction, locked edges, shortest path, location-ID tie-breaking, same-location and unreachable results.
+- [x] Cover reachable distances with directed and locked edges, including the existing travel-distance ranking contract.
+- [x] Prove the tie-breaking assertion fails when the comparator is deliberately changed to choose the competing path, then restore the implementation.
 
 ### Task 2: Extract the shared route seam and update consumers
 
 **Files:** new `world/v3/routing.py`; `world/v3/restaurant.py`; `world/v3/housekeeping.py`; `world/v3/choices.py`; `world/v3/sleep.py`; `world/v3/recreation.py`; `world/v3/meal_service_wait.py`.
 
-- [ ] Add `shortest_route(run, origin_id, target_id)` and `reachable_distances(run, origin_id)` with the preserved contracts above.
-- [ ] Replace both domain-local shortest-route implementations and housekeeping's distance-only implementation with the shared helpers.
-- [ ] Replace imports of `restaurant._shortest_route` in v3 consumers with the routing module API; remove obsolete heap imports.
-- [ ] Keep activity-specific route eligibility and access checks in their existing domains.
+- [x] Add `shortest_route(run, origin_id, target_id)` and `reachable_distances(run, origin_id)` with the preserved contracts above.
+- [x] Replace both domain-local shortest-route implementations and housekeeping's distance-only implementation with the shared helpers.
+- [x] Replace imports of `restaurant._shortest_route` in v3 consumers with the routing module API; remove obsolete heap imports.
+- [x] Keep activity-specific route eligibility and access checks in their existing domains.
 
 ### Task 3: Validate, review and integrate
 
-- [ ] Run the new routing tests and focused restaurant, housekeeping, water, recreation, meal-wait and sleep coverage.
-- [ ] Run Django checks, migration-state validation and the complete Django suite.
-- [ ] Verify no runtime v3 consumer imports the restaurant-private route helper.
-- [ ] Assess ADR and roadmap alignment; do not add an ADR if this remains a behavior-preserving implementation extraction.
+- [x] Run the new routing tests and focused restaurant, housekeeping, water, recreation, meal-wait and sleep coverage through the complete Django suite.
+- [x] Run Django checks, migration-state validation and the complete Django suite.
+- [x] Verify no runtime v3 consumer imports the restaurant-private route helper.
+- [x] Assess ADR and roadmap alignment; no ADR is needed for this behavior-preserving implementation extraction.
 - [ ] Obtain a fresh independent exact-head review, pass all four required hosted checks, merge, fast-forward main, and verify the configured root MCP status and Run inventory.
 
 ## Stop conditions

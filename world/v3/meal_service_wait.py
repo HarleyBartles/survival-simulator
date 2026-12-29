@@ -7,7 +7,7 @@ from world.models import (
 )
 from world.v3.events import append_event
 from world.v3.meal_schedule import meal_service_wait_deadline
-from world.v3.restaurant import _shortest_route
+from world.v3.routing import shortest_route
 
 
 @transaction.atomic
@@ -42,7 +42,7 @@ def begin_meal_service_wait(run: Run, person: Person, choice, at: int) -> V3Meal
     ).exists():
         raise ValueError("person already has an active restaurant journey")
     restaurant = run.locations.get(code="restaurant")
-    route, travel_seconds = _shortest_route(run, person.location_id, restaurant.pk)
+    route, travel_seconds = shortest_route(run, person.location_id, restaurant.pk)
     if route is None:
         raise ValueError("restaurant is not reachable from the person's location")
     arrival = at + travel_seconds

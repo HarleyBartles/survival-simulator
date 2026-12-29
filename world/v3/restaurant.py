@@ -1,13 +1,12 @@
 """Restaurant order, identifiable table and preparation rules for v3."""
 
-from heapq import heappop, heappush
-
 from django.db import transaction
 from django.db.models import Max, Q
 
 from world.models import Person, RestaurantTable, Run, V3RestaurantOrder
 from world.v3.events import append_event
 from world.v3.hotel import cook_is_available
+from world.v3.routing import shortest_route
 
 
 class RestaurantRuleError(ValueError):
@@ -59,7 +58,7 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
         raise RestaurantRuleError("only hotel guests and staff may dine at the restaurant")
     if patience_seconds <= 0 or meal_choice != "standard":
         raise RestaurantRuleError("restaurant patience and meal choice must be valid")
-    route, travel_seconds = _shortest_route(run, person.location_id,
+    route, travel_seconds = shortest_route(run, person.location_id,
                                             run.locations.get(code="restaurant").pk)
     if route is None:
         raise RestaurantRuleError("restaurant is not reachable from the diner's current location")
@@ -168,7 +167,7 @@ def close_unseated_orders_at_service_close(run: Run, at: int) -> tuple[int, ...]
         order.meal_outcome = "service_closed"
         if order.person.location.code == "restaurant":
             target = restaurant_return_location(order)
-            route, travel_seconds = _shortest_route(run, order.person.location_id, target.pk)
+            route, travel_seconds = shortest_route(run, order.person.location_id, target.pk)
             if route is None:
                 raise RestaurantRuleError("closed diner cannot return from the restaurant")
             order.status = V3RestaurantOrder.Status.RETURNING
@@ -236,7 +235,7 @@ def leave_table_decision(order_id: int, at: int, *, choice_request_id: int) -> V
     if order.status != V3RestaurantOrder.Status.WAIT_CHOICE or at != run.simulation_time:
         raise RestaurantRuleError("restaurant leave choice is no longer available")
     target = restaurant_return_location(order)
-    route, travel_seconds = _shortest_route(run, order.person.location_id, target.pk)
+    route, travel_seconds = shortest_route(run, order.person.location_id, target.pk)
     if route is None:
         raise RestaurantRuleError("diner return location is not reachable from the restaurant")
     order.status = V3RestaurantOrder.Status.RETURNING
@@ -271,29 +270,6 @@ def restaurant_return_location(order):
             raise RestaurantRuleError("staff meal is missing its persisted return location")
         return order.return_location
     return order.person.v3_room_assignment.room
-
-
-def _shortest_route(run: Run, origin_id: int, target_id: int):
-    graph = {}
-    for first, second, seconds in run.connections.filter(is_locked=False).values_list(
-            "origin_id", "destination_id", "travel_seconds"):
-        graph.setdefault(first, []).append((second, seconds))
-    frontier = [(0, (origin_id,), origin_id)]
-    best = {origin_id: (0, (origin_id,))}
-    while frontier:
-        distance, path, location_id = heappop(frontier)
-        if best.get(location_id) != (distance, path):
-            continue
-        if location_id == target_id:
-            names = {location.pk: location.code for location in run.locations.filter(
-                pk__in=path).only("id", "code")}
-            return [names[location] for location in path], distance
-        for destination, seconds in graph.get(location_id, ()):
-            candidate = (distance + seconds, path + (destination,))
-            if candidate < best.get(destination, (float("inf"), ())):
-                best[destination] = candidate
-                heappush(frontier, (candidate[0], candidate[1], destination))
-    return None, None
 
 
 @transaction.atomic
@@ -411,7 +387,7 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
     ).order_by("patience_deadline", "arrival_order", "person_id")
     for order in expired:
         target = restaurant_return_location(order)
-        route, travel_seconds = _shortest_route(run, order.person.location_id, target.pk)
+        route, travel_seconds = shortest_route(run, order.person.location_id, target.pk)
         if route is None:
             raise RestaurantRuleError("diner return location is not reachable from the restaurant")
         order.status = V3RestaurantOrder.Status.RETURNING
@@ -481,7 +457,7 @@ def settle_eating(run: Run, order: V3RestaurantOrder, at: int) -> V3RestaurantOr
     order.status = V3RestaurantOrder.Status.SERVED
     if diner.role == Person.Role.STAFF:
         target = restaurant_return_location(order)
-        route, travel_seconds = _shortest_route(run, diner.location_id, target.pk)
+        route, travel_seconds = shortest_route(run, diner.location_id, target.pk)
         if route is None:
             raise RestaurantRuleError("staff work location is not reachable from the restaurant")
         order.status = V3RestaurantOrder.Status.RETURNING

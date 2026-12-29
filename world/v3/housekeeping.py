@@ -1,7 +1,5 @@
 """Durable room demand selection for v3 housekeeping."""
 
-from heapq import heappop, heappush
-
 from django.db import transaction
 
 from world.codex import STAFF_SCHEDULE_DEFINITIONS, StaffJobName, StaffScheduleName
@@ -17,6 +15,7 @@ from world.models import (
 )
 from world.scenario_contract import ROOM_VISIT_RESPONSE_WINDOW_SECONDS
 from world.v3.events import append_event
+from world.v3.routing import reachable_distances, shortest_route
 
 
 class HousekeepingRuleError(ValueError):
@@ -115,7 +114,7 @@ def eligible_room_obligations(run_id: int, housekeeper_id: int,
         if due_candidates:
             return []
         raise HousekeepingRuleError("there is no due unoccupied guest room")
-    distances = _reachable_distances(run, housekeeper.location_id)
+    distances = reachable_distances(run, housekeeper.location_id)
     reachable = [task for task in candidates if task.room_id in distances]
     if not reachable:
         return []
@@ -156,7 +155,7 @@ def start_room_visit(obligation_id: int, housekeeper_id: int, at: int) -> V3Hous
         raise HousekeepingRuleError(
             "a new room visit requires an available housekeeper outside sleep, off-shift, or break"
         )
-    route, travel_seconds = _shortest_route(run, housekeeper.location_id, task.room_id)
+    route, travel_seconds = shortest_route(run, housekeeper.location_id, task.room_id)
     if route is None:
         raise HousekeepingRuleError("the claimed room is no longer reachable")
     return V3HousekeepingVisit.objects.create(
@@ -527,7 +526,7 @@ def _start_consented_cleaning(visit: V3HousekeepingVisit, at: int,
 
 def _begin_housekeeper_exit(visit: V3HousekeepingVisit, at: int, *, dnd: bool,
                             causal_event_sequence: int) -> None:
-    route, travel_seconds = _shortest_route(
+    route, travel_seconds = shortest_route(
         visit.run, visit.obligation.room_id, visit.run.locations.get(code="lobby").pk,
     )
     if route is None or travel_seconds <= 0:
@@ -722,7 +721,7 @@ def request_cleaning_stop(visit_id: int, occupant_id: int, at: int,
             or occupant.location_id != visit.obligation.room_id
             or visit.housekeeper.location_id != visit.obligation.room_id):
         raise HousekeepingRuleError("only a current room occupant can stop active cleaning")
-    route, travel_seconds = _shortest_route(
+    route, travel_seconds = shortest_route(
         run, visit.housekeeper.location_id, run.locations.get(code="lobby").pk,
     )
     if route is None or travel_seconds <= 0:
@@ -850,29 +849,6 @@ def _release_obligation(obligation_id: int) -> None:
     )
 
 
-def _shortest_route(run: Run, origin_id: int, target_id: int):
-    graph = {}
-    for first, second, seconds in run.connections.filter(is_locked=False).values_list(
-            "origin_id", "destination_id", "travel_seconds"):
-        graph.setdefault(first, []).append((second, seconds))
-    frontier = [(0, (origin_id,), origin_id)]
-    best = {origin_id: (0, (origin_id,))}
-    while frontier:
-        distance, path, location_id = heappop(frontier)
-        if best.get(location_id) != (distance, path):
-            continue
-        if location_id == target_id:
-            codes = list(run.locations.filter(pk__in=path).in_bulk().values())
-            by_id = {location.pk: location.code for location in codes}
-            return [by_id[item] for item in path], distance
-        for destination, seconds in graph.get(location_id, ()):
-            candidate = (distance + seconds, path + (destination,))
-            if candidate < best.get(destination, (float("inf"), ())):
-                best[destination] = candidate
-                heappush(frontier, (candidate[0], candidate[1], destination))
-    return None, None
-
-
 def sync_housekeeping_timers(runtime, run: Run) -> None:
     """Project active durable visit phases into the one Run environment."""
     if run.execution_version != Run.ExecutionVersion.V3:
@@ -900,22 +876,3 @@ def sync_housekeeping_timers(runtime, run: Run) -> None:
         if due_at is None:
             raise HousekeepingRuleError("active visit is missing its durable due time")
         runtime.schedule_housekeeping(visit.pk, phase, due_at)
-
-
-def _reachable_distances(run: Run, origin_id: int) -> dict[int, int]:
-    graph = {}
-    for start_id, end_id, seconds in run.connections.filter(is_locked=False).values_list(
-            "origin_id", "destination_id", "travel_seconds"):
-        graph.setdefault(start_id, []).append((end_id, seconds))
-    distances = {origin_id: 0}
-    frontier = [(0, origin_id)]
-    while frontier:
-        distance, location_id = heappop(frontier)
-        if distance != distances[location_id]:
-            continue
-        for destination_id, seconds in graph.get(location_id, ()):
-            candidate = distance + seconds
-            if candidate < distances.get(destination_id, float("inf")):
-                distances[destination_id] = candidate
-                heappush(frontier, (candidate, destination_id))
-    return distances
