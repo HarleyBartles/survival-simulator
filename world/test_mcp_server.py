@@ -4,13 +4,22 @@ import json
 
 import httpx
 from django.test import SimpleTestCase
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.fastmcp.exceptions import ToolError
 from world.mcp.api import McpApiError, SimulationApi
 from world.mcp.server import create_server
 
 
 def json_response(request, body, status=200):
     return httpx.Response(status, json=body, request=request)
+
+
+def structured_content(result):
+    """Read FastMCP's structured return value across SDK result forms."""
+    if isinstance(result, tuple):
+        return result[1]
+    if isinstance(result, dict):
+        return result
+    return result.structured_content
 
 
 class SimulationApiIdentityTests(SimpleTestCase):
@@ -136,8 +145,8 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(result.structured_content["setup"]["start"]["guest_count"], 12)
-        self.assertEqual(result.structured_content["default_provider"], "scripted")
+        self.assertEqual(structured_content(result)["setup"]["start"]["guest_count"], 12)
+        self.assertEqual(structured_content(result)["default_provider"], "scripted")
         self.assertTrue(all(request.method == "GET" for request in requests))
 
     async def test_start_app_tool_runs_while_api_is_down(self):
@@ -158,8 +167,8 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertTrue(result.structured_content["ready"])
-        self.assertEqual(result.structured_content["worktree_root"], "Z:/owned/worktree")
+        self.assertTrue(structured_content(result)["ready"])
+        self.assertEqual(structured_content(result)["worktree_root"], "Z:/owned/worktree")
         self.assertEqual(requests, [])
 
     async def test_create_run_returns_persisted_identity_and_does_not_start_execution(self):
@@ -201,11 +210,11 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(result.structured_content["status"], "created")
-        self.assertEqual(result.structured_content["run_id"], 91)
-        self.assertEqual(result.structured_content["effective_configuration"], receipt["configuration"])
-        self.assertEqual(result.structured_content["revision"], 0)
-        self.assertEqual(result.structured_content["worker_lease"], "unclaimed")
+        self.assertEqual(structured_content(result)["status"], "created")
+        self.assertEqual(structured_content(result)["run_id"], 91)
+        self.assertEqual(structured_content(result)["effective_configuration"], receipt["configuration"])
+        self.assertEqual(structured_content(result)["revision"], 0)
+        self.assertEqual(structured_content(result)["worker_lease"], "unclaimed")
         self.assertEqual([request.method for request in requests].count("POST"), 1)
         self.assertFalse(any(request.url.path in {"/api/runs/v3/setup/", "/api/decision-providers/"}
                              for request in requests))
@@ -445,13 +454,13 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(run.structured_content["revision"], 2)
-        self.assertEqual(run.structured_content["decision_state_version"], 4)
-        self.assertEqual(person.structured_content["needs"]["hunger"], 0.3)
-        self.assertEqual(person.structured_content["revision"], 2)
-        self.assertIsNone(person.structured_content["active_sleep"])
-        self.assertEqual(person.structured_content["decision_options_status"], "frozen")
-        self.assertEqual(person.structured_content["room_visit"], {
+        self.assertEqual(structured_content(run)["revision"], 2)
+        self.assertEqual(structured_content(run)["decision_state_version"], 4)
+        self.assertEqual(structured_content(person)["needs"]["hunger"], 0.3)
+        self.assertEqual(structured_content(person)["revision"], 2)
+        self.assertIsNone(structured_content(person)["active_sleep"])
+        self.assertEqual(structured_content(person)["decision_options_status"], "frozen")
+        self.assertEqual(structured_content(person)["room_visit"], {
             "visit_id": 19, "role": "occupant", "response": "pending",
         })
         self.assertEqual([request.method for request in requests], ["GET", "GET"])
@@ -470,8 +479,8 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(result.structured_content["runs"], [])
-        self.assertFalse(result.structured_content["has_older"])
+        self.assertEqual(structured_content(result)["runs"], [])
+        self.assertFalse(structured_content(result)["has_older"])
 
     async def test_run_list_drops_unbounded_configuration_summaries(self):
         def handler(request):
@@ -489,8 +498,8 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(result.structured_content["runs"][0]["id"], 7)
-        self.assertNotIn("schedule", result.structured_content["runs"][0])
+        self.assertEqual(structured_content(result)["runs"][0]["id"], 7)
+        self.assertNotIn("schedule", structured_content(result)["runs"][0])
 
     async def test_server_exposes_twelve_bounded_tools_and_queued_stays_queued(self):
         requests = []
@@ -529,12 +538,12 @@ class McpServerToolTests(SimpleTestCase):
             "list_runs", "get_run", "get_person", "get_history", "advance_run", "get_command",
             "resolve_run", "get_run_setup", "create_run", "get_app_status", "start_app", "stop_app",
         })
-        self.assertEqual(result.structured_content["status"], "queued")
-        self.assertEqual(result.structured_content["run_id"], 7)
-        self.assertFalse(result.structured_content["complete"])
-        self.assertEqual(resolution.structured_content["status"], "queued")
-        self.assertEqual(resolution.structured_content["run_id"], 7)
-        self.assertFalse(resolution.structured_content["complete"])
+        self.assertEqual(structured_content(result)["status"], "queued")
+        self.assertEqual(structured_content(result)["run_id"], 7)
+        self.assertFalse(structured_content(result)["complete"])
+        self.assertEqual(structured_content(resolution)["status"], "queued")
+        self.assertEqual(structured_content(resolution)["run_id"], 7)
+        self.assertFalse(structured_content(resolution)["complete"])
         self.assertEqual([request.url.path for request in requests if request.method == "POST"], [
             "/api/runs/7/advance/", "/api/runs/7/resolve/",
         ])
@@ -571,9 +580,9 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(result.structured_content["status"], "running")
-        self.assertTrue(result.structured_content["reconciled"])
-        self.assertFalse(result.structured_content["complete"])
+        self.assertEqual(structured_content(result)["status"], "running")
+        self.assertTrue(structured_content(result)["reconciled"])
+        self.assertFalse(structured_content(result)["complete"])
         self.assertEqual(len(seen_posts), 1)
 
     async def test_resolve_returns_typed_stale_snapshot_result(self):
@@ -596,9 +605,9 @@ class McpServerToolTests(SimpleTestCase):
         finally:
             await api.close()
 
-        self.assertEqual(result.structured_content["status"], "stale_snapshot")
-        self.assertFalse(result.structured_content["complete"])
-        self.assertTrue(result.structured_content["refresh_required"])
+        self.assertEqual(structured_content(result)["status"], "stale_snapshot")
+        self.assertFalse(structured_content(result)["complete"])
+        self.assertTrue(structured_content(result)["refresh_required"])
         self.assertEqual(json.loads(requests[0].content or b"{}"), {
             "expected_revision": 23, "expected_decision_state_version": 9,
         })
