@@ -339,6 +339,7 @@ class VoluntaryCookChoiceTests(TestCase):
             env=SimpleNamespace(now=self.run.simulation_time),
             next_person_hunger_due_at=None, next_meal_service_wait_due_at=None,
             next_person_fatigue_due_at=None, next_person_thirst_due_at=None,
+            next_person_recreation_due_at=None,
             next_water_journey_due_at=None, next_sleep_due_at=None,
         )
         runtime.advance_to = lambda at: setattr(runtime.env, "now", at)

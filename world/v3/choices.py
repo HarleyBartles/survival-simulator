@@ -101,13 +101,14 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}
             and guest.location.code == "restaurant")
 
 
 def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
     """Return whether this guest can presently choose the declared assigned-room TV activity."""
     from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
+    from world.v3.recreation_pressure import effective_recreation
 
     assignment = getattr(guest, "v3_room_assignment", None)
     if (not run_supports_first_hotel_guest_tv_recreation(run)
@@ -117,9 +118,9 @@ def guest_recreation_choice_due(run: Run, guest: Person) -> bool:
                 status__in=(V3RecreationEpisode.Status.TRAVELLING,
                             V3RecreationEpisode.Status.WATCHING),
             ).exists()
-            or guest.recreation < Decimal(str(
-                PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
-            ))):
+            or effective_recreation(
+                guest.recreation, guest.recreation_growth_remainder,
+            ) < Decimal(str(PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at))):
         return False
 
     state = (guest.pressure_deferrals or {}).get("recreation", {})
@@ -138,7 +139,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool) -> DecisionOp
     if not meal_due:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}:
         if is_meal_service_open_at(run, run.simulation_time):
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
@@ -2421,7 +2422,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
             and option.pressure == PressureName.HUNGER)
         for option in options
     )
-    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11"}
+    if ((run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12"}
             or not schedule_relevant):
         return []
     from world.knowledge import EvidencePredicate, EvidenceSubjectKind, KnownEvidence
@@ -2506,12 +2507,18 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         _water_options(run, guest) if guest is not None else ([], [], set())
     )
     thirst_candidate = bool(water_options) and not active_meal
-    from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_guest_tv_recreation,
+        run_supports_first_hotel_guest_recreation_growth,
+    )
+    from world.v3.recreation_pressure import effective_recreation
     recreation_defer = ((guest.pressure_deferrals or {}).get("recreation", {})
                         if guest is not None else {})
     recreation_due = bool(
         guest is not None and run_supports_first_hotel_guest_tv_recreation(run)
-        and guest.recreation >= Decimal(str(
+        and effective_recreation(
+            guest.recreation, guest.recreation_growth_remainder,
+        ) >= Decimal(str(
             PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
         ))
         and (recreation_defer.get("review_at") is None
@@ -2539,7 +2546,9 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                     activity_code=ActivityName.WATCH_TV.value,
                     intention_code=IntentionName.RECREATION,
                     setting=SettingName.PRIVATE.value,
-                    reason=(f"Your recreation pressure {guest.recreation:.3f} has reached "
+                    reason=(
+                        f"Your recreation pressure {effective_recreation(guest.recreation, guest.recreation_growth_remainder):.3f} "
+                        "has reached "
                             "the leisure threshold. Your assigned room has a TV."),
                     label=("Watch TV here" if travel_seconds == 0
                            else f"Go to your room and watch TV"),
@@ -2575,7 +2584,9 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                )), "thirst": float(guest.thirst),
                "fatigue": float(effective_fatigue(guest.fatigue,
                                                    guest.fatigue_growth_remainder)),
-               "recreation": float(guest.recreation),
+               "recreation": float(effective_recreation(
+                   guest.recreation, guest.recreation_growth_remainder,
+               )),
                "danger": float(guest.perceived_danger)},
         pressure_tolerances={key: float(value) for key, value in (
             (PressureName.HUNGER, guest.hunger_tolerance),
@@ -2589,6 +2600,9 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             (PressureName.HUNGER, guest.hunger_growth_per_hour),
             (PressureName.FATIGUE, guest.fatigue_growth_per_hour),
             (PressureName.THIRST, guest.thirst_growth_per_hour),
+            (PressureName.RECREATION,
+             guest.recreation_growth_per_hour
+             if run_supports_first_hotel_guest_recreation_growth(run) else None),
         ) if value is not None},
         traits={trait.value: float(guest.traits.get(trait.value, 0.5))
                 for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
@@ -3129,10 +3143,13 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                                    and sleep_route_available(person))
                 if pressure == PressureName.RECREATION:
                     from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
+                    from world.v3.recreation_pressure import effective_recreation
                     deferral = (person.pressure_deferrals or {}).get("recreation", {})
                     pressure_is_due = (
                         run_supports_first_hotel_guest_tv_recreation(run)
-                        and person.recreation >= Decimal(str(
+                        and effective_recreation(
+                            person.recreation, person.recreation_growth_remainder,
+                        ) >= Decimal(str(
                             PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
                         ))
                         and (deferral.get("review_at") is None
@@ -3164,7 +3181,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if not hunger_due:
                     raise DecisionError("meal_choice_unavailable", "Diner hunger or schedule no longer allows a meal")
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:

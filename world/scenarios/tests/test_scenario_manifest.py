@@ -117,8 +117,8 @@ class ScenarioManifestApiTests(TestCase):
         run = create_run(
             HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
         )
-        self.assertEqual(run.scenario_manifest["definition_version"], "11")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v9")
+        self.assertEqual(run.scenario_manifest["definition_version"], "12")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v10")
         self.assertEqual(
             run.v3_configuration["effective_settings"]["guest_arrival_attention"],
             {"salience_basis_points": 8_000,
@@ -130,6 +130,8 @@ class ScenarioManifestApiTests(TestCase):
         self.assertTrue(scenario_manifest.run_supports_first_hotel_meal_windows(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_direct_reception_communication(run))
         self.assertTrue(scenario_manifest.run_supports_v3_housekeeping_key_entry(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_guest_tv_recreation(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_guest_recreation_growth(run))
         self.assertTrue(scenario_manifest.run_supports_off_duty_reception_volunteer(run))
         self.assertTrue(scenario_manifest.run_supports_off_duty_cook_volunteer(run))
         self.assertTrue(scenario_manifest.run_supports_manager_directed_work(run))

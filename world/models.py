@@ -1294,6 +1294,10 @@ class Person(models.Model):
     fatigue_growth_remainder = models.PositiveBigIntegerField(default=0)
     recreation = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                     decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
+    recreation_growth_per_hour = models.DecimalField(
+        max_digits=6, decimal_places=5, null=True, blank=True,
+    )
+    recreation_growth_remainder = models.PositiveIntegerField(default=0)
     perceived_danger = models.DecimalField(max_digits=PRESSURE_DECIMAL_PLACES + 2,
                                           decimal_places=PRESSURE_DECIMAL_PLACES, default=0)
     traits = models.JSONField(default=dict)
@@ -1375,6 +1379,17 @@ class Person(models.Model):
                 condition=Q(fatigue_growth_remainder__gte=0,
                             fatigue_growth_remainder__lt=360_000),
                 name="person_fatigue_remainder_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=(Q(recreation_growth_per_hour__isnull=True)
+                           | Q(recreation_growth_per_hour__gte="0.04500",
+                               recreation_growth_per_hour__lte="0.05500")),
+                name="person_recreation_growth_v3_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(recreation_growth_remainder__gte=0,
+                            recreation_growth_remainder__lt=360_000),
+                name="person_recreation_remainder_v3_range",
             ),
         ]
 

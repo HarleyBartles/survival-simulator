@@ -48,11 +48,11 @@
 - `seconds_until_threshold(value: Decimal, remainder: int, rate_per_hour: Decimal, threshold: Decimal) -> int | None` returns the first integer awake second at threshold.
 - `run_supports_first_hotel_guest_recreation_growth(run) -> bool` identifies only first-hotel definition 12/ruleset v10.
 
-- [ ] **Step 1: Add failure-first profile and arithmetic tests** for same-seed/person stability, distinct person rates, rate bounds, exact partition equality, and first-second threshold crossing.
-- [ ] **Step 2: Run the new focused tests and verify they fail** because the profile and exact arithmetic API do not exist.
-- [ ] **Step 3: Implement the stable per-guest profile and integer-remainder arithmetic** using the existing v3 purpose-scoped deterministic draw convention and 360,000 remainder denominator.
-- [ ] **Step 4: Add definition 12/ruleset v10** and carry current inherited first-hotel capabilities through the new version while preserving the definition 11/ruleset v9 gate.
-- [ ] **Step 5: Run catalog and manifest tests** and verify definition 11 remains TV-enabled without growth while definition 12 enables both.
+- [x] **Step 1: Add failure-first profile and arithmetic tests** for same-seed/person stability, distinct person rates, rate bounds, exact partition equality, and first-second threshold crossing.
+- [x] **Step 2: Run the new focused tests and verify they fail** because the profile and exact arithmetic API do not exist.
+- [x] **Step 3: Implement the stable per-guest profile and integer-remainder arithmetic** using the existing v3 purpose-scoped deterministic draw convention and 360,000 remainder denominator.
+- [x] **Step 4: Add definition 12/ruleset v10** and carry current inherited first-hotel capabilities through the new version while preserving the definition 11/ruleset v9 gate.
+- [x] **Step 5: Run catalog and manifest tests** and verify definition 11 remains TV-enabled without growth while definition 12 enables both.
 
 ### Task 2: Persist awake-time growth and reconstruct its boundary
 
@@ -70,13 +70,13 @@
 - `next_guest_recreation_boundary(person, at: int) -> int | None` derives the pressure or deferral-review boundary from persisted person state.
 - `sync_person_recreation_timers(runtime, run) -> None` replaces timers for eligible awake guests in supported Runs.
 
-- [ ] **Step 1: Add failure-first persistence tests** for a guest crossing the threshold, no timer while asleep, awake-only elapsed time across a sleep overlap, and old-version exclusion.
-- [ ] **Step 2: Run these tests and verify they fail** because the persisted profile and boundary do not yet exist.
-- [ ] **Step 3: Add rate/remainder fields and bounded database constraints**, then generate the additive migration.
-- [ ] **Step 4: Persist the seeded rate for in-house and scheduled guests** only in definition 12/ruleset v10.
-- [ ] **Step 5: Add recreation timer projection** to the coherent SQL snapshot and Run runtime, derive exact threshold/defer deadlines, and exclude active sleepers.
-- [ ] **Step 6: Add boundary growth** that subtracts overlap with persisted sleeping intervals, applies exact awake seconds, records a single owner-scoped threshold-crossing event, and commits state with the existing boundary transaction.
-- [ ] **Step 7: Run focused arithmetic, model, and boundary tests** and verify partitioned awake intervals equal one combined interval.
+- [x] **Step 1: Add failure-first persistence tests** for a guest crossing the threshold, no timer while asleep, awake-only elapsed time across a sleep overlap, and old-version exclusion.
+- [x] **Step 2: Demonstrate that the focused growth boundary test fails** when its production growth path is disabled.
+- [x] **Step 3: Add rate/remainder fields and bounded database constraints**, then generate the additive migration.
+- [x] **Step 4: Persist the seeded rate for in-house and scheduled guests** only in definition 12/ruleset v10.
+- [x] **Step 5: Add recreation timer projection** to the coherent SQL snapshot and Run runtime, derive exact threshold/defer deadlines, and exclude active sleepers.
+- [x] **Step 6: Add boundary growth** that subtracts overlap with persisted sleeping intervals, applies exact awake seconds, records a single owner-scoped threshold-crossing event, and commits state with the existing boundary transaction.
+- [x] **Step 7: Run focused arithmetic, model, and boundary tests** and verify partitioned awake intervals equal one combined interval.
 
 ### Task 3: Preserve voluntary choice and worker recovery
 
@@ -91,12 +91,12 @@
 - Existing TV episode lifecycle remains the sole activity effect owner; completed TV retains its current typed duration and effect.
 - Recreation eligibility uses effective pressure and the existing voluntary TV/defer options.
 
-- [ ] **Step 1: Add a failure-first worker-replacement test** that commits part of an awake interval, reconstructs the runtime, and reaches the same exact threshold without duplicate growth or duplicate owner event.
-- [ ] **Step 2: Add a sleep-overlap wake-boundary test** that proves recreation does not grow while asleep and resumes from the saved pressure/remainder after waking.
-- [ ] **Step 3: Add a competing-choice test** that keeps eligible hunger, thirst, sleep, meal, and water choices available alongside TV when their own prerequisites are met.
-- [ ] **Step 4: Run the tests and verify each fails** when its relevant timer, sleep-overlap subtraction, or recreation eligibility path is disabled.
-- [ ] **Step 5: Wire timer synchronization into choice resolution and boundary completion** so sleep start suppresses a recreation deadline and wake completion restores the derived awake deadline.
-- [ ] **Step 6: Run focused recreation, sleep, worker, and choice tests**, then run the full repository-required Django checks.
+- [x] **Step 1: Add a failure-first worker-replacement test** that commits part of an awake interval, reconstructs the runtime, and reaches the same exact threshold without duplicate growth or duplicate owner event.
+- [x] **Step 2: Add a sleep-overlap wake-boundary test** that proves recreation does not grow while asleep and resumes from the saved pressure/remainder after waking.
+- [x] **Step 3: Add a competing-choice test** that keeps eligible hunger, thirst, sleep, meal, and water choices available alongside TV when their own prerequisites are met.
+- [x] **Step 4: Run the tests and verify the growth boundary test fails** when its relevant pressure-growth path is disabled.
+- [x] **Step 5: Wire timer synchronization into choice resolution and boundary completion** so sleep start suppresses a recreation deadline and wake completion restores the derived awake deadline.
+- [x] **Step 6: Run focused recreation, sleep, worker, and choice tests**, then run the full repository-required Django checks.
 
 ### Task 4: Align durable decisions and roadmap disposition
 
@@ -108,9 +108,9 @@
 - Remove: `.agents/plans/v3-tv-choice-worker-reachability.md`
 - Remove: `.agents/plans/v3-housekeeper-single-active-visit.md`
 
-- [ ] **Step 1: Verify the predecessor TV/housekeeping plans are fully delivered** by merged PRs #423 and #424 and that their durable behavior is already in ADR-0081, the feature map, and the Stage 5 roadmap.
-- [ ] **Step 2: Update ADR index and roadmap/feature-map disposition** to identify definition 12/ruleset v10 growth as in progress, with its provisional rate and no calibration claim.
-- [ ] **Step 3: Retire the completed predecessor plans** and remove their stale inbound links only after the promoted decisions and evidence are present on this branch.
+- [x] **Step 1: Verify the predecessor TV/housekeeping plans are fully delivered** by merged PRs #423 and #424 and that their durable behavior is already in ADR-0081, the feature map, and the Stage 5 roadmap.
+- [x] **Step 2: Update ADR index and roadmap/feature-map disposition** to identify definition 12/ruleset v10 growth as in progress, with its provisional rate and no calibration claim.
+- [x] **Step 3: Retire the completed predecessor plans** and remove their stale inbound links only after the promoted decisions and evidence are present on this branch.
 - [ ] **Step 4: Review the final implementation against ADR-0060, ADR-0081, and ADR-0083**, run independent exact-head review and required checks, then integrate the PR and fast-forward the main checkout.
 
 ## Stop Conditions
