@@ -777,13 +777,18 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
             active_person=person, status__in=("travelling", "drinking"),
     ).exists():
         return False
-    if run.v3_recreation_episodes.filter(
-            person=person,
-            status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                        V3RecreationEpisode.Status.WATCHING,
-                        V3RecreationEpisode.Status.READING),
-    ).exists():
-        return _guest_can_stop_cleaning(person, run)
+    recreation_status = run.v3_recreation_episodes.filter(
+        person=person,
+        status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING),
+    ).values_list("status", flat=True).first()
+    if recreation_status is not None:
+        return (
+            recreation_status in (V3RecreationEpisode.Status.WATCHING,
+                                  V3RecreationEpisode.Status.READING)
+            and _guest_can_stop_cleaning(person, run)
+        )
     if (_guest_meal_choice_location_available(run, person)
             and guest_hunger_choice_due(person, run.simulation_time)):
         return True

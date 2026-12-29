@@ -84,6 +84,60 @@ class GuestReadingChoiceTests(TransactionTestCase):
         episode = V3RecreationEpisode.objects.get(run=run, person=guest)
         self.assertEqual(episode.status, V3RecreationEpisode.Status.READING)
 
+    def test_travelling_reading_with_housekeeping_pending_does_not_block_advance(self):
+        from world.codex import StaffJobName
+        from world.v3.worker import resolve_guest_one
+
+        run, guest = self._run()
+        room = guest.v3_room_assignment.room
+        guest.location = room
+        guest.save(update_fields=["location"])
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        option = next(item for item in choice.packet["options"]
+                      if item["id"] == "reading:lounge")
+        choice.status = V3ChoiceRequest.Status.ANSWERED
+        choice.answer = {"answer": {"option_id": option["id"]}}
+        choice.save(update_fields=["status", "answer"])
+        _, _, applied = apply_guest_choice(choice.pk)
+        episode = V3RecreationEpisode.objects.get(pk=applied["recreation_episode_id"])
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.TRAVELLING)
+        expected_arrival_due_at = episode.arrival_due_at
+
+        housekeeper = run.people.get(job_code=StaffJobName.HOUSEKEEPER.value)
+        housekeeper.location = room
+        housekeeper.save(update_fields=["location"])
+        visit = V3HousekeepingVisit.objects.create(
+            run=run, obligation=run.v3_housekeeping_obligations.get(room=room),
+            housekeeper=housekeeper, route=[room.code], started_at=run.simulation_time,
+            arrived_at=run.simulation_time,
+            entry_response_deadline_at=run.simulation_time + 600,
+            status=V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+        )
+        V3HousekeepingEntryResponse.objects.create(visit=visit, occupant=guest)
+
+        self.assertFalse(next_choice_available(run))
+        self.assertIsNone(resolve_guest_one(
+            run, runtime=None, owner_id=None, fencing_generation=None, command_id=1,
+        ))
+
+        command, _ = submit_run_command(
+            run.pk, idempotency_key="guest-reading-travel-housekeeping-overlap",
+            kind=RunCommand.Kind.ADVANCE,
+        )
+        worker = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
+        try:
+            self.assertTrue(worker.run_once())
+        finally:
+            worker.close()
+
+        run.refresh_from_db()
+        episode.refresh_from_db()
+        command.refresh_from_db()
+        self.assertEqual(command.status, RunCommand.Status.COMPLETE)
+        self.assertEqual(run.simulation_time, expected_arrival_due_at)
+        self.assertEqual(episode.status, V3RecreationEpisode.Status.READING)
+        self.assertEqual(episode.activity_started_at, expected_arrival_due_at)
+
     def test_restaurant_never_becomes_a_reading_destination(self):
         for start_time in (36_000, 70_000):
             with self.subTest(meal_service_open=start_time == 70_000):
@@ -367,6 +421,10 @@ class GuestReadingChoiceTests(TransactionTestCase):
             payload={"visit_id": visit.pk},
         )
         response = freeze_guest_choice(run.pk, guest.pk)
+        from world.v3.worker import _guest_choice_due
+
+        self.assertTrue(next_choice_available(run))
+        self.assertTrue(_guest_choice_due(guest, run))
         stop = next(item for item in response.packet["options"]
                     if item["id"] == f"housekeeping-stop:{visit.pk}")
         response.status = V3ChoiceRequest.Status.ANSWERED

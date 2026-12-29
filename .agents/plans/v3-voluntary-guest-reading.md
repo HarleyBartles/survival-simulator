@@ -25,7 +25,7 @@
 - Worker replacement preserves travel and activity deadlines; completion applies effect and owner history exactly once.
 - Interrupting in-room reading for a guest's housekeeping response records interruption and applies no recreation effect.
 - Reading in lobby, lounge, and room does not remove separately eligible food, water, rest, sleep, or TV options.
-- An active reading episode cannot advertise a pressure choice that `freeze_guest_choice` will reject; housekeeping response remains the supported interruption.
+- An active recreation episode cannot advertise a pressure or housekeeping choice that `freeze_guest_choice` will reject. Housekeeping response remains the supported interruption while watching or reading, not during travel.
 - Existing TV episodes and history remain readable after the model fields are generalized.
 
 ---
@@ -131,12 +131,12 @@
 
 **Interfaces:**
 - `next_choice_available(run)` and `_guest_choice_due(person, run)` must not advertise or dispatch ordinary guest pressure choices while a durable recreation episode is travelling, watching, or reading.
-- An active housekeeping visit remains a valid reason to offer the existing guest response that interrupts assigned-room recreation.
+- An active housekeeping visit remains a valid reason to offer the existing guest response that interrupts stationary assigned-room recreation; it does not interrupt travel to another reading place.
 
-- [x] **Step 1: Add a negative test** named `test_active_reading_does_not_advertise_or_dispatch_pressure_choice`: start assigned-room reading, make water choice pressure due, assert no current choice is advertised or dispatched, and assert the reading episode remains active.
-- [x] **Step 2: Run the new test against the current code** and confirm it fails because active reading is treated as a due thirst choice.
-- [x] **Step 3: Suppress ordinary pressure-choice availability during active recreation** in `next_choice_available` and `_guest_choice_due`, preserving the housekeeping interruption path.
-- [x] **Step 4: Run the new test and existing recreation/reading tests**; confirm the active episode and saved deadline remain intact and housekeeping interruption still passes.
+- [x] **Step 1: Cover pressure and housekeeping eligibility** during active reading, including an overlapping housekeeping visit during travel and the existing stationary interruption.
+- [x] **Step 2: Verify the tests distinguish active recreation from ordinary due pressure choices and travel from stationary interruption.**
+- [x] **Step 3: Suppress ordinary pressure and travelling-housekeeping availability** in `next_choice_available` and `_guest_choice_due`, preserving stationary housekeeping interruption.
+- [x] **Step 4: Confirm active recreation reaches its saved arrival while overlapping housekeeping is pending, and stationary interruption remains available.**
 - [x] **Step 5: Update the Stage 5 roadmap with the live observation and the fixed availability/resolution mismatch; keep its single-Run limitations explicit.**
 
 ## Stop Conditions
