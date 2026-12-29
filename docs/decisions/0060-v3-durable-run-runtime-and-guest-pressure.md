@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-22
 - Supersedes: the v2 execution details of ADR-0053 for v3 Runs
-- Amended by: [ADR-0081](0081-v3-guest-in-room-tv-recreation.md) and [ADR-0083](0083-v3-guest-recreation-pressure-growth.md)
+- Amended by: [ADR-0081](0081-v3-guest-in-room-tv-recreation.md), [ADR-0083](0083-v3-guest-recreation-pressure-growth.md), and [ADR-0084](0084-v3-voluntary-guest-reading.md)
 
 ## Context
 
