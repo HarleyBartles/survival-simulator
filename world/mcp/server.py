@@ -97,6 +97,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             "simulation_time": run.get("simulation_time"),
             "clock": run.get("clock"),
             "revision": run.get("revision"),
+            "decision_state_version": run.get("decision_state_version"),
             "pending_decisions": run.get("pending_decisions", [])[:10],
             "pending_decisions_truncated": run.get("pending_decisions_truncated", False),
             "available_person_choice": run.get("available_person_choice", False),
@@ -196,17 +197,36 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             raise ToolError(str(error)) from error
 
     @server.tool()
-    async def resolve_run(run_id: int, idempotency_key: str) -> dict[str, Any]:
+    async def resolve_run(
+        run_id: int,
+        idempotency_key: str,
+        expected_revision: int | None = None,
+        expected_decision_state_version: int | None = None,
+    ) -> dict[str, Any]:
         """Submit one provider-backed owner-choice resolution; does not select an option."""
         if not 1 <= run_id <= MAX_ID or not 1 <= len(idempotency_key) <= 128:
             raise ToolError("invalid_request: run_id and idempotency_key are required")
         if idempotency_key.strip() != idempotency_key:
             raise ToolError("invalid_request: idempotency_key cannot have leading or trailing spaces")
+        if (expected_revision is None) != (expected_decision_state_version is None):
+            raise ToolError("invalid_request: resolve requires both snapshot versions")
+        if any(value is not None and (type(value) is not int or not 0 <= value <= MAX_ID)
+               for value in (expected_revision, expected_decision_state_version)):
+            raise ToolError("invalid_request: snapshot versions must be non-negative integers")
         try:
-            receipt = await api.resolve_run(run_id, idempotency_key)
+            receipt = await api.resolve_run(
+                run_id, idempotency_key, expected_revision=expected_revision,
+                expected_decision_state_version=expected_decision_state_version,
+            )
             return _checked({"run_id": run_id, "complete": receipt.get("status") == "complete",
                              **receipt})
         except McpApiError as error:
+            if error.code == "stale_snapshot":
+                return _checked({
+                    "run_id": run_id, "complete": False,
+                    "status": "stale_snapshot", "refresh_required": True,
+                    "message": error.message,
+                })
             raise ToolError(str(error)) from error
 
     @server.tool()

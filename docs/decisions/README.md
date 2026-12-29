@@ -89,6 +89,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0079](0079-v3-preserve-unspecified-gender.md) | Preserve unspecified gender in v3 decision context | Accepted; amends 0061 |
 | [0080](0080-v3-direct-guest-reception-communication.md) | Let an arriving guest ask reception for saved meal hours | Accepted; amends 0012 and 0071 |
 | [0081](0081-v3-guest-in-room-tv-recreation.md) | Offer voluntary guest TV recreation in assigned rooms | Accepted; amends 0060 |
+| [0082](0082-v3-mcp-coherent-choice-snapshots.md) | Bind v3 MCP choice resolution to a coherent snapshot | Accepted; amends 0060 and 0074 |
 
 ## Writing and changing decisions
 

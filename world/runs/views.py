@@ -81,11 +81,23 @@ def run_resolve(request, run_id):
                 validate=lambda locked_run: _require_v3_guest_departure(locked_run, body),
             )
             return JsonResponse(command, status=202)
-        if run.execution_version == Run.ExecutionVersion.V3 and body:
+        expected_snapshot = None
+        snapshot_fields = {"expected_revision", "expected_decision_state_version"}
+        if snapshot_fields.intersection(body):
+            if set(body) != snapshot_fields:
+                raise ValueError("resolve snapshot requires both expected version fields")
+            if any(type(body[field]) is not int or body[field] < 0 for field in snapshot_fields):
+                raise ValueError("resolve snapshot versions must be non-negative integers")
+            expected_snapshot = (
+                body["expected_revision"], body["expected_decision_state_version"],
+            )
+        if run.execution_version == Run.ExecutionVersion.V3 and body and expected_snapshot is None:
             raise ValueError("resolve contains an unsupported v3 action or fields")
         command = _enqueue_run_command(
-            request, run, RunCommand.Kind.RESOLVE, body,
-            validate=_require_pending_decision_boundary,
+            request, run, RunCommand.Kind.RESOLVE, {},
+            validate=lambda locked_run: _require_pending_decision_boundary(
+                locked_run, expected_snapshot=expected_snapshot,
+            ),
         )
         return JsonResponse(command, status=202)
     except (DecisionError, RunCommandConflict, ValueError, ValidationError) as error:
@@ -183,8 +195,14 @@ def _enqueue_run_command(request, run, kind, payload, *, validate=None):
     return {"command_id": str(command.command_id), "status": command.status,
             "created": created}
 
-def _require_pending_decision_boundary(run):
+def _require_pending_decision_boundary(run, *, expected_snapshot=None):
     if run.execution_version == Run.ExecutionVersion.V3:
+        if (expected_snapshot is not None
+                and expected_snapshot != (run.revision, run.decision_state_version)):
+            raise DecisionError(
+                "stale_snapshot",
+                "Run decision state changed since get_run; refresh before resolving.",
+            )
         _require_v3_resolve_allowed(run)
         from world.v3.choices import next_choice_available
 

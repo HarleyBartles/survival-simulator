@@ -9,7 +9,7 @@ Provide a local MCP adapter so an agent can inspect existing v3 Runs, understand
 Expose six bounded tools:
 
 1. `list_runs` with bounded filters and pagination.
-2. `get_run` with Run identity, status, simulation time, revision, pending decisions, and a concise summary.
+2. `get_run` with Run identity, status, simulation time, the Run revision and decision-state version from one coherent locked projection, pending decisions, and a concise summary.
 3. `get_person` with that person's situation, pressures, activities, available decisions, and active room visit when they are an occupant or the housekeeper. An occupant may see only their own access/cleaning response. Do not expose another occupant's request or response.
 4. `get_history` with bounded pagination over Run events or one person's causal history.
 5. `advance_run` to submit one existing advance command and return its command ID and actual queued status.
@@ -43,8 +43,10 @@ The MCP controls database, API, dispatcher, Run creation, provider-backed choice
 
 - Bind to an explicitly configured checkout and loopback API endpoint. MCP startup validates local configuration without requiring the API; every API-backed tool verifies identity, v3 support, and current schema. Do not discover or silently choose another checkout.
 - Connecting or listing tools must not start the app, create Runs, advance time, or call a decision provider.
-- `resolve_run` submits provider-backed owner-choice resolution with a stable idempotency key. It does not select a choice or invoke a provider directly. Existing API validation, Run ownership, provider and worker contracts remain authoritative.
+- `resolve_run` submits provider-backed owner-choice resolution with a stable idempotency key. It does not select a choice or invoke a provider directly. Existing API validation, Run ownership, provider and worker contracts remain authoritative. Callers may supply both `expected_revision` and `expected_decision_state_version` from one `get_run` response. The API compares the pair under its locked Run row before admitting a new command; a mismatch returns `stale_snapshot` without creating a command, and the MCP reports `refresh_required: true`.
+- If either expected snapshot field is supplied, both must be non-negative integers. Omitting both preserves the legacy resolve request contract.
 - Preserve the existing idempotency key across submission retries. If the submit outcome is unknown, reconcile by that key and verify the saved command kind before reporting a match; do not claim completion from a queued response or treat another command kind as the requested action.
+- For a stale snapshot result, refresh `get_run` and submit the new intent with its current version pair. A stale response is a definite rejection and creates no command. After a transport timeout or unknown outcome, keep the original idempotency key and exact version pair while reconciling or retrying; an already accepted command returns its original receipt before snapshot validation.
 - Return Run identity, simulation time, and revision where available. Bound summaries, page sizes, and serialized output; expose explicit continuation cursors.
 - Surface stale schema, API identity mismatch, unavailable Run, revision conflicts, worker failures, and unknown submission outcomes as distinct errors.
 - Application controls are explicitly exposed as typed MCP tools and remain callable while Django is unavailable. They target only the configured registered worktree and preserve database data on stop.
@@ -56,6 +58,8 @@ The MCP controls database, API, dispatcher, Run creation, provider-backed choice
 - Advancing one Run submits through the existing API and returns an honest queued receipt; a separate command lookup observes the eventual durable result across worker replacement.
 - Resolving a due owner choice submits through the existing API with no caller-selected option and returns an honest queued receipt; the durable command lookup observes its result after worker processing or replacement.
 - Repeating an advance after an ambiguous response does not enqueue duplicate work, and no output labels queued or running work as complete.
+- A coherent `get_run` pair detects a decision-state-only change even when Run revision is unchanged; a stale resolve returns a typed refresh result without enqueuing, and a matching pair with no available choice returns `no_pending_boundary`.
+- A resolve retry with the accepted command's original idempotency key returns its original receipt after Run or decision-state versions change. A concurrent Run-first writer cannot produce a mixed `get_run` version/availability snapshot.
 - Wrong API identity, stale schema, invalid Run IDs, invalid cursors, oversized requests, and revision conflicts fail clearly without mutating simulation state.
 - Status/start/stop operate on the configured worktree only; stopping preserves the database volume, and the MCP remains connected for restart.
 - Tests prove no side effects on connect/read, bounded pagination, idempotent retry, unknown-outcome reconciliation, worker-restart command lookup, and output that distinguishes queued from complete.
