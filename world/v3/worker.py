@@ -275,6 +275,10 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     if runtime.next_person_recreation_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_person_recreation_due_at)
                         if due is not None])
+    from world.v3.choices import next_guest_meal_opportunity_boundary
+    meal_opportunity_due = next_guest_meal_opportunity_boundary(run)
+    if meal_opportunity_due is not None:
+        next_due = min([due for due in (next_due, meal_opportunity_due) if due is not None])
     if runtime.next_water_journey_due_at is not None:
         next_due = min([due for due in (next_due, runtime.next_water_journey_due_at)
                         if due is not None])
@@ -764,7 +768,7 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 def _guest_choice_due(person: Person, run: Run) -> bool:
     from world.v3.choices import (
-        _guest_meal_choice_location_available, _water_options,
+        _guest_meal_choice_location_available, _guest_meal_opportunity_due, _water_options,
         guest_recreation_choice_due,
     )
     if run.v3_meal_service_waits.filter(
@@ -791,6 +795,8 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
         )
     if (_guest_meal_choice_location_available(run, person)
             and guest_hunger_choice_due(person, run.simulation_time)):
+        return True
+    if _guest_meal_opportunity_due(run, person):
         return True
     if (sleep_choice_due(person, run.simulation_time)
             and sleep_route_available(person)):

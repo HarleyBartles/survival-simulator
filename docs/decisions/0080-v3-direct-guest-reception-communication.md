@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-26
+- Amended by: [ADR-0086](0086-v3-guest-meal-opportunities.md)
 - Supersedes: None
 - Amends: [ADR-0012](0012-record-observed-co-presence-as-causal-events.md), [ADR-0071](0071-v3-scheduled-guest-arrival-and-check-in.md)
 

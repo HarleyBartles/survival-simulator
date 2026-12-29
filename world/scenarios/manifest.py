@@ -59,7 +59,7 @@ def run_supports_first_hotel_hydration(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"})
+            and manifest["definition_version"] in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"})
 
 
 def run_supports_first_hotel_personal_thirst_profile(run) -> bool:
@@ -68,8 +68,9 @@ def run_supports_first_hotel_personal_thirst_profile(run) -> bool:
     return bool(
         manifest is not None and run.execution_version == "v3"
         and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-        and manifest["definition_version"] == "14"
-        and run.bootstrap_ruleset == "v3.declared_hotel.v12"
+        and ((manifest["definition_version"] == "14"
+              and run.bootstrap_ruleset == "v3.declared_hotel.v12")
+             or run_supports_first_hotel_guest_meal_opportunities(run))
     )
 
 
@@ -84,7 +85,7 @@ def run_supports_first_hotel_checkin(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"})
+            and manifest["definition_version"] in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"})
 
 
 def run_supports_first_hotel_meal_windows(run) -> bool:
@@ -93,11 +94,24 @@ def run_supports_first_hotel_meal_windows(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14"})
+            and manifest["definition_version"] in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"})
+
+
+def run_supports_first_hotel_guest_meal_opportunities(run) -> bool:
+    """Enable staggered voluntary meal opportunities for definition 15 only."""
+    manifest = scenario_manifest_payload(run)
+    return bool(
+        manifest is not None and run.execution_version == "v3"
+        and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
+        and manifest["definition_version"] == "15"
+        and run.bootstrap_ruleset == "v3.declared_hotel.v13"
+    )
 
 
 def run_supports_first_hotel_arrival_awareness(run) -> bool:
     """Enable seeded scheduled-arrival attention from definition 9 onward."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
@@ -119,6 +133,8 @@ def run_supports_first_hotel_arrival_awareness(run) -> bool:
 
 def run_supports_first_hotel_direct_reception_communication(run) -> bool:
     """Enable pre-check-in reception communication from definition 10 onward."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
@@ -138,6 +154,8 @@ def run_supports_first_hotel_direct_reception_communication(run) -> bool:
 
 def run_supports_first_hotel_guest_tv_recreation(run) -> bool:
     """Enable provisional voluntary in-room TV recreation from definition 11."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
@@ -155,6 +173,8 @@ def run_supports_first_hotel_guest_tv_recreation(run) -> bool:
 
 def run_supports_first_hotel_guest_recreation_growth(run) -> bool:
     """Enable provisional awake-time guest recreation growth from definition 12 onward."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
@@ -170,6 +190,8 @@ def run_supports_first_hotel_guest_recreation_growth(run) -> bool:
 
 def run_supports_first_hotel_guest_reading(run) -> bool:
     """Enable voluntary guest reading from first-hotel definition 13 onward."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
@@ -192,11 +214,13 @@ def run_supports_off_duty_cook_volunteer(run) -> bool:
                                           "v3.declared_hotel.v6", "v3.declared_hotel.v7",
                                           "v3.declared_hotel.v8", "v3.declared_hotel.v9",
                                           "v3.declared_hotel.v10", "v3.declared_hotel.v11",
-                                          "v3.declared_hotel.v12"})
+                                          "v3.declared_hotel.v12", "v3.declared_hotel.v13"})
 
 
 def run_supports_v3_housekeeping_key_entry(run) -> bool:
     """Enable unanswered-knock key entry for first-hotel definitions 7 through 12."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
@@ -221,6 +245,8 @@ def run_supports_v3_housekeeping_key_entry(run) -> bool:
 
 
 def run_supports_off_duty_reception_volunteer(run) -> bool:
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     if manifest is None or run.execution_version != "v3":
         return False
@@ -248,6 +274,8 @@ def run_supports_off_duty_reception_volunteer(run) -> bool:
 
 def run_supports_manager_directed_work(run) -> bool:
     """Enable immediate manager/deputy offers only for current first-hotel Runs."""
+    if run_supports_first_hotel_guest_meal_opportunities(run):
+        return True
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"

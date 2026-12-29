@@ -424,7 +424,8 @@ _EVIDENCE_FIELDS = {
 _PROVIDER_METADATA = {'prompt', 'raw_response', 'attempts', 'usage', 'model', 'provider'}
 _OPTION_FIELDS = {
     'intention': {'intention_code', 'feasible_action_ids'},
-    'restaurant_meal_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
+    'restaurant_meal_choice': {'target_location_id', 'service_window', 'activity_code', 'intention_code', 'setting'},
+    'meal_opportunity_decline': {'service_window'},
     'restaurant_meal_wait_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'restaurant_consume_choice': {'target_location_id', 'activity_code', 'intention_code', 'setting'},
     'pressure_deferral': {'pressure', 'review_interval_seconds'},
@@ -468,7 +469,9 @@ def narrator_input(
             details.pop('review_interval_seconds', None)
         reason = {
             'intention': option.reason,
-            'restaurant_meal_choice': 'Food is available as a response to hunger.',
+            'restaurant_meal_choice': (option.reason if packet.contract_version >= 52
+                                       else 'Food is available as a response to hunger.'),
+            'meal_opportunity_decline': option.reason,
             'restaurant_meal_wait_choice': 'You know meal service will open soon and can travel there to wait.',
             'restaurant_consume_choice': 'The prepared meal is available to eat.',
             'pressure_deferral': 'You can wait and reconsider later.',

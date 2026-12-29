@@ -56,19 +56,19 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0046](0046-owner-scoped-board-candidate-opportunities.md) | Persist owner-scoped board candidate opportunities separately from evidence | Accepted |
 | [0047](0047-temporary-staff-room-time-sharing.md) | Transfer temporary staff sleeping-place grants by explicit handover | Accepted; amends 0045 |
 | [0048](0048-bounded-person-state-history-projection.md) | Project bounded person state from source-linked history events | Accepted; amends 0003 and 0022 |
-| [0049](0049-composable-intention-and-action-decisions.md) | Compose reusable intentions and conditional action decisions | Accepted; supersedes 0021 and amends 0018 |
+| [0049](0049-composable-intention-and-action-decisions.md) | Compose reusable intentions and conditional action decisions | Accepted; supersedes 0021 and amends 0018; amended by 0086 |
 | [0050](0050-physical-exposure-candidates.md) | Persist generic physical exposure candidates separately from observations | Accepted |
 | [0051](0051-first-class-sandbox-settings.md) | Treat Sandbox settings as first-class Run inputs | Accepted; amends 0003 and 0043 |
 | [0052](0052-schedule-aware-pre-service-meal-wait.md) | Let guests choose a wait for a known meal opening | Accepted; amends 0029, 0031 and 0043 |
 | [0053](0053-run-owned-simpy-runtime.md) | Reuse a fenced SimPy runtime within each Run | Accepted; amends 0001, 0029 and 0013 |
-| [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055 |
+| [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055 and 0086 |
 | [0055](0055-matched-staffing-arm-guest-bootstrap.md) | Keep guest bootstrap history matched across staffing arms | Accepted; amends 0054 |
 | [0056](0056-meal-window-duty-and-cooking-takeover.md) | Keep meal-window duty until valid orders clear and keep cooking timers independent | Accepted; amends 0025, 0029, 0030 and 0034 |
 | [0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md) | Persist provider submissions and stop on ambiguous delivery | Accepted; amends 0003, 0026 and 0038 |
 | [0058](0058-domain-owned-operations-in-run-simpy-runtime.md) | Keep domain operations in one Run-owned SimPy runtime | Accepted; amends 0053 |
 | [0059](0059-housekeeping-active-cleaning-rollover-and-recovery.md) | Preserve and recover active housekeeping work at daily rollover | Accepted; amends 0010 and 0040 |
-| [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs; amended by 0062, 0081 and 0083 |
-| [0061](0061-narrated-v3-decisions.md) | Narrate v3 choices with owner-scoped scenes | Accepted; amended by 0063, 0064, 0065, 0066 and 0079; amends 0048 and 0057 |
+| [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs; amended by 0062, 0081, 0083, 0084, 0085 and 0086 |
+| [0061](0061-narrated-v3-decisions.md) | Narrate v3 choices with owner-scoped scenes | Accepted; amended by 0063, 0064, 0065, 0066, 0079 and 0086; amends 0048 and 0057 |
 | [0062](0062-v3-person-chosen-sleep-and-housekeeping-dnd.md) | Model v3 guest sleep as a person-chosen sustained activity | Accepted, amended by 0067; amends 0036, 0053 and 0060 |
 | [0063](0063-v3-owner-private-personal-belief-memory.md) | Persist bounded owner-private v3 personal belief memory | Superseded by 0064 |
 | [0064](0064-defer-generated-v3-belief-persistence.md) | Defer generated v3 belief persistence | Superseded by 0065; supersedes 0063 and amends 0061 |
@@ -80,19 +80,20 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0070](0070-v3-decision-scoped-supervisor-context.md) | Scope supervisor identity to decisions that use it | Accepted; amends 0068 |
 | [0071](0071-v3-scheduled-guest-arrival-and-check-in.md) | Schedule v3 guest arrivals and make room assignment personal knowledge | Accepted; amends 0049, 0054 and 0060; definition-6 off-duty receptionist volunteering added |
 | [0072](0072-idempotent-local-mcp-run-creation.md) | Create local v3 Runs with durable MCP idempotency | Accepted; amended by 0076 |
-| [0073](0073-v3-daily-meal-service-windows.md) | Add versioned daily meal service windows to v3 | Accepted |
+| [0073](0073-v3-daily-meal-service-windows.md) | Add versioned daily meal service windows to v3 | Accepted; amended by 0086 |
 | [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amends 0072 |
 | [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amends 0056, 0068 and 0073 |
 | [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072 |
 | [0077](0077-v3-no-response-housekeeping-entry.md) | Handle unanswered v3 housekeeping knocks with private in-room permission | Accepted; amends 0010 and 0023 |
 | [0078](0078-v3-manager-directed-demand-work.md) | Let managers and deputies offer existing v3 demand work | Accepted; amends 0010, 0030 and 0070 |
 | [0079](0079-v3-preserve-unspecified-gender.md) | Preserve unspecified gender in v3 decision context | Accepted; amends 0061 |
-| [0080](0080-v3-direct-guest-reception-communication.md) | Let an arriving guest ask reception for saved meal hours | Accepted; amends 0012 and 0071 |
+| [0080](0080-v3-direct-guest-reception-communication.md) | Let an arriving guest ask reception for saved meal hours | Accepted; amends 0012 and 0071; amended by 0086 |
 | [0081](0081-v3-guest-in-room-tv-recreation.md) | Offer voluntary guest TV recreation in assigned rooms | Accepted; amends 0060; amended by 0083 and 0084 |
 | [0082](0082-v3-mcp-coherent-choice-snapshots.md) | Bind v3 MCP choice resolution to a coherent snapshot | Accepted; amends 0060 and 0074 |
 | [0083](0083-v3-guest-recreation-pressure-growth.md) | Grow guest recreation pressure over awake time | Accepted; amends 0060 and 0081; amended by 0084 |
 | [0084](0084-v3-voluntary-guest-reading.md) | Offer voluntary guest reading in known hotel places | Accepted; amends 0060, 0081, and 0083 |
-| [0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md) | Seed per-person thirst and hydrate completed standard meals | Accepted; amends 0036, 0054, 0060 and 0075 |
+| [0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md) | Seed per-person thirst and hydrate completed standard meals | Accepted; amends 0036, 0054, 0060 and 0075; amended by 0086 |
+| [0086](0086-v3-guest-meal-opportunities.md) | Offer voluntary guest meal opportunities before hunger is due | Accepted; amends 0049, 0054, 0060, 0061, 0073, 0080 and 0085 |
 
 ## Writing and changing decisions
 

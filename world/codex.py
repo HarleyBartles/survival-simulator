@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START,
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 51
+CONTRACT_VERSION = 52
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
@@ -2012,6 +2012,21 @@ class PreServiceMealWaitOption(DecisionOption):
         return self
 
 
+class MealOpportunityDeclineOption(TypedModel):
+    id: StrictStr
+    kind: Literal["meal_opportunity_decline"]
+    service_window: MealWindowName
+    reason: StrictStr
+    label: StrictStr
+    estimated_duration_seconds: Literal[0] = 0
+
+    @model_validator(mode="after")
+    def guest_service_window_only(self):
+        if self.service_window == MealWindowName.STAFF_BREAK:
+            raise ValueError("guest meal opportunity cannot use a staff-break window")
+        return self
+
+
 class StaffWorkDemandContext(TypedModel):
     pending_orders: StrictInt = Field(ge=0)
     orders_in_preparation: StrictInt = Field(ge=0)
@@ -2501,7 +2516,7 @@ class DecisionPacket(TypedModel):
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
     active_housekeeping_cleaning: HousekeepingCleaningContext | None = None
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
-    options: list[IntentionChoiceOption | PreServiceMealWaitOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+    options: list[IntentionChoiceOption | PreServiceMealWaitOption | MealOpportunityDeclineOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
                   RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | V3StaffWorkOfferOption |
@@ -2582,6 +2597,26 @@ class DecisionPacket(TypedModel):
             if (not interruptible
                     or self.person.activity_id != expected_interruption.activity_id):
                 raise ValueError("active activity context must identify this person's interruptible activity")
+        meal_schedule_known = any(
+            item.predicate == "meal_service_schedule"
+            and item.subject_id == "restaurant"
+            for item in self.known_evidence
+        )
+        for option in self.options:
+            if isinstance(option, MealOpportunityDeclineOption):
+                active_window = meal_window_at(self.simulation_time, self.meal_service_windows)
+                if (self.contract_version < 52 or self.person.role != "guest"
+                        or not meal_schedule_known or active_window != option.service_window
+                        or option.id != f"meal:pass:{option.service_window.value}"):
+                    raise ValueError("meal opportunity pass requires a guest's known open service window")
+            elif (isinstance(option, DecisionOption)
+                  and option.kind == "restaurant_meal_choice"
+                  and option.service_window is not None
+                  and self.contract_version >= 52 and self.person.role == "guest"):
+                if (not meal_schedule_known
+                        or meal_window_at(self.simulation_time, self.meal_service_windows)
+                        != option.service_window):
+                    raise ValueError("guest meal opportunity requires the owner's current known window")
         seat_wait_options = [option for option in self.options if isinstance(option, MealSeatWaitOption)]
         if seat_wait_options:
             option = seat_wait_options[0]
@@ -3100,6 +3135,8 @@ class DecisionPacket(TypedModel):
                         or self.person.staff_profile.job_code != StaffJobName.RECEPTIONIST):
                     raise ValueError("meal-schedule responses require a v51 Receptionist packet")
                 continue
+            if isinstance(option, MealOpportunityDeclineOption):
+                continue
             intention = self.intention_definitions.get(option.intention_code)
             if intention is None:
                 raise ValueError(f"Option {option.id!r} has no declared intention definition")
@@ -3160,7 +3197,11 @@ class DecisionPacket(TypedModel):
                         f"Option {option.id!r} does not match this person's current meal service"
                     )
             elif (option.service_window is not None or option.service_location_code is not None) and not (
-                    isinstance(option, PreServiceMealWaitOption)):
+                    isinstance(option, PreServiceMealWaitOption)
+                    or (isinstance(option, DecisionOption)
+                        and option.kind == "restaurant_meal_choice"
+                        and option.service_window is not None
+                        and self.contract_version >= 52 and self.person.role == "guest")):
                 raise ValueError(f"Option {option.id!r} includes metadata for a non-meal activity")
         offer_target_ids = {
             option.target_person_id for option in self.options
