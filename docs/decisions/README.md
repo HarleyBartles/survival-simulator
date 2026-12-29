@@ -92,6 +92,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0082](0082-v3-mcp-coherent-choice-snapshots.md) | Bind v3 MCP choice resolution to a coherent snapshot | Accepted; amends 0060 and 0074 |
 | [0083](0083-v3-guest-recreation-pressure-growth.md) | Grow guest recreation pressure over awake time | Accepted; amends 0060 and 0081; amended by 0084 |
 | [0084](0084-v3-voluntary-guest-reading.md) | Offer voluntary guest reading in known hotel places | Accepted; amends 0060, 0081, and 0083 |
+| [0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md) | Seed per-person thirst and hydrate completed standard meals | Accepted; amends 0036, 0054, 0060 and 0075 |
 
 ## Writing and changing decisions
 
