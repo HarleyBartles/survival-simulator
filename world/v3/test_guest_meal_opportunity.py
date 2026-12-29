@@ -128,6 +128,40 @@ class V3GuestMealOpportunityTests(TestCase):
         )
         self.assertNotEqual(first, other)
 
+    def test_run_choice_availability_surfaces_due_guest_meal_opportunity(self):
+        from world.v3.choices import _guest_meal_opportunity_due, next_choice_available
+
+        run = self._run("15")
+        guest = self._quiet_guest(run)
+        attention_at = self._at_attention_time(run, guest)
+        run.simulation_time = attention_at - 1
+        run.save(update_fields=["simulation_time"])
+
+        with (patch("world.v3.choices.staff_personal_choice_due", return_value=False),
+              patch("world.v3.choices._water_options", return_value=([], [], set())),
+              patch("world.v3.housekeeping.active_housekeeping_visit_for_occupant",
+                    return_value=None),
+              patch("world.v3.housekeeping.eligible_room_obligations", return_value=[]),
+              patch("world.v3.choices.guest_hunger_choice_due", return_value=False),
+              patch("world.v3.sleep.sleep_choice_due", return_value=False),
+              patch("world.v3.choices.guest_recreation_choice_due", return_value=False),
+              patch("world.v3.choices.eligible_receptionists_for_checkin", return_value=[])):
+            self.assertFalse(next_choice_available(run))
+
+        run.simulation_time = attention_at
+        run.save(update_fields=["simulation_time"])
+        self.assertTrue(_guest_meal_opportunity_due(run, guest))
+        with (patch("world.v3.choices.staff_personal_choice_due", return_value=False),
+              patch("world.v3.choices._water_options", return_value=([], [], set())),
+              patch("world.v3.housekeeping.active_housekeeping_visit_for_occupant",
+                    return_value=None),
+              patch("world.v3.housekeeping.eligible_room_obligations", return_value=[]),
+              patch("world.v3.choices.guest_hunger_choice_due", return_value=False),
+              patch("world.v3.sleep.sleep_choice_due", return_value=False),
+              patch("world.v3.choices.guest_recreation_choice_due", return_value=False),
+              patch("world.v3.choices.eligible_receptionists_for_checkin", return_value=[])):
+            self.assertTrue(next_choice_available(run))
+
     def test_existing_pressure_decision_can_surface_meal_before_fallback_time(self):
         run = self._run("15")
         guest = self._quiet_guest(run)
