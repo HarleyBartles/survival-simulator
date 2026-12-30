@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-30
 - Supersedes: None
-- Amends: [ADR-0049](0049-composable-intention-and-action-decisions.md), [ADR-0054](0054-curated-versioned-scenario-definitions.md), [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md), [ADR-0061](0061-narrated-v3-decisions.md), [ADR-0073](0073-v3-daily-meal-service-windows.md), [ADR-0080](0080-v3-direct-guest-reception-communication.md), and [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md)
+- Amends: [ADR-0049](0049-composable-intention-and-action-decisions.md), [ADR-0054](0054-curated-versioned-scenario-definitions.md), [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md), [ADR-0061](0061-narrated-v3-decisions.md), [ADR-0073](0073-v3-daily-meal-service-windows.md), [ADR-0080](0080-v3-direct-guest-reception-communication.md), and [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md); amended by [ADR-0087](0087-v3-public-origin-guest-meal-journeys.md)
 
 ## Context
 

@@ -18,6 +18,35 @@ def _require_v3(run):
         raise RestaurantRuleError("restaurant v3 rules require a v3 Run")
 
 
+def guest_meal_route(run: Run, guest: Person, *, allow_public: bool = False):
+    """Return a guest's usable restaurant route from an allowed current origin."""
+    if guest.run_id != run.pk or guest.role != Person.Role.GUEST:
+        return None
+    assignment = getattr(guest, "v3_room_assignment", None)
+    restaurant = run.locations.filter(code="restaurant").first()
+    if restaurant is None:
+        return None
+    current_location = guest.location
+    role_can_enter = (
+        not current_location.access_roles or "guest" in current_location.access_roles
+    )
+    allowed_origin = (
+        role_can_enter and assignment is not None and guest.location_id == assignment.room_id
+    ) or (role_can_enter and guest.location_id == restaurant.pk)
+    if not allowed_origin and allow_public:
+        location = current_location
+        assigned_room = run.v3_guest_room_assignments.filter(room_id=location.pk).exists()
+        allowed_origin = (
+            not assigned_room
+            and not location.access_roles
+            and "guest" in location.known_to_roles
+        )
+    if not allowed_origin:
+        return None
+    route, travel_seconds = shortest_route(run, guest.location_id, restaurant.pk)
+    return (route, travel_seconds) if route is not None else None
+
+
 @transaction.atomic
 def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3RestaurantOrder:
     run = Run.objects.select_for_update().get(pk=run_id)
@@ -50,16 +79,30 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
     if at != run.simulation_time:
         raise RestaurantRuleError("restaurant travel must begin at the Run clock")
     if person.role == Person.Role.GUEST:
-        assignment = person.v3_room_assignment
-        if person.location_id not in (assignment.room_id,
-                                      run.locations.get(code="restaurant").pk):
-            raise RestaurantRuleError("guest meal travel must begin from their room or restaurant")
+        from world.scenarios.manifest import run_supports_first_hotel_public_guest_meal_origins
+
+        if run_supports_first_hotel_public_guest_meal_origins(run):
+            route_result = guest_meal_route(run, person, allow_public=True)
+            if route_result is None:
+                raise RestaurantRuleError(
+                    "guest meal travel must begin from an accessible, reachable location",
+                )
+            route, travel_seconds = route_result
+        else:
+            assignment = person.v3_room_assignment
+            restaurant = run.locations.get(code="restaurant")
+            if person.location_id not in (assignment.room_id, restaurant.pk):
+                raise RestaurantRuleError(
+                    "guest meal travel must begin from their room or restaurant",
+                )
+            route, travel_seconds = shortest_route(run, person.location_id, restaurant.pk)
     elif person.role != Person.Role.STAFF:
         raise RestaurantRuleError("only hotel guests and staff may dine at the restaurant")
+    else:
+        route, travel_seconds = shortest_route(run, person.location_id,
+                                                run.locations.get(code="restaurant").pk)
     if patience_seconds <= 0 or meal_choice != "standard":
         raise RestaurantRuleError("restaurant patience and meal choice must be valid")
-    route, travel_seconds = shortest_route(run, person.location_id,
-                                            run.locations.get(code="restaurant").pk)
     if route is None:
         raise RestaurantRuleError("restaurant is not reachable from the diner's current location")
     arrival_at = at + travel_seconds
