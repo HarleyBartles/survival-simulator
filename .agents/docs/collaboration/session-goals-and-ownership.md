@@ -18,7 +18,7 @@ For safe card edits, read the current file, build and validate a complete replac
 
 ## Handoff and completion
 
-The worker owns implementation, applicable local validation, independent review and fixes, PR publication, and hosted-check repair until the exact PR head has fresh review approval and both required hosted checks pass. Then the worker reports the exact PR/base/head, review, validation, check URLs and resource state to the manager for serialized integration. See [PR testing and integration](pr-testing-and-integration.md).
+The worker owns implementation, applicable local validation, independent review and fixes, PR publication, and hosted-check repair until the exact PR head has fresh review approval and all four required hosted checks pass. Then the worker reports the exact PR/base/head, review, validation, all four check URLs and resource state to the manager for serialized integration. See [PR testing and integration](pr-testing-and-integration.md).
 
 ### Scope authority and PR integration
 

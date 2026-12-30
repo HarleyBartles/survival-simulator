@@ -19,7 +19,7 @@ Before execution, check the plan against the authorized goal, current repository
 
 Ask the user when a consequential product decision remains genuinely unresolved, the plan exceeds the authorized scope, or the user has explicitly reserved approval. Do not treat an existing v2 behavior as an automatic v3 requirement.
 
-This instruction does not bypass required final independent review, exact-head checks, or explicit user limits on merge, deployment, data deletion or other actions.
+This instruction does not bypass required final independent review, exact-head checks, or explicit user limits on merge, deployment, data deletion or other actions. Every independent reviewer, including a subagent reviewer, must read root [REVIEW.md](REVIEW.md) and the active plan that scopes the change before reviewing.
 
 At the start of design or implementation work, read the [ADR index](docs/decisions/README.md) and relevant decisions to understand the existing contracts and identify conflicts with the proposed work. Before handoff, review the implemented change against those ADRs and decide whether the work needs a new ADR or an existing decision modified or superseded. Follow the [ADR workflow](.agents/skills/adr-workflow/SKILL.md) for that assessment.
 
