@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-24
 - Supersedes: None
-- Amends: [ADR-0049](0049-composable-intention-and-action-decisions.md), [ADR-0054](0054-curated-versioned-scenario-definitions.md), and [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md)
+- Amends: [ADR-0049](0049-composable-intention-and-action-decisions.md), [ADR-0054](0054-curated-versioned-scenario-definitions.md), and [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md); amended by [ADR-0089](0089-v3-seeded-guest-names.md)
 
 ## Context
 

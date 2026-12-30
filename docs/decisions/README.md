@@ -61,7 +61,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0051](0051-first-class-sandbox-settings.md) | Treat Sandbox settings as first-class Run inputs | Accepted; amends 0003 and 0043 |
 | [0052](0052-schedule-aware-pre-service-meal-wait.md) | Let guests choose a wait for a known meal opening | Accepted; amends 0029, 0031 and 0043 |
 | [0053](0053-run-owned-simpy-runtime.md) | Reuse a fenced SimPy runtime within each Run | Accepted; amends 0001, 0029 and 0013 |
-| [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055, 0086 and 0087 |
+| [0054](0054-curated-versioned-scenario-definitions.md) | Define curated, versioned simulation scenarios in code | Accepted; amends 0003, 0018 and 0051; amended by 0055, 0086, 0087, 0088 and 0089 |
 | [0055](0055-matched-staffing-arm-guest-bootstrap.md) | Keep guest bootstrap history matched across staffing arms | Accepted; amends 0054 |
 | [0056](0056-meal-window-duty-and-cooking-takeover.md) | Keep meal-window duty until valid orders clear and keep cooking timers independent | Accepted; amends 0025, 0029, 0030 and 0034 |
 | [0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md) | Persist provider submissions and stop on ambiguous delivery | Accepted; amends 0003, 0026 and 0038 |
@@ -96,6 +96,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0086](0086-v3-guest-meal-opportunities.md) | Offer voluntary guest meal opportunities before hunger is due | Accepted; amends 0049, 0054, 0060, 0061, 0073, 0080 and 0085 |
 | [0087](0087-v3-public-origin-guest-meal-journeys.md) | Allow guest meal opportunities from accessible public locations | Accepted; amends 0054 and 0086 |
 | [0088](0088-v3-staff-pre-hunger-meal-opportunities.md) | Offer staff voluntary meals before hunger is due | Accepted; amends 0054, 0068 and 0073 |
+| [0089](0089-v3-seeded-guest-names.md) | Seed and persist guest names in v3 first-hotel Runs | Accepted; amends 0054 and 0071 |
 
 ## Writing and changing decisions
 
