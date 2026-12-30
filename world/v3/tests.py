@@ -153,6 +153,7 @@ class V3RunCreationTests(TestCase):
 
         run = _create_run(
             HotelStart("first_hotel", 64_800, 1, 4, 1), HotelSettings(seed=8246),
+            scenario_definition_version="16",
         )
         guest = run.people.get(code="guest-001")
         V3GuestRoomAssignment.objects.filter(person=guest).delete()
@@ -437,6 +438,7 @@ class V3RunCreationTests(TestCase):
     def test_definition_five_seeds_only_in_house_guests_and_receptionists_with_schedule_knowledge(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8242),
+            scenario_definition_version="5",
         )
 
         facts = Evidence.objects.filter(run=run, predicate="meal_service_schedule")
@@ -463,7 +465,7 @@ class V3RunCreationTests(TestCase):
         from world.v3.narrator_contract import narrator_input
 
         run = _create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
-                          HotelSettings(seed=8243))
+                          HotelSettings(seed=8243), scenario_definition_version="5")
         guest = run.people.get(code="guest-003")
         guest.hunger = guest.hunger_tolerance
         guest.fatigue = 0
@@ -497,6 +499,7 @@ class V3RunCreationTests(TestCase):
 
         irrelevant_run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8244),
+            scenario_definition_version="5",
         )
         irrelevant_guest = irrelevant_run.people.get(code="guest-003")
         irrelevant_guest.hunger = 0
