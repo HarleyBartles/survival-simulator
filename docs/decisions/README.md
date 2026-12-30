@@ -97,6 +97,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0087](0087-v3-public-origin-guest-meal-journeys.md) | Allow guest meal opportunities from accessible public locations | Accepted; amends 0054 and 0086 |
 | [0088](0088-v3-staff-pre-hunger-meal-opportunities.md) | Offer staff voluntary meals before hunger is due | Accepted; amends 0054, 0068 and 0073 |
 | [0089](0089-v3-seeded-guest-names.md) | Seed first-hotel gender and guest names in v3 Runs | Accepted; amends 0054 and 0071 |
+| [0090](0090-v3-seeded-staff-names.md) | Seed first-hotel staff display names in v3 Runs | Accepted; amends 0054 and 0089 |
 
 ## Writing and changing decisions
 
