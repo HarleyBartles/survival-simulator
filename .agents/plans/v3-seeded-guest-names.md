@@ -41,11 +41,11 @@
 - Modify: `world/v3/persistence.py`
 - Modify: scenario catalog and manifest tests
 
-- [ ] Add failure-first tests for deterministic per-code gender and gender-matched names, stable code mapping, within-Run name uniqueness, and no change to existing seeded profiles.
-- [ ] Run the tests before implementation and verify they fail because definition 18 and the seeded-name generator do not exist.
-- [ ] Implement independent `gender_for` and `guest_names_for` draws in `world/v3/guest_names.py` using local seeded Faker instances and distinct stable draw purposes; resolve any same-Run duplicate with a purpose-scoped retry.
-- [ ] Add first-hotel definition 18/ruleset v16 and extend the versioned capability predicates so definition 18 inherits definition-17 behavior without changing prior definitions.
-- [ ] Run generator, catalog, manifest, and version-compatibility tests.
+- [x] Add failure-first tests for deterministic per-code gender and gender-matched names, stable code mapping, within-Run name uniqueness, and no change to existing seeded profiles.
+- [x] Verify the tests fail when definition 18/the generator is absent and when the gender draw is replaced with a fixed value.
+- [x] Implement independent `gender_for` and `guest_names_for` draws in `world/v3/guest_names.py` using local seeded Faker instances and distinct stable draw purposes; resolve any same-Run duplicate with a purpose-scoped retry.
+- [x] Add first-hotel definition 18/ruleset v16 and extend the versioned capability predicates so definition 18 inherits definition-17 behavior without changing prior definitions.
+- [x] Run generator, catalog, manifest, and version-compatibility tests.
 
 ### Task 2: Persist guest names before arrival and preserve projections
 
@@ -54,11 +54,11 @@
 - Test: `world/v3/test_guest_names.py`
 - Test: `world/v3/tests.py` or focused scenario tests
 
-- [ ] Test a one-guest in-house Run and a multi-guest Run with scheduled guests: same seed and guest code must resolve to the same stored gender and full name.
-- [ ] Test that definition 18 stores gender and names in scheduled profiles and initial Person rows, uses binary gender for staff without changing their role-based names, and copies persisted scheduled values when a guest materializes after SQL/runtime reconstruction.
-- [ ] Compare definition-17 and definition-18 profile values for the same seed and guest codes to prove gender and names do not shift hunger, fatigue, thirst, or recreation draws; retain definition-17 generic names and unspecified gender.
-- [ ] Verify existing run/API projection and decision-packet name fields expose each present guest's stored name while pending arrival profiles stay private.
-- [ ] Run focused creation, arrival, projection, and historical-definition tests.
+- [x] Test a one-guest in-house Run and a multi-guest Run with scheduled guests: same seed and guest code must resolve to the same stored gender and full name.
+- [x] Test that definition 18 stores gender and names in scheduled profiles and initial Person rows, uses binary gender for staff without changing their role-based names, and copies persisted scheduled values when a guest materializes after SQL/runtime reconstruction.
+- [x] Compare definition-17 and definition-18 profile values for the same seed and guest codes to prove gender and names do not shift hunger, fatigue, thirst, or recreation draws; retain definition-17 generic names and unspecified gender.
+- [x] Verify existing run/API projection and decision-packet name fields expose each present guest's stored name while pending arrival profiles stay private.
+- [x] Run focused creation, arrival, projection, and historical-definition tests.
 
 ### Task 3: Align decisions, roadmap, and integration
 
@@ -69,11 +69,11 @@
 - Modify: `docs/decisions/0071-v3-scheduled-guest-arrival-and-check-in.md`
 - Modify: `.agents/roadmaps/version-three/roadmap.md`
 
-- [ ] Update the default first-hotel setup and API/configuration expectations to definition 18/ruleset v16; retain explicit support for definitions 1-17.
-- [ ] Retire the completed staff-meal implementation plan from the prior slice and remove its roadmap link after confirming its accepted decision and delivered implementation are present in the merged base.
-- [ ] Run focused Django tests, the repository-required full Django suite, frontend checks, Vitest, and tools pytest as required by the PR workflow.
-- [ ] Obtain a fresh independent review of the exact final head, fix actionable findings, and repeat review and hosted checks for any changed head.
-- [ ] Merge the PR only after all four required exact-head checks pass, fast-forward main, and verify no disposable Run or resource was created for this slice.
+- [x] Update the default first-hotel setup and API/configuration expectations to definition 18/ruleset v16; retain explicit support for definitions 1-17.
+- [x] Retire the completed staff-meal implementation plan from the prior slice and remove its roadmap link after confirming its accepted decision and delivered implementation are present in the merged base.
+- [x] Run focused Django tests, `manage.py check`, and the repository-required full Django suite. The four required hosted checks passed on the exact PR head.
+- [x] Obtain a fresh independent read-only session review of the exact final PR head; no actionable findings remained.
+- [x] Merge PR #440 after all four required exact-head checks passed, fast-forward main, and verify no disposable Run or resource was created for this slice.
 
 ## Stop Conditions
 
