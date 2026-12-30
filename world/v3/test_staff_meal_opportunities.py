@@ -279,6 +279,25 @@ class StaffPreHungerMealOpportunityTests(TestCase):
 
         self.assertFalse(V3RestaurantOrder.objects.filter(run=run, person=manager).exists())
 
+    def test_unreachable_restaurant_suppresses_the_pre_hunger_opportunity(self):
+        from world.v3.choices import (
+            _meal_service_choice, _staff_meal_opportunity_available,
+            _staff_restaurant_travel_seconds,
+        )
+
+        run = create_run(
+            HotelStart("first_hotel", 13 * 3600 + 30 * 60, 1, 4, 1),
+            HotelSettings(seed=2026123029), scenario_definition_version="17",
+        )
+        manager = run.people.get(code="staff-manager")
+        manager.location = run.locations.get(code="lobby")
+        manager.save(update_fields=["location"])
+        run.connections.update(is_locked=True)
+
+        self.assertIsNone(_staff_restaurant_travel_seconds(run, manager))
+        self.assertFalse(_staff_meal_opportunity_available(run, manager))
+        self.assertIsNone(_meal_service_choice(run, manager, False, opportunity=True))
+
     def test_opening_choice_does_not_interrupt_active_staff_work(self):
         from world.v3.choices import staff_personal_choice_due
 

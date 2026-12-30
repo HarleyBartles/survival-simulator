@@ -369,6 +369,14 @@ def _staff_has_active_work(run: Run, staff: Person) -> bool:
     ).exists()
 
 
+def _staff_restaurant_travel_seconds(run: Run, staff: Person) -> int | None:
+    restaurant = run.locations.filter(code="restaurant").first()
+    if restaurant is None:
+        return None
+    route, travel_seconds = shortest_route(run, staff.location_id, restaurant.pk)
+    return travel_seconds if route is not None else None
+
+
 def _staff_meal_opportunity_available(run: Run, staff: Person, at: int | None = None) -> bool:
     from world.scenarios.manifest import run_supports_first_hotel_staff_meal_opportunities
     from world.v3.meal_schedule import meal_service_window_at
@@ -377,7 +385,8 @@ def _staff_meal_opportunity_available(run: Run, staff: Person, at: int | None = 
     if (staff.role != Person.Role.STAFF
             or not run_supports_first_hotel_staff_meal_opportunities(run)
             or not _knows_meal_service_schedule(run, staff, at)
-            or _staff_has_active_work(run, staff)):
+            or _staff_has_active_work(run, staff)
+            or _staff_restaurant_travel_seconds(run, staff) is None):
         return False
     _, duty_state, _ = staff_duty_context(staff.staff_schedule_code, at)
     if duty_state not in (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT):
@@ -533,6 +542,11 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool, *,
                 if route is None:
                     return None
                 _, estimated_travel_seconds = route
+            elif person.role == Person.Role.STAFF and informed_opportunity:
+                travel_seconds = _staff_restaurant_travel_seconds(run, person)
+                if travel_seconds is None:
+                    return None
+                estimated_travel_seconds = travel_seconds
             return DecisionOption(
                 id="meal:standard", kind="restaurant_meal_choice",
                 service_window=(active_window[0] if informed_opportunity else None),
