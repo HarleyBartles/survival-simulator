@@ -15,15 +15,15 @@ from world.v3.persistence import create_run
 
 
 class V3ManagerWorkOfferBootstrapTests(TestCase):
-    def test_default_first_hotel_adds_deputy_and_pins_definition_fifteen_ruleset_thirteen(self):
+    def test_default_first_hotel_adds_deputy_and_pins_definition_sixteen_ruleset_fourteen(self):
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
             HotelSettings(seed=7801),
         )
 
         deputy = run.people.get(job_code="deputy_manager")
-        self.assertEqual(run.scenario_manifest["definition_version"], "15")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v13")
+        self.assertEqual(run.scenario_manifest["definition_version"], "16")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v14")
         self.assertEqual(deputy.staff_schedule_code, "overnight_deputy")
         self.assertEqual(deputy.supervisor.code, "staff-manager")
 

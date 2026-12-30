@@ -107,6 +107,165 @@ class V3GuestMealOpportunityTests(TestCase):
                              if item.predicate == "meal_service_schedule")
         self.assertIn("breakfast", schedule_fact.value)
 
+    def test_definition_sixteen_offers_meal_opportunities_from_public_lobby_and_lounge(self):
+        from world.v3.choices import _guest_meal_opportunity_available
+
+        for location_code in ("lobby", "lounge"):
+            with self.subTest(location=location_code):
+                run = self._run("16")
+                guest = self._quiet_guest(run)
+                guest.location = run.locations.get(code=location_code)
+                guest.save(update_fields=["location"])
+                self._at_attention_time(run, guest)
+
+                self.assertTrue(
+                    _guest_meal_opportunity_available(
+                        Run.objects.get(pk=run.pk), Person.objects.get(pk=guest.pk),
+                    ),
+                    f"a guest in the public {location_code} should be able to consider a known open meal",
+                )
+
+    def test_definition_sixteen_hunger_choice_from_public_origin_includes_actual_route_time(self):
+        run = self._run("16")
+        guest = self._quiet_guest(run)
+        guest.location = run.locations.get(code="lobby")
+        guest.hunger = guest.hunger_tolerance
+        guest.save(update_fields=["location", "hunger"])
+        self._at_attention_time(run, guest)
+
+        intention = freeze_guest_choice(run.pk, guest.pk)
+        if intention.packet["decision_envelope"]["phase"] == "intention":
+            self._answer(intention, "intention:obtain_food")
+            apply_guest_choice(intention.pk)
+            choice = freeze_guest_choice(run.pk, guest.pk)
+        else:
+            choice = intention
+        meal = next(item for item in choice.packet["options"]
+                    if item["id"] == "meal:standard")
+
+        self.assertEqual(meal["estimated_duration_seconds"], 60)
+
+    def test_definition_fifteen_retains_its_room_or_restaurant_opportunity_boundary(self):
+        from world.v3.choices import _guest_meal_opportunity_available
+
+        run = self._run("15")
+        guest = self._quiet_guest(run)
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        self._at_attention_time(run, guest)
+
+        self.assertFalse(_guest_meal_opportunity_available(
+            Run.objects.get(pk=run.pk), Person.objects.get(pk=guest.pk),
+        ))
+
+    def test_public_location_route_duration_and_meal_journey_are_persisted_for_lobby_and_lounge(self):
+        from world.v3.restaurant import (
+            arrive_from_travel, settle_eating, settle_preparation, start_preparation,
+        )
+
+        for location_code in ("lobby", "lounge"):
+            with self.subTest(location=location_code):
+                run = self._run("16")
+                guest = self._quiet_guest(run)
+                guest.location = run.locations.get(code=location_code)
+                guest.save(update_fields=["location"])
+                attention_at = self._at_attention_time(run, guest)
+                choice = freeze_guest_choice(run.pk, guest.pk)
+                meal = next(item for item in choice.packet["options"]
+                            if item["id"] == "meal:standard")
+                self.assertEqual(meal["estimated_duration_seconds"], 60)
+                self._answer(choice, "meal:standard")
+
+                apply_guest_choice(choice.pk)
+
+                order = V3RestaurantOrder.objects.get(run=run, person=guest)
+                self.assertEqual(order.status, V3RestaurantOrder.Status.TRAVELLING)
+                self.assertEqual(order.travel_route, [location_code, "restaurant"])
+                self.assertEqual(order.arrival_due_at, attention_at + 60)
+                self.assertEqual(Person.objects.get(pk=guest.pk).location.code, location_code)
+                run.simulation_time = order.arrival_due_at
+                run.save(update_fields=["simulation_time"])
+                arrived = arrive_from_travel(order.pk, order.arrival_due_at)
+                self.assertEqual(arrived.status, V3RestaurantOrder.Status.SEATED)
+                self.assertEqual(Person.objects.get(pk=guest.pk).location.code, "restaurant")
+
+                cook = run.people.filter(job_code="cook").order_by("code").first()
+                cooking = start_preparation(order.pk, cook.pk, run.simulation_time, 60)
+                run.simulation_time = cooking.preparation_due_at
+                run.save(update_fields=["simulation_time"])
+                ready = settle_preparation(cooking.pk, cooking.preparation_due_at, attended=True)
+                self.assertEqual(ready.status, V3RestaurantOrder.Status.READY)
+                from world.v3.choices import apply_ready_meal_choice, freeze_ready_meal_choice
+                eating = freeze_ready_meal_choice(run.pk, guest.pk)
+                self._answer(eating, f"consume:{order.pk}")
+                apply_ready_meal_choice(eating.pk)
+                order.refresh_from_db()
+                self.assertEqual(order.status, V3RestaurantOrder.Status.EATING)
+                run.simulation_time = order.eating_due_at
+                run.save(update_fields=["simulation_time"])
+                settle_eating(run, order, order.eating_due_at)
+                order.refresh_from_db()
+                self.assertEqual(order.status, V3RestaurantOrder.Status.SERVED)
+                self.assertEqual(order.meal_outcome, "consumed")
+
+    def test_definition_sixteen_revalidates_public_access_and_route_at_acceptance(self):
+        for change in ("access", "route"):
+            with self.subTest(change=change):
+                run = self._run("16")
+                guest = self._quiet_guest(run)
+                lobby = run.locations.get(code="lobby")
+                guest.location = lobby
+                guest.save(update_fields=["location"])
+                self._at_attention_time(run, guest)
+                choice = freeze_guest_choice(run.pk, guest.pk)
+                self._answer(choice, "meal:standard")
+                if change == "access":
+                    lobby.access_roles = ["staff"]
+                    lobby.save(update_fields=["access_roles"])
+                else:
+                    run.connections.filter(origin=lobby).update(is_locked=True)
+
+                with self.assertRaises(DecisionError) as raised:
+                    apply_guest_choice(choice.pk)
+
+                self.assertEqual(raised.exception.code, "meal_opportunity_unavailable")
+                self.assertFalse(V3RestaurantOrder.objects.filter(run=run, person=guest).exists())
+
+    def test_definition_sixteen_does_not_offer_an_inaccessible_or_unreachable_public_origin(self):
+        from world.v3.choices import _guest_meal_opportunity_available
+
+        for change in ("access", "route"):
+            with self.subTest(change=change):
+                run = self._run("16")
+                guest = self._quiet_guest(run)
+                lobby = run.locations.get(code="lobby")
+                guest.location = lobby
+                guest.save(update_fields=["location"])
+                self._at_attention_time(run, guest)
+                if change == "access":
+                    lobby.access_roles = ["staff"]
+                    lobby.save(update_fields=["access_roles"])
+                else:
+                    run.connections.filter(origin=lobby).update(is_locked=True)
+
+                self.assertFalse(_guest_meal_opportunity_available(
+                    Run.objects.get(pk=run.pk), Person.objects.get(pk=guest.pk),
+                ))
+
+    def test_definition_sixteen_does_not_offer_meal_from_another_guests_private_room(self):
+        from world.v3.choices import _guest_meal_opportunity_available
+
+        run = self._run("16", guest_count=4)
+        guest = self._quiet_guest(run)
+        other_guest = run.people.filter(role=Person.Role.GUEST).exclude(pk=guest.pk).first()
+        guest.location = other_guest.v3_room_assignment.room
+        guest.save(update_fields=["location"])
+        self._at_attention_time(run, guest)
+
+        self.assertFalse(_guest_meal_opportunity_available(
+            Run.objects.get(pk=run.pk), Person.objects.get(pk=guest.pk),
+        ))
+
     def test_person_scoped_attention_time_is_staggered_and_repeatable(self):
         from world.v3.meal_schedule import guest_meal_opportunity_attention_at
 
@@ -268,6 +427,26 @@ class V3GuestMealOpportunityTests(TestCase):
         lunch_options = {item["id"]: item for item in lunch.packet["options"]}
         self.assertIn("meal:standard", lunch_options)
         self.assertEqual(lunch_options["meal:standard"]["service_window"], "lunch")
+
+    def test_definition_sixteen_public_origin_pass_survives_sql_reconstruction(self):
+        from world.v3.choices import _guest_meal_opportunity_available
+
+        run = self._run("16")
+        guest = self._quiet_guest(run)
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        self._at_attention_time(run, guest)
+        choice = freeze_guest_choice(run.pk, guest.pk)
+        self._answer(choice, "meal:pass:breakfast")
+        apply_guest_choice(choice.pk)
+
+        rebuilt_run = Run.objects.get(pk=run.pk)
+        rebuilt_guest = Person.objects.get(pk=guest.pk)
+        self.assertFalse(_guest_meal_opportunity_available(rebuilt_run, rebuilt_guest))
+        self.assertTrue(rebuilt_run.events.filter(
+            kind="v3.restaurant.meal_opportunity_passed",
+            person=rebuilt_guest, payload__service_window="breakfast",
+        ).exists())
 
     def test_food_intention_continues_to_meal_action_and_other_intention_passes_window(self):
         run = self._run("15")
