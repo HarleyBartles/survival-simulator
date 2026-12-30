@@ -3,7 +3,9 @@
 from django.db import transaction
 from django.db.models import Max, Q
 
-from world.models import Person, RestaurantTable, Run, V3RestaurantOrder
+from world.models import (
+    Person, RestaurantTable, Run, V3CookReturnJourney, V3RestaurantOrder,
+)
 from world.v3.events import append_event
 from world.v3.hotel import cook_is_available
 from world.v3.routing import shortest_route
@@ -373,6 +375,184 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
                     if choice_request_id is not None else {})},
     )
     return order
+
+
+@transaction.atomic
+def accept_kitchen_work(order_id: int, cook_id: int, at: int, duration: int,
+                        choice_request_id: int, commitment) -> tuple[V3RestaurantOrder, V3CookReturnJourney | None]:
+    """Start local preparation or persist accepted travel back to the kitchen."""
+    order = V3RestaurantOrder.objects.select_related("run").select_for_update().get(
+        pk=order_id,
+    )
+    run = Run.objects.select_for_update().get(pk=order.run_id)
+    _require_v3(run)
+    cook = Person.objects.select_for_update().select_related("location").get(
+        pk=cook_id, run=run, role=Person.Role.STAFF, job_code="cook",
+    )
+    if (at != run.simulation_time or order.status != V3RestaurantOrder.Status.SEATED
+            or order.person.location.code != "restaurant"
+            or V3CookReturnJourney.objects.filter(
+                run=run, status=V3CookReturnJourney.Status.TRAVELLING,
+                active_cook=cook,
+            ).exists()
+            or V3RestaurantOrder.objects.filter(
+                run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+            ).exists()):
+        raise RestaurantRuleError("kitchen demand or cook is no longer available")
+    from world.codex import StaffWorkCommitmentName
+    commitment = StaffWorkCommitmentName(commitment)
+    from world.models import V3ChoiceRequest
+    if not V3ChoiceRequest.objects.filter(
+        pk=choice_request_id, run=run, person=cook,
+    ).exists():
+        raise RestaurantRuleError("accepted kitchen work must belong to this cook")
+    from world.v3.choices import cook_work_commitment, cook_work_orders
+    if (cook_work_commitment(run, cook) != commitment
+            or order.pk not in {
+                candidate.pk for candidate in cook_work_orders(run, cook, commitment)
+            }):
+        raise RestaurantRuleError("cook commitment or seated demand is no longer eligible")
+    if cook.location.code == "kitchen":
+        return start_preparation(
+            order.pk, cook.pk, at, duration,
+            choice_request_id=choice_request_id, commitment=commitment,
+        ), None
+    kitchen = run.locations.filter(code="kitchen").first()
+    route, travel_seconds = shortest_route(run, cook.location_id, kitchen.pk)
+    if route is None or travel_seconds <= 0:
+        raise RestaurantRuleError("cook cannot reach the kitchen from the current location")
+    journey = V3CookReturnJourney.objects.create(
+        run=run, order=order, cook=cook,
+        active_cook=cook, active_order=order,
+        choice_id=choice_request_id, commitment=commitment,
+        status=V3CookReturnJourney.Status.TRAVELLING, route=route,
+        started_at=at, arrival_due_at=at + travel_seconds,
+    )
+    append_event(
+        run, "v3.kitchen.work_accepted", at=at, person_id=cook.pk,
+        actors=(cook.code, order.person.code), location_id=cook.location_id,
+        payload={"order_id": order.pk, "choice_request_id": choice_request_id,
+                 "commitment": commitment.value,
+                 "return_journey_id": journey.pk,
+                 "arrival_due_at": journey.arrival_due_at},
+    )
+    append_event(
+        run, "v3.kitchen.cook_return_started", at=at,
+        person_id=cook.pk, actors=(cook.code,), location_id=cook.location_id,
+        payload={"order_id": order.pk, "choice_request_id": choice_request_id,
+                 "return_journey_id": journey.pk,
+                 "route": route, "arrival_due_at": journey.arrival_due_at},
+    )
+    return order, journey
+
+
+@transaction.atomic
+def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookReturnJourney:
+    """Revalidate route, demand and accepted commitment before preparation."""
+    from world.codex import (
+        StaffDutyStateName, StaffJobName, StaffWorkCommitmentName,
+        staff_duty_context,
+    )
+    from world.models import V3CookWorkDeferral
+
+    journey = V3CookReturnJourney.objects.select_for_update().select_related(
+        "order__person", "cook__location",
+    ).get(pk=journey_id, run=run)
+    if (journey.status != V3CookReturnJourney.Status.TRAVELLING
+            or journey.arrival_due_at != at):
+        raise RestaurantRuleError("cook return arrival is not due")
+    cook, order = journey.cook, journey.order
+    kitchen = run.locations.filter(code="kitchen").first()
+    route, travel_seconds = shortest_route(run, cook.location_id, kitchen.pk)
+    route_valid = (route is not None and route == journey.route
+                   and travel_seconds == at - journey.started_at)
+    if route_valid:
+        cook.location = kitchen
+        cook.save(update_fields=["location"])
+    if not route_valid:
+        failure_code = "route_changed"
+    elif (order.status != V3RestaurantOrder.Status.SEATED
+          or order.person.location.code != "restaurant"):
+        failure_code = "demand_gone"
+    else:
+        _, duty, _ = staff_duty_context(cook.staff_schedule_code, at)
+        commitment = StaffWorkCommitmentName(journey.commitment)
+        cook_qualified = (
+            cook.run_id == run.pk
+            and cook.role == Person.Role.STAFF
+            and cook.job_code == StaffJobName.COOK.value
+            and not V3RestaurantOrder.objects.filter(
+                run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+            ).exists()
+        )
+        committed_now = cook_qualified and (
+            commitment == StaffWorkCommitmentName.SHIFT_DUTY
+            and duty == StaffDutyStateName.ON_SHIFT
+        )
+        if commitment == StaffWorkCommitmentName.VOLUNTARY:
+            from world.scenarios.manifest import (
+                run_supports_off_duty_cook_volunteer,
+                run_supports_manager_directed_work,
+            )
+            committed_now = (
+                cook_qualified
+                and run_supports_off_duty_cook_volunteer(run)
+                and (duty == StaffDutyStateName.OFF_SHIFT
+                     or duty == StaffDutyStateName.BREAK_AVAILABLE
+                     and run_supports_manager_directed_work(run))
+                and not V3CookWorkDeferral.objects.filter(order=order, cook=cook).exists()
+            )
+        from world.v3.choices import cook_work_orders
+        available_ids = {
+            candidate.pk for candidate in cook_work_orders(
+                run, cook, commitment,
+                exclude_return_journey_id=journey.pk,
+            )
+        }
+        if not committed_now or order.pk not in available_ids:
+            failure_code = "commitment_unavailable"
+        else:
+            failure_code = ""
+    if failure_code:
+        journey.status = V3CookReturnJourney.Status.UNAVAILABLE
+        journey.active_cook = None
+        journey.active_order = None
+        journey.arrival_due_at = None
+        journey.terminal_at = at
+        journey.failure_code = failure_code
+        journey.save(update_fields=["status", "active_cook", "active_order",
+                                    "arrival_due_at", "terminal_at", "failure_code"])
+        append_event(
+            run, "v3.kitchen.cook_return_unavailable", at=at,
+            person_id=cook.pk, actors=(cook.code,), location_id=cook.location_id,
+            payload={"order_id": order.pk, "return_journey_id": journey.pk,
+                     "choice_request_id": journey.choice_id,
+                     "failure_code": failure_code,
+                     "task_available": (
+                         order.status == V3RestaurantOrder.Status.SEATED
+                         and order.person.location.code == "restaurant"
+                     )},
+        )
+        return journey
+    journey.status = V3CookReturnJourney.Status.COMPLETE
+    journey.active_cook = None
+    journey.active_order = None
+    journey.arrival_due_at = None
+    journey.terminal_at = at
+    journey.save(update_fields=["status", "active_cook", "active_order",
+                                "arrival_due_at", "terminal_at"])
+    start_preparation(
+        order.pk, cook.pk, at, run.meal_preparation_seconds,
+        commitment=StaffWorkCommitmentName(journey.commitment),
+    )
+    append_event(
+        run, "v3.kitchen.cook_return_completed", at=at,
+        person_id=cook.pk, actors=(cook.code,), location_id=kitchen.pk,
+        payload={"order_id": order.pk, "return_journey_id": journey.pk,
+                 "choice_request_id": journey.choice_id,
+                 "preparation_due_at": order.preparation_due_at},
+    )
+    return journey
 
 
 @transaction.atomic

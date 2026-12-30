@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-26
+- Amended by: [ADR-0091](0091-v3-staff-boredom-and-voluntary-reading.md)
 - Supersedes: None
 - Amends: [ADR-0010](0010-shared-staff-tasks-and-housekeeping-entry.md), [ADR-0030](0030-active-role-obligations-for-demand-backed-work.md), [ADR-0070](0070-v3-decision-scoped-supervisor-context.md)
 

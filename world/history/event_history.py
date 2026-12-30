@@ -23,6 +23,16 @@ PERSON_SCOPED_EVENT_KINDS = frozenset({
     "v3.guest.recreation_started",
     "v3.guest.recreation_completed",
     "v3.guest.recreation_interrupted",
+    "v3.staff.reading_places_known",
+    "v3.staff.recreation_pressure_reached",
+    "v3.staff.recreation_travel_started",
+    "v3.staff.recreation_started",
+    "v3.staff.recreation_completed",
+    "v3.staff.recreation_interrupted",
+    "v3.kitchen.work_accepted",
+    "v3.kitchen.cook_return_started",
+    "v3.kitchen.cook_return_completed",
+    "v3.kitchen.cook_return_unavailable",
     "v3.guest.activity_observed",
 })
 
