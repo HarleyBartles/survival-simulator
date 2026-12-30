@@ -36,6 +36,7 @@ from world.scenarios.manifest import (
     run_supports_first_hotel_guest_reading,
     run_supports_first_hotel_public_guest_meal_origins,
     run_supports_first_hotel_personal_thirst_profile,
+    run_supports_first_hotel_staff_names,
     scenario_manifest_for_preset,
     scenario_manifest_payload,
 )
@@ -54,7 +55,9 @@ from world.v3.thirst import grow_thirst, next_person_thirst_boundary, profile_fo
 from world.v3.recreation_pressure import (
     next_guest_recreation_boundary, profile_for as recreation_profile_for,
 )
-from world.v3.guest_names import gender_for as seeded_gender_for, guest_names_for
+from world.v3.guest_names import (
+    gender_for as seeded_gender_for, guest_names_for, staff_names_for,
+)
 
 
 @dataclass(frozen=True)
@@ -265,12 +268,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -292,11 +295,10 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     scheduled_guest_codes = set(scheduled_guest_offsets) if start.guest_count > 1 else set()
     seeded_names = (guest_names_for(
         settings.seed, [f"guest-{index:03d}" for index in range(1, start.guest_count + 1)],
-    ) if preset is not None and preset.code.value == "first_hotel" and preset.version == "18" else {})
+    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19"} else {})
     seeded_demographics = bool(
-        preset is not None and preset.code.value == "first_hotel" and preset.version == "18"
+        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19"}
     )
-
     def person_gender(person_code: str) -> str:
         if seeded_demographics:
             return seeded_gender_for(settings.seed, person_code)
@@ -324,12 +326,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18"} else {}),
+                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -337,7 +339,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v16" if checkin_enabled and preset.version == "18"
+        bootstrap_ruleset=("v3.declared_hotel.v17" if checkin_enabled and preset.version == "19"
+                           else "v3.declared_hotel.v16" if checkin_enabled and preset.version == "18"
                            else "v3.declared_hotel.v15" if checkin_enabled and preset.version == "17"
                            else "v3.declared_hotel.v14" if checkin_enabled and preset.version == "16"
                            else "v3.declared_hotel.v13" if checkin_enabled and preset.version == "15"
@@ -356,6 +359,18 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     personal_thirst_enabled = run_supports_first_hotel_personal_thirst_profile(run)
     recreation_growth_enabled = run_supports_first_hotel_guest_recreation_growth(run)
     reading_enabled = run_supports_first_hotel_guest_reading(run)
+    seeded_staff_names = {}
+    if run_supports_first_hotel_staff_names(run):
+        staff_codes = ["staff-manager", "staff-deputy", "staff-head-chef"]
+        if checkin_enabled:
+            staff_codes.extend(f"receptionist-{index:03d}" for index in range(1, 4))
+        staff_codes.extend(f"housekeeper-{index:03d}"
+                           for index in range(1, start.housekeeper_count + 1))
+        staff_codes.extend(f"cook-{index:03d}" for index in range(1, start.cook_count + 1))
+        seeded_staff_names = staff_names_for(
+            settings.seed,
+            {code: seeded_gender_for(settings.seed, code) for code in staff_codes},
+        )
     def thirst_fields(person_code: str, *, staff: bool = False) -> dict:
         if not hydration_enabled:
             return {}
@@ -425,16 +440,18 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             Connection(run=run, origin=destination, destination=origin, travel_seconds=60),
         ])
     manager = Person.objects.create(
-        run=run, code="staff-manager", name="Hotel manager", role=Person.Role.STAFF,
+        run=run, code="staff-manager",
+        name=seeded_staff_names.get("staff-manager", "Hotel manager"), role=Person.Role.STAFF,
         job_code=StaffJobName.HOTEL_MANAGER.value,
         staff_schedule_code=StaffScheduleName.DAY_MANAGER.value,
         age=40, gender=person_gender("staff-manager"), location=locations["lobby"],
         **thirst_fields("staff-manager", staff=True),
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}:
         Person.objects.create(
-            run=run, code="staff-deputy", name="Deputy manager", role=Person.Role.STAFF,
+            run=run, code="staff-deputy",
+            name=seeded_staff_names.get("staff-deputy", "Deputy manager"), role=Person.Role.STAFF,
             job_code=StaffJobName.DEPUTY_MANAGER.value,
             staff_schedule_code=StaffScheduleName.OVERNIGHT_DEPUTY.value,
             supervisor=manager, age=40, gender=person_gender("staff-deputy"), location=locations["lobby"],
@@ -442,7 +459,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             **_staff_pressure_fields(settings.seed, "staff-deputy"),
         )
     head_chef = Person.objects.create(
-        run=run, code="staff-head-chef", name="Head chef", role=Person.Role.STAFF,
+        run=run, code="staff-head-chef",
+        name=seeded_staff_names.get("staff-head-chef", "Head chef"), role=Person.Role.STAFF,
         job_code=StaffJobName.HEAD_CHEF.value,
         staff_schedule_code=StaffScheduleName.DAY_HEAD_CHEF.value,
         supervisor=manager, age=40, gender=person_gender("staff-head-chef"), location=locations["kitchen"],
@@ -459,7 +477,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             Person.objects.create(
                 run=run,
                 code=f"receptionist-{index:03d}",
-                name=f"Receptionist {index}",
+                name=seeded_staff_names.get(f"receptionist-{index:03d}", f"Receptionist {index}"),
                 role=Person.Role.STAFF,
                 job_code=StaffJobName.RECEPTIONIST.value,
                 staff_schedule_code=schedule.value,
@@ -545,7 +563,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             )
     for index in range(1, start.housekeeper_count + 1):
         Person.objects.create(
-            run=run, code=f"housekeeper-{index:03d}", name=f"Housekeeper {index}",
+            run=run, code=f"housekeeper-{index:03d}",
+            name=seeded_staff_names.get(f"housekeeper-{index:03d}", f"Housekeeper {index}"),
             role=Person.Role.STAFF, job_code=StaffJobName.HOUSEKEEPER.value,
             staff_schedule_code=StaffScheduleName.DAY_HOUSEKEEPER.value,
             supervisor=manager,
@@ -564,7 +583,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     for index in range(1, start.cook_count + 1):
         schedule = assigned_cook_schedules[index - 1]
         Person.objects.create(
-            run=run, code=f"cook-{index:03d}", name=f"Cook {index}",
+            run=run, code=f"cook-{index:03d}",
+            name=seeded_staff_names.get(f"cook-{index:03d}", f"Cook {index}"),
             role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
             staff_schedule_code=schedule.value,
             supervisor=head_chef,
@@ -579,7 +599,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}:
         _seed_initial_meal_schedule_knowledge(run)
     if reading_enabled:
         for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("code"):

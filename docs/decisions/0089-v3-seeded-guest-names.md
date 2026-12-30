@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-30
 - Supersedes: None
-- Amends: [ADR-0054](0054-curated-versioned-scenario-definitions.md) and [ADR-0071](0071-v3-scheduled-guest-arrival-and-check-in.md)
+- Amends: [ADR-0054](0054-curated-versioned-scenario-definitions.md) and [ADR-0071](0071-v3-scheduled-guest-arrival-and-check-in.md); amended by [ADR-0090](0090-v3-seeded-staff-names.md)
 
 ## Context
 
