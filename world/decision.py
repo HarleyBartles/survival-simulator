@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from world.codex import (ChoiceAnswer, DecisionOption, DecisionPacket, DecisionPhaseName,
                          IntentionChoiceOption, MealSeatWaitOption,
+                         MealOpportunityDeclineOption,
                          NoticeReadOption, TraitName,
                          PressureDeferralOption,
                          RoomVisitAccessOption,
@@ -72,6 +73,18 @@ def build_decision_body(packet, model):
                            option.label, f"Eligible because: {option.reason}",
                            f"There are {len(option.feasible_action_ids)} currently feasible paths. "
                            "Choose the goal only; its concrete action choices follow in a fresh decision."]
+        elif isinstance(option, MealOpportunityDeclineOption):
+            window = packet.meal_service_windows.get(option.service_window)
+            if window is None:
+                raise DecisionError("unsupported_option_contract",
+                                    "The meal opportunity pass has no matching service window")
+            reason = option.reason.rstrip(".")
+            meaning = window.meaning.rstrip(".")
+            description = [f"Meal opportunity: pass on the current {window.label.lower()} window.",
+                           option.label, f"Eligible because: {reason}.",
+                           f"Service window: {window.label}. {meaning}.",
+                           "Passing declines this offered opportunity; it does not order food "
+                           "or change hunger or thirst."]
         elif isinstance(option, MealSeatWaitOption):
             wait = packet.meal_seat_wait
             patience_definition = packet.trait_definitions[TraitName.PATIENCE]

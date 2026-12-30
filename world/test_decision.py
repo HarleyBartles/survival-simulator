@@ -14,7 +14,7 @@ from world.codex import (ACTIVITY_DEFINITIONS, CODEX, CONDITION_DEFINITIONS, CON
                          PREVIOUS_CONTRACT_VERSION, INTENTION_DEFINITIONS, MEAL_SERVICE_WINDOWS,
                          ActivityName, ActivityStageName, ActivityStatusName, ActivityWaitReasonName,
                          HousekeepingCleaningResponseActionName,
-                         MealWindowName, PRESSURE_DEFINITIONS,
+                         MealOpportunityDeclineOption, MealWindowName, PRESSURE_DEFINITIONS,
                          PressureDeferralOption,
                          PRESSURE_DEFERRAL_POLICY,
                          SETTING_DEFINITIONS, STAFF_WORK_DEFINITIONS, TRAIT_DEFINITIONS, DecisionOption,
@@ -594,6 +594,81 @@ class DecisionProviderTests(SimpleTestCase):
         self.assertEqual(set(requests[0]["questions"][typed.request_id]["criteria"]),
                          {option.id for option in typed.options})
         self.assertEqual(requests[0]["state"]["person"]["id"], typed.person.id)
+
+    def test_system_one_submits_guest_meal_opportunity_and_pass_options(self):
+        raw = packet().model_dump(mode="json")
+        raw["contract_version"] = CONTRACT_VERSION
+        raw["simulation_time"] = 25_200
+        raw["meal_service_windows"]["breakfast"]["end_seconds"] = 32_400
+        raw["meal_service_windows"]["breakfast"]["meaning"] = (
+            "Guest meal service is open from 07:00 to 09:00."
+        )
+        raw["known_evidence"].append({
+            "subject_kind": "world", "subject_id": "restaurant",
+            "predicate": "meal_service_schedule", "value": "breakfast 07:00-09:00",
+            "kind": "reported", "source": "reception",
+            "learned_at": 21_600, "effective_at": 21_600,
+            "source_event_sequence": 2,
+        })
+        raw["options"] = [
+            {
+                "id": "meal:standard", "kind": "go_to_activity",
+                "target_location_id": "restaurant", "service_window": "breakfast",
+                "service_location_code": "restaurant", "activity_code": "eat",
+                "intention_code": "obtain_food", "setting": "dining",
+                "reason": "Breakfast service is open and you may obtain a meal.",
+                "label": "Go to the restaurant for the standard meal",
+                "estimated_duration_seconds": 300,
+            },
+            MealOpportunityDeclineOption(
+                id="meal:pass:breakfast", kind="meal_opportunity_decline",
+                service_window=MealWindowName.BREAKFAST,
+                reason="You can pass on this meal opportunity and continue with your other plans.",
+                label="Skip this meal opportunity",
+            ).model_dump(mode="json"),
+        ]
+        raw["decision_envelope"] = {
+            "phase": "action", "active_intention": "obtain_food",
+            "candidate_ids": ["meal:standard", "meal:pass:breakfast"],
+            "candidate_intentions": {
+                "meal:standard": "obtain_food",
+                "meal:pass:breakfast": "obtain_food",
+            },
+        }
+        typed = DecisionPacket.model_validate(raw)
+        requests = []
+
+        def handler(request):
+            if request.url.path != "/v1/systemone":
+                return httpx.Response(404)
+            body = json.loads(request.content)
+            requests.append(body)
+            criteria = body["questions"][typed.request_id]["criteria"]
+            option_ids = list(criteria)
+            return httpx.Response(200, json={
+                "model": "d1:3b-v2-32768",
+                "usage": {"input_tokens": 4321, "output_tokens": 0},
+                "answers": {typed.request_id: {
+                    "type": "choice", "choice": "meal:pass:breakfast",
+                    "probabilities": {option_ids[0]: 0.2, option_ids[1]: 0.8},
+                    "confidence": 0.8,
+                }},
+            })
+
+        with patch("world.systemone_context.count_prompt_tokens", return_value=4321), \
+                patch.object(SystemOneProvider, "_verify_profile", new=AsyncMock()):
+            answer, _ = async_to_sync(SystemOneProvider(
+                base_url="http://ollama.test", transport=httpx.MockTransport(handler),
+            ).choose)(typed)
+
+        self.assertEqual(answer.option_id, "meal:pass:breakfast")
+        self.assertEqual(len(requests), 1)
+        criteria = requests[0]["questions"][typed.request_id]["criteria"]
+        self.assertEqual(set(criteria), {"meal:standard", "meal:pass:breakfast"})
+        self.assertIn("Breakfast", criteria["meal:pass:breakfast"])
+        self.assertIn("07:00 to 09:00", criteria["meal:pass:breakfast"])
+        self.assertIn("does not order food", criteria["meal:pass:breakfast"])
+        self.assertIn("or change hunger or thirst", criteria["meal:pass:breakfast"])
 
     def test_system_one_refuses_context_at_the_limit_before_network_inference(self):
         calls = []
