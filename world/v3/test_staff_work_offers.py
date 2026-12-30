@@ -15,15 +15,15 @@ from world.v3.persistence import create_run
 
 
 class V3ManagerWorkOfferBootstrapTests(TestCase):
-    def test_default_first_hotel_adds_deputy_and_pins_definition_sixteen_ruleset_fourteen(self):
+    def test_default_first_hotel_adds_deputy_and_pins_definition_seventeen_ruleset_fifteen(self):
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
             HotelSettings(seed=7801),
         )
 
         deputy = run.people.get(job_code="deputy_manager")
-        self.assertEqual(run.scenario_manifest["definition_version"], "16")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v14")
+        self.assertEqual(run.scenario_manifest["definition_version"], "17")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v15")
         self.assertEqual(deputy.staff_schedule_code, "overnight_deputy")
         self.assertEqual(deputy.supervisor.code, "staff-manager")
 
@@ -343,7 +343,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
     def test_deputy_can_offer_meal_to_off_duty_cook_as_voluntary_help(self):
         run = create_run(
             HotelStart("first_hotel", 21 * 3600, 1, 4, 1),
-            HotelSettings(seed=7809),
+            HotelSettings(seed=7809), scenario_definition_version="16",
         )
         guest = run.people.filter(role=Person.Role.GUEST).first()
         guest.location = run.locations.get(code="restaurant")

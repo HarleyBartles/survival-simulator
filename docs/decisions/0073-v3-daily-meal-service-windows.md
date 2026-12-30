@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-23
-- Amended by: [ADR-0086](0086-v3-guest-meal-opportunities.md)
+- Amended by: [ADR-0086](0086-v3-guest-meal-opportunities.md) and [ADR-0088](0088-v3-staff-pre-hunger-meal-opportunities.md)
 - Supersedes: None
 - Amends: [ADR-0029](0029-durable-demand-backed-meal-service.md), [ADR-0031](0031-purposeful-meal-seat-waiting.md), [ADR-0043](0043-per-run-schedules-and-observation-windows.md), [ADR-0052](0052-schedule-aware-pre-service-meal-wait.md), [ADR-0061](0061-narrated-v3-decisions.md), and [ADR-0071](0071-v3-scheduled-guest-arrival-and-check-in.md)
 

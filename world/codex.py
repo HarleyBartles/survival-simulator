@@ -14,11 +14,12 @@ from world.scenario_contract import (LIVE_START,
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 52
+CONTRACT_VERSION = 53
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
 STAFF_MEAL_CONTRACT_VERSION = 46
+STAFF_MEAL_OPPORTUNITY_CONTRACT_VERSION = 53
 CONTRACT_ID = "hotel-person-decision"
 
 DEFAULT_MEAL_SLOT_CAPACITY = 4
@@ -2021,9 +2022,9 @@ class MealOpportunityDeclineOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
     @model_validator(mode="after")
-    def guest_service_window_only(self):
+    def meal_service_window_only(self):
         if self.service_window == MealWindowName.STAFF_BREAK:
-            raise ValueError("guest meal opportunity cannot use a staff-break window")
+            raise ValueError("meal opportunity cannot use a staff-break window")
         return self
 
 
@@ -2605,18 +2606,25 @@ class DecisionPacket(TypedModel):
         for option in self.options:
             if isinstance(option, MealOpportunityDeclineOption):
                 active_window = meal_window_at(self.simulation_time, self.meal_service_windows)
-                if (self.contract_version < 52 or self.person.role != "guest"
+                opportunity_role_supported = (
+                    (self.person.role == "guest" and self.contract_version >= 52)
+                    or (self.person.role == "staff"
+                        and self.contract_version >= STAFF_MEAL_OPPORTUNITY_CONTRACT_VERSION)
+                )
+                if (not opportunity_role_supported
                         or not meal_schedule_known or active_window != option.service_window
                         or option.id != f"meal:pass:{option.service_window.value}"):
-                    raise ValueError("meal opportunity pass requires a guest's known open service window")
+                    raise ValueError("meal opportunity pass requires the owner's known open service window")
             elif (isinstance(option, DecisionOption)
                   and option.kind == "restaurant_meal_choice"
                   and option.service_window is not None
-                  and self.contract_version >= 52 and self.person.role == "guest"):
+                  and ((self.contract_version >= 52 and self.person.role == "guest")
+                       or (self.contract_version >= STAFF_MEAL_OPPORTUNITY_CONTRACT_VERSION
+                           and self.person.role == "staff"))):
                 if (not meal_schedule_known
                         or meal_window_at(self.simulation_time, self.meal_service_windows)
                         != option.service_window):
-                    raise ValueError("guest meal opportunity requires the owner's current known window")
+                    raise ValueError("meal opportunity requires the owner's current known window")
         seat_wait_options = [option for option in self.options if isinstance(option, MealSeatWaitOption)]
         if seat_wait_options:
             option = seat_wait_options[0]
@@ -2699,19 +2707,27 @@ class DecisionPacket(TypedModel):
                     raise ValueError("staff restaurant choices require the staff meal contract")
                 if option.kind == "restaurant_meal_choice":
                     activity = self.activity_definitions.get(ActivityName.ORDER_STANDARD_MEAL)
+                    hunger_due = self.person.needs.get(PressureName.HUNGER.value, 0) >= (
+                        self.person.pressure_tolerances.get(
+                            PressureName.HUNGER,
+                            self.pressure_definitions[PressureName.HUNGER].offers_at,
+                        )
+                    )
+                    informed_opportunity = (
+                        self.contract_version >= STAFF_MEAL_OPPORTUNITY_CONTRACT_VERSION
+                        and option.service_window is not None and meal_schedule_known
+                        and meal_window_at(self.simulation_time, self.meal_service_windows)
+                        == option.service_window
+                    )
                     if (self.person.staff_profile is None
                             or self.person.staff_profile.duty_state not in
                             (StaffDutyStateName.BREAK_AVAILABLE, StaffDutyStateName.OFF_SHIFT)
-                            or self.person.needs.get(PressureName.HUNGER.value, 0)
-                            < self.person.pressure_tolerances.get(
-                                PressureName.HUNGER,
-                                self.pressure_definitions[PressureName.HUNGER].offers_at,
-                            )
+                            or (not hunger_due and not informed_opportunity)
                             or activity is None
                             or not any(context.role == "staff"
                                        and SettingName.DINING in context.settings
                                        for context in activity.eligible_contexts)):
-                        raise ValueError("staff meal choice must match due hunger and an eligible dining window")
+                        raise ValueError("staff meal choice must match due hunger or a known open meal opportunity")
                 elif option.kind == "restaurant_consume_choice":
                     activity = self.activity_definitions.get(ActivityName.CONSUME_STANDARD_MEAL)
                     if (self.person.location_id != "restaurant" or activity is None
@@ -3201,7 +3217,9 @@ class DecisionPacket(TypedModel):
                     or (isinstance(option, DecisionOption)
                         and option.kind == "restaurant_meal_choice"
                         and option.service_window is not None
-                        and self.contract_version >= 52 and self.person.role == "guest")):
+                        and ((self.contract_version >= 52 and self.person.role == "guest")
+                             or (self.contract_version >= STAFF_MEAL_OPPORTUNITY_CONTRACT_VERSION
+                                 and self.person.role == "staff")))):
                 raise ValueError(f"Option {option.id!r} includes metadata for a non-meal activity")
         offer_target_ids = {
             option.target_person_id for option in self.options

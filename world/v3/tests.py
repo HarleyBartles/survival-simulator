@@ -153,6 +153,7 @@ class V3RunCreationTests(TestCase):
 
         run = _create_run(
             HotelStart("first_hotel", 64_800, 1, 4, 1), HotelSettings(seed=8246),
+            scenario_definition_version="16",
         )
         guest = run.people.get(code="guest-001")
         V3GuestRoomAssignment.objects.filter(person=guest).delete()
@@ -262,13 +263,13 @@ class V3RunCreationTests(TestCase):
         self.assertIn("pressure_deferral", kinds)
         self.assertTrue(any(option_id.startswith("accept-checkin:") for option_id in ids))
 
-    def test_default_definition_sixteen_preserves_daily_meal_windows_and_inherits_volunteer_ruleset(self):
+    def test_default_definition_seventeen_preserves_daily_meal_windows_and_inherits_volunteer_ruleset(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "16")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v14")
+        self.assertEqual(run.scenario_manifest["definition_version"], "17")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v15")
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
@@ -383,12 +384,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_sixteen_persists_staggered_solo_arrivals(self):
+    def test_default_definition_seventeen_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "16")
+        self.assertEqual(run.scenario_manifest["definition_version"], "17")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -406,17 +407,17 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v16"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v17"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_sixteen_keeps_single_guest_in_house(self):
+    def test_default_definition_seventeen_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "16")
+        self.assertEqual(run.scenario_manifest["definition_version"], "17")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
@@ -437,6 +438,7 @@ class V3RunCreationTests(TestCase):
     def test_definition_five_seeds_only_in_house_guests_and_receptionists_with_schedule_knowledge(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8242),
+            scenario_definition_version="5",
         )
 
         facts = Evidence.objects.filter(run=run, predicate="meal_service_schedule")
@@ -463,7 +465,7 @@ class V3RunCreationTests(TestCase):
         from world.v3.narrator_contract import narrator_input
 
         run = _create_run(HotelStart("first_hotel", 70_000, 4, 4, 1),
-                          HotelSettings(seed=8243))
+                          HotelSettings(seed=8243), scenario_definition_version="5")
         guest = run.people.get(code="guest-003")
         guest.hunger = guest.hunger_tolerance
         guest.fatigue = 0
@@ -497,6 +499,7 @@ class V3RunCreationTests(TestCase):
 
         irrelevant_run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8244),
+            scenario_definition_version="5",
         )
         irrelevant_guest = irrelevant_run.people.get(code="guest-003")
         irrelevant_guest.hunger = 0
@@ -4542,14 +4545,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "16",
+            "definition_version": "17",
         })
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v14")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v15")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 13)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
@@ -5793,7 +5796,7 @@ class V3RestaurantTests(TestCase):
         owner = RunRuntimeWorker(run.pk, heartbeat_seconds=60)
         try:
             frozen = freeze_cook_choice(run.pk, cook.pk)
-            self.assertEqual(frozen.packet["contract_version"], 52)
+            self.assertEqual(frozen.packet["contract_version"], 53)
             self.assertIsNone(frozen.packet["person"]["staff_profile"]["reports_to"])
             answered = resolve_frozen_choice(
                 frozen.pk,
