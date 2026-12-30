@@ -117,8 +117,8 @@ class ScenarioManifestApiTests(TestCase):
         run = create_run(
             HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
         )
-        self.assertEqual(run.scenario_manifest["definition_version"], "18")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v16")
+        self.assertEqual(run.scenario_manifest["definition_version"], "19")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v17")
         self.assertEqual(
             run.v3_configuration["effective_settings"]["guest_arrival_attention"],
             {"salience_basis_points": 8_000,
@@ -141,6 +141,31 @@ class ScenarioManifestApiTests(TestCase):
         self.assertTrue(scenario_manifest.run_supports_first_hotel_public_guest_meal_origins(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_guest_reading(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_staff_meal_opportunities(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_staff_names(run))
+
+    def test_staff_names_are_only_enabled_for_definition_nineteen_ruleset_seventeen(self):
+        current = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v17",
+            scenario_manifest={"schema_version": 1, "scenario_code": "first_hotel",
+                               "definition_version": "19"},
+        )
+        historical = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v16",
+            scenario_manifest={"schema_version": 1, "scenario_code": "first_hotel",
+                               "definition_version": "18"},
+        )
+        mismatched = Run.objects.create(
+            execution_version=Run.ExecutionVersion.V3, scenario="first_hotel",
+            bootstrap_ruleset="v3.declared_hotel.v16",
+            scenario_manifest={"schema_version": 1, "scenario_code": "first_hotel",
+                               "definition_version": "19"},
+        )
+
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_staff_names(current))
+        self.assertFalse(scenario_manifest.run_supports_first_hotel_staff_names(historical))
+        self.assertFalse(scenario_manifest.run_supports_first_hotel_staff_names(mismatched))
 
     def test_first_hotel_hydration_uses_only_saved_supported_definitions(self):
         version_four = Run.objects.create(

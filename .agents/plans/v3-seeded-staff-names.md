@@ -35,10 +35,10 @@
 - Modify: `world/v3/guest_names.py`
 - Test: `world/v3/test_guest_names.py`
 
-- [ ] Add a failure-first test for deterministic names from explicit `(person_code, gender)` inputs, independent of input order, using a purpose distinct from the existing guest-name purpose.
-- [ ] Verify the new test fails when the shared helper is absent and when the helper ignores its seeded gender or purpose input.
-- [ ] Refactor guest and staff generation to use the shared seam while preserving existing `guest_names_for` outputs and collision behavior for every seed.
-- [ ] Run focused seeded-name tests and compare representative definition-18 guest names before and after the refactor.
+- [x] Add a failure-first test for deterministic names from explicit `(person_code, gender)` inputs, independent of input order, using a purpose distinct from the existing guest-name purpose.
+- [x] Verify the new test fails when the shared helper is absent and when the helper ignores its seeded gender or purpose input.
+- [x] Refactor guest and staff generation to use the shared seam while preserving existing `guest_names_for` outputs and collision behavior for every seed.
+- [x] Run focused seeded-name tests and compare representative definition-18 guest names before and after the refactor.
 
 ### Task 2: Version and persist definition-19 staff names
 
@@ -49,11 +49,11 @@
 - Test: `world/scenarios/tests/test_scenario_manifest.py`
 - Test: `world/v3/test_guest_names.py`
 
-- [ ] Add a failing scenario test requiring new public first-hotel Runs to pin definition 19/ruleset v17 and historical definitions to remain unchanged.
-- [ ] Add failure-first creation tests for seeded staff names, stable person-code mapping, retained gender, old role-based names before definition 19, and complete non-name profile equality between definitions 18 and 19.
-- [ ] Generate names for all persisted first-hotel staff codes using their existing seeded gender and a staff-specific purpose; save them in `Person.name` only for definition 19.
-- [ ] Extend capability predicates so definition 19 inherits the definition-18 hotel capabilities without changing older definition behavior.
-- [ ] Run focused scenario, creation, and manifest compatibility tests.
+- [x] Add a failing scenario test requiring new public first-hotel Runs to pin definition 19/ruleset v17 and historical definitions to remain unchanged.
+- [x] Add failure-first creation tests for seeded staff names, stable person-code mapping, retained gender, old role-based names before definition 19, and complete non-name profile equality between definitions 18 and 19.
+- [x] Generate names for all persisted first-hotel staff codes using their existing seeded gender and a staff-specific purpose; save them in `Person.name` only for definition 19.
+- [x] Extend capability predicates so definition 19 inherits the definition-18 hotel capabilities without changing older definition behavior.
+- [x] Run focused scenario, creation, and manifest compatibility tests.
 
 ### Task 3: Verify API, UI, decision, and recovery projections
 
@@ -63,10 +63,10 @@
 - Test: `world/v3/test_staff_meal_opportunities.py`
 - Inspect: `frontend/src/pages/SimulationPage.tsx` and `frontend/src/features/simulation/HotelMap.tsx`
 
-- [ ] Verify Run and person detail API projections expose the saved staff name with the existing typed job title and department.
-- [ ] Verify a frozen owner-scoped staff packet contains the saved name and catalog title without changing code identity or unrelated packet state.
-- [ ] Reconstruct/read the persisted Run through the supported worker recovery path and verify staff names remain unchanged and no generator runs during recovery.
-- [ ] Run the relevant Django and frontend contract checks.
+- [x] Verify Run and person detail API projections expose the saved staff name with the existing typed job title and department.
+- [x] Verify a frozen owner-scoped staff packet contains the saved name and catalog title without changing code identity or unrelated packet state.
+- [x] Reconstruct/read the persisted Run through the supported worker recovery path and verify staff names remain unchanged and no generator runs during recovery.
+- [x] Run the relevant Django and frontend contract checks.
 
 ### Task 4: Record the decision and close the prior slice
 
@@ -79,10 +79,10 @@
 - Modify: `.agents/roadmaps/version-two/feature-map.md`
 - Delete: `.agents/plans/v3-seeded-guest-names.md`
 
-- [ ] Add ADR-0090 as an amendment to ADR-0089 and ADR-0054; keep ADR-0089's historical decision text intact.
-- [ ] Update the v3 roadmap and scenario feature disposition for definition 19/ruleset v17.
-- [ ] Retire the fully delivered guest-name plan in this first substantive successor slice; it remains present in merged main through PR #440, and its durable contract is recorded by ADR-0089.
-- [ ] Run plan/ADR link validation, `git diff --check`, and the relevant catalog and manifest tests.
+- [x] Add ADR-0090 as an amendment to ADR-0089 and ADR-0054; keep ADR-0089's historical decision text intact.
+- [x] Update the v3 roadmap and scenario feature disposition for definition 19/ruleset v17.
+- [x] Retire the fully delivered guest-name plan in this first substantive successor slice; it remains present in merged main through PR #440, and its durable contract is recorded by ADR-0089.
+- [x] Run the plan/ADR link checks, `git diff --check`, and the relevant catalog and manifest tests.
 
 ## Stop Conditions
 
