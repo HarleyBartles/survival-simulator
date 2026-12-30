@@ -4542,14 +4542,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "15",
+            "definition_version": "16",
         })
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v13")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v14")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 13)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
