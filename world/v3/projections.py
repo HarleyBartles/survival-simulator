@@ -10,6 +10,7 @@ from world.models import (
     V3RestaurantOrder,
     V3WaterJourney,
     V3RecreationEpisode,
+    V3CookReturnJourney,
     RunRuntimeLease,
 )
 from world.scenarios.manifest import (
@@ -63,6 +64,12 @@ def serialize_run(run):
                         V3RecreationEpisode.Status.WATCHING,
                         V3RecreationEpisode.Status.READING),
         ).select_related("location")
+    }
+    active_cook_returns = {
+        journey.cook_id: journey
+        for journey in V3CookReturnJourney.objects.filter(
+            run=run, status=V3CookReturnJourney.Status.TRAVELLING,
+        ).select_related("order__person")
     }
     latest_recreation = {}
     for episode in run.v3_recreation_episodes.filter(
@@ -180,6 +187,20 @@ def serialize_run(run):
                 "deadline_at": deadline,
                 "remaining_seconds": (max(0, deadline - run.simulation_time)
                                       if deadline is not None else 0),
+            }
+        cook_return = active_cook_returns.get(person.pk)
+        if cook_return is not None:
+            item["work_journey"] = {
+                "id": cook_return.pk,
+                "task_code": "kitchen_preparation",
+                "task_id": f"v3-order:{cook_return.order_id}",
+                "status": cook_return.status,
+                "target_location_code": "kitchen",
+                "route": cook_return.route,
+                "started_at": cook_return.started_at,
+                "deadline_at": cook_return.arrival_due_at,
+                "remaining_seconds": max(0, cook_return.arrival_due_at - run.simulation_time),
+                "commitment": cook_return.commitment,
             }
         latest_episode = latest_recreation.get(person.pk)
         if latest_episode is not None:

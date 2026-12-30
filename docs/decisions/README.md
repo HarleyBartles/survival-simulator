@@ -98,6 +98,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0088](0088-v3-staff-pre-hunger-meal-opportunities.md) | Offer staff voluntary meals before hunger is due | Accepted; amends 0054, 0068 and 0073 |
 | [0089](0089-v3-seeded-guest-names.md) | Seed first-hotel gender and guest names in v3 Runs | Accepted; amends 0054 and 0071 |
 | [0090](0090-v3-seeded-staff-names.md) | Seed first-hotel staff display names in v3 Runs | Accepted; amends 0054 and 0089 |
+| [0091](0091-v3-staff-boredom-and-voluntary-reading.md) | Model staff boredom and voluntary role-aware reading | Accepted; amends 0030, 0078, 0083 and 0084 |
 
 ## Writing and changing decisions
 

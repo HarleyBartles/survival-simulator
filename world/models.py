@@ -483,6 +483,68 @@ class V3RestaurantOrder(models.Model):
         ]
 
 
+class V3CookReturnJourney(models.Model):
+    """A cook's accepted travel back to the kitchen before meal preparation."""
+
+    class Status(models.TextChoices):
+        TRAVELLING = "travelling", "Returning to the kitchen"
+        COMPLETE = "complete", "Arrived and started preparation"
+        UNAVAILABLE = "unavailable", "Could not start preparation"
+
+    run = models.ForeignKey(Run, on_delete=models.CASCADE,
+                            related_name="v3_cook_return_journeys")
+    order = models.ForeignKey(V3RestaurantOrder, on_delete=models.PROTECT,
+                              related_name="cook_return_journeys")
+    cook = models.ForeignKey("Person", on_delete=models.PROTECT,
+                             related_name="v3_cook_return_journeys")
+    active_cook = models.OneToOneField(
+        "Person", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="active_v3_cook_return_journey",
+    )
+    active_order = models.OneToOneField(
+        V3RestaurantOrder, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="active_cook_return_journey",
+    )
+    choice = models.OneToOneField("V3ChoiceRequest", on_delete=models.PROTECT,
+                                  related_name="cook_return_journey")
+    commitment = models.CharField(
+        max_length=16,
+        choices=[(item.value, item.value) for item in StaffWorkCommitmentName],
+    )
+    status = models.CharField(max_length=16, choices=Status.choices)
+    route = models.JSONField(default=list)
+    started_at = models.PositiveBigIntegerField()
+    arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)
+    terminal_at = models.PositiveBigIntegerField(null=True, blank=True)
+    failure_code = models.CharField(max_length=48, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(status="travelling", active_cook=F("cook"),
+                             active_order=F("order"), arrival_due_at__isnull=False,
+                             terminal_at__isnull=True, failure_code="")
+                           | Q(status="complete", active_cook__isnull=True,
+                              active_order__isnull=True, arrival_due_at__isnull=True,
+                              terminal_at__isnull=False, failure_code="")
+                           | Q(status="unavailable", active_cook__isnull=True,
+                              active_order__isnull=True, arrival_due_at__isnull=True,
+                              terminal_at__isnull=False, failure_code__gt="")),
+                name="v3_cook_return_status_has_deadline",
+            ),
+            models.CheckConstraint(
+                condition=Q(arrival_due_at__isnull=True) | Q(arrival_due_at__gt=F("started_at")),
+                name="v3_cook_return_arrival_after_start",
+            ),
+            models.CheckConstraint(
+                condition=Q(terminal_at__isnull=True) | Q(terminal_at__gte=F("started_at")),
+                name="v3_cook_return_terminal_after_start",
+            ),
+        ]
+        indexes = [models.Index(fields=("run", "status", "arrival_due_at"),
+                                name="v3_cook_return_due_idx")]
+
+
 class V3MealServiceWait(models.Model):
     """A person's chosen travel and wait for a known next meal opening."""
 

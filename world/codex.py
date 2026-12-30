@@ -2140,6 +2140,7 @@ class V3StaffWorkOfferOption(TypedModel):
     target_location_id: str | None = None
     target_location_name: str | None = None
     communicated_facts: dict[str, str | int | bool] = Field(default_factory=dict)
+    interrupts_activity: "ActivityInterruptionContext | None" = None
     reason: str
     label: str
     estimated_duration_seconds: StrictInt = Field(ge=0)
@@ -3084,6 +3085,11 @@ class DecisionPacket(TypedModel):
                             and option.commitment not in (StaffWorkCommitmentName.SHIFT_DUTY,
                                                           StaffWorkCommitmentName.VOLUNTARY)):
                         raise ValueError("v3 work acceptance must identify duty or voluntary commitment")
+                    if option.action == StaffTaskOfferActionName.ACCEPT:
+                        if option.interrupts_activity != expected_interruption:
+                            raise ValueError("accepted v3 work offer must match the frozen interruption context")
+                    elif option.interrupts_activity is not None:
+                        raise ValueError("declining a v3 work offer cannot interrupt an activity")
                 continue
             if isinstance(option, NoticeReadOption):
                 if self.person.role != "guest" or option.interrupts_activity != expected_interruption:

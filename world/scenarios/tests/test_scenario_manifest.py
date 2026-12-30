@@ -117,8 +117,8 @@ class ScenarioManifestApiTests(TestCase):
         run = create_run(
             HotelStart("first_hotel", 50_400, 4, 4, 1), HotelSettings(seed=91_009),
         )
-        self.assertEqual(run.scenario_manifest["definition_version"], "19")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v17")
+        self.assertEqual(run.scenario_manifest["definition_version"], "20")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v18")
         self.assertEqual(
             run.v3_configuration["effective_settings"]["guest_arrival_attention"],
             {"salience_basis_points": 8_000,
@@ -142,6 +142,7 @@ class ScenarioManifestApiTests(TestCase):
         self.assertTrue(scenario_manifest.run_supports_first_hotel_guest_reading(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_staff_meal_opportunities(run))
         self.assertTrue(scenario_manifest.run_supports_first_hotel_staff_names(run))
+        self.assertTrue(scenario_manifest.run_supports_first_hotel_staff_recreation(run))
 
     def test_staff_names_are_only_enabled_for_definition_nineteen_ruleset_seventeen(self):
         current = Run.objects.create(

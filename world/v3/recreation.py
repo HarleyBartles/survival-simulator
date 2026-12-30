@@ -53,15 +53,29 @@ def begin_recreation_episode(run, person, choice, option):
             not run_supports_first_hotel_reading_checkin(run)
             or _known_room_assignment(run, person, location.code)
         )
-        available = (option.get("kind") == "recreation_reading"
-                     and option.get("id") == f"reading:{option.get('target_location_id')}"
-                     and run_supports_first_hotel_guest_reading(run)
-                     and location is not None and "read" in location.activities
-                     and (room_known or public_place and known_public_place))
+        guest_available = (person.role == "guest"
+                           and option.get("kind") == "recreation_reading"
+                           and option.get("id") == f"reading:{option.get('target_location_id')}"
+                           and run_supports_first_hotel_guest_reading(run)
+                           and location is not None and "read" in location.activities
+                           and (room_known or public_place and known_public_place))
+        staff_available = False
+        if person.role == "staff" and option.get("kind") == "recreation_reading":
+            from world.scenarios.manifest import run_supports_first_hotel_staff_recreation
+            from world.v3.staff_recreation import staff_reading_places
+
+            if run_supports_first_hotel_staff_recreation(run):
+                staff_available = any(
+                    place.pk == getattr(location, "pk", None)
+                    and fact.pk == option.get("reading_place_evidence_id")
+                    and fact.event.sequence == option.get("reading_place_event_sequence")
+                    for place, fact in staff_reading_places(run, person, run.simulation_time)
+                )
+        available = guest_available or staff_available
     else:
         available = False
-    if (person.role != "guest" or not available or location is None
-            or (location.access_roles and "guest" not in location.access_roles)
+    if (not available or location is None
+            or (location.access_roles and person.role not in location.access_roles)
             or effective_recreation(person.recreation, person.recreation_growth_remainder)
             < Decimal("0.45")
             or person.location.code != option.get("origin_location_id")):
@@ -76,7 +90,7 @@ def begin_recreation_episode(run, person, choice, option):
     ).exists() or run.v3_meal_service_waits.filter(
             person=person, status__in=("travelling", "waiting"),
     ).exists()):
-        raise DecisionError("recreation_conflict", "Guest already has a personal journey in progress")
+        raise DecisionError("recreation_conflict", "Person already has a personal journey in progress")
     if activity == ActivityName.WATCH_TV:
         from world.v3.housekeeping import active_housekeeping_visit_for_occupant
         if active_housekeeping_visit_for_occupant(run, person) is not None:
@@ -114,7 +128,8 @@ def begin_recreation_episode(run, person, choice, option):
         _record_activity_started(run, episode, person, run.simulation_time)
     else:
         append_event(
-            run, "v3.guest.recreation_travel_started", at=run.simulation_time,
+            run, ("v3.guest.recreation_travel_started" if person.role == "guest"
+                  else "v3.staff.recreation_travel_started"), at=run.simulation_time,
             person_id=person.pk, actors=(person.code,), location_id=person.location_id,
             payload={"episode_id": episode.pk, "choice_request_id": choice.pk,
                      "activity_code": activity.value, "location_code": location.code,
@@ -138,14 +153,15 @@ def run_supports_first_hotel_reading_checkin(run):
 
 def _record_activity_started(run, episode, person, at):
     event = append_event(
-        run, "v3.guest.recreation_started", at=at,
+        run, ("v3.guest.recreation_started" if person.role == "guest"
+              else "v3.staff.recreation_started"), at=at,
         person_id=person.pk, actors=(person.code,), location_id=episode.location_id,
         payload={"episode_id": episode.pk, "choice_request_id": episode.choice_id,
                  "activity_code": episode.activity_code,
                  "location_code": episode.location.code,
                  "due_at": episode.activity_due_at},
     )
-    if episode.location.code in {"lobby", "lounge"}:
+    if person.role == "guest" and episode.location.code in {"lobby", "lounge"}:
         from world.v3.awareness import record_shared_activity_observations
         record_shared_activity_observations(run, event)
     return event
@@ -184,14 +200,15 @@ def settle_recreation_episode(run, episode, at):
     episode.completed_at = at
     episode.save(update_fields=["status", "active_person", "completed_at"])
     event = append_event(
-        run, "v3.guest.recreation_completed", at=at, person_id=episode.person_id,
+        run, ("v3.guest.recreation_completed" if episode.person.role == "guest"
+              else "v3.staff.recreation_completed"), at=at, person_id=episode.person_id,
         actors=(episode.person.code,), location_id=episode.location_id,
         payload={"episode_id": episode.pk, "choice_request_id": episode.choice_id,
                  "activity_code": activity.value,
                  "effect": {"recreation": float(recreation_effect)},
                  "completed_at": at},
     )
-    if episode.location.code in {"lobby", "lounge"}:
+    if episode.person.role == "guest" and episode.location.code in {"lobby", "lounge"}:
         from world.v3.awareness import record_shared_activity_observations
         record_shared_activity_observations(run, event)
     return episode

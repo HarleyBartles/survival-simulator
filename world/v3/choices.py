@@ -28,6 +28,7 @@ from world.codex import (
     DecisionOption,
     GuestCheckInOption,
     GuestCheckInSituation,
+    KnownEvidence,
     DecisionPacket,
     MealOpportunityDeclineOption,
     MealServiceWindowDefinition,
@@ -64,7 +65,7 @@ from world.models import (
     Evidence, Person, Run, V3ChoiceRequest, V3GuestCheckIn, V3GuestCheckInDeferral,
     V3CookWorkDeferral, V3MealServiceWait, V3RestaurantOrder, V3SleepEpisode, WorldEvent,
     V3GuestRoomAssignment, V3HousekeepingObligation, V3HousekeepingVisit,
-    V3PersonBelief, V3WaterJourney, V3RecreationEpisode,
+    V3PersonBelief, V3WaterJourney, V3RecreationEpisode, V3CookReturnJourney,
     V3StaffWorkOffer, V3GuestMealScheduleQuestion,
 )
 from world.run_runtime_commands import assert_run_lease_locked, complete_run_command_locked
@@ -77,7 +78,7 @@ from world.v3.hotel import cook_is_available
 from world.v3.hunger import effective_hunger, guest_hunger_choice_due
 from world.v3.pressure_definitions import pressure_definitions_for_person
 from world.v3.thirst import effective_thirst, tolerance_for
-from world.v3.restaurant import start_preparation
+from world.v3.restaurant import accept_kitchen_work, start_preparation
 from world.v3.routing import shortest_route
 from world.v3.water import water_source_accessible, water_source_setting
 
@@ -113,7 +114,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}
             and guest.location.code == "restaurant")
 
 
@@ -311,10 +312,15 @@ def _guest_meal_opportunity_due(run: Run, person: Person) -> bool:
 
 def _staff_has_active_work(run: Run, staff: Person) -> bool:
     """Keep an early meal opportunity out of accepted work and active journeys."""
-    from world.models import StaffTask
+    from world.models import StaffTask, V3CookReturnJourney
 
     if V3RestaurantOrder.objects.filter(
             run=run, cook=staff, status=V3RestaurantOrder.Status.PREPARING,
+    ).exists():
+        return True
+    if V3CookReturnJourney.objects.filter(
+            run=run, active_cook=staff,
+            status=V3CookReturnJourney.Status.TRAVELLING,
     ).exists():
         return True
     if V3GuestCheckIn.objects.filter(
@@ -485,7 +491,7 @@ def _meal_opportunity_reason(run: Run, person: Person, service_window) -> str:
     next_name, next_open, next_close = next_service
     hunger = effective_hunger(person.hunger, person.hunger_growth_remainder)
     hydration = (" and clears thirst"
-                 if (run.scenario_manifest or {}).get("definition_version") in {"15", "16", "17", "18", "19"} else "")
+                 if (run.scenario_manifest or {}).get("definition_version") in {"15", "16", "17", "18", "19", "20"} else "")
     return (
         f"{service_window.value.title()} is open from {clock_label(active[1])} "
         f"to {clock_label(active[2])}. Next service is {next_name.value} "
@@ -528,7 +534,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool, *,
     if not meal_due and not opportunity:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}:
         if is_meal_service_open_at(run, run.simulation_time):
             from world.v3.meal_schedule import meal_service_window_at
             active_window = meal_service_window_at(run, run.simulation_time)
@@ -1282,7 +1288,8 @@ def eligible_receptionists_for_checkin(run: Run) -> list[Person]:
     ))
 
 
-def cook_work_orders(run: Run, cook: Person, commitment: StaffWorkCommitmentName):
+def cook_work_orders(run: Run, cook: Person, commitment: StaffWorkCommitmentName,
+                     *, exclude_return_journey_id: int | None = None):
     """Return real seated demand this cook may consider under the current commitment."""
     orders = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.SEATED,
@@ -1290,26 +1297,61 @@ def cook_work_orders(run: Run, cook: Person, commitment: StaffWorkCommitmentName
     ).select_related("person").order_by("arrival_order", "person__code")
     if commitment == StaffWorkCommitmentName.VOLUNTARY:
         orders = orders.exclude(cook_deferrals__cook=cook)
+    reservations = V3CookReturnJourney.objects.filter(
+        run=run, status=V3CookReturnJourney.Status.TRAVELLING,
+        active_order__isnull=False,
+    )
+    if exclude_return_journey_id is not None:
+        reservations = reservations.exclude(pk=exclude_return_journey_id)
+    orders = orders.exclude(pk__in=reservations.values("active_order_id"))
     return list(orders)
 
 
 def cook_work_commitment(run: Run, cook: Person) -> StaffWorkCommitmentName | None:
     """Resolve scheduled duty or explicit off-duty volunteer eligibility for seated demand."""
     if (cook.run_id != run.pk or cook.role != Person.Role.STAFF
-            or cook.job_code != StaffJobName.COOK.value or cook.location.code != "kitchen"):
+            or cook.job_code != StaffJobName.COOK.value):
         return None
     if V3RestaurantOrder.objects.filter(
             run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
     ).exists():
         return None
+    if V3CookReturnJourney.objects.filter(
+            run=run, active_cook=cook,
+            status=V3CookReturnJourney.Status.TRAVELLING,
+    ).exists():
+        return None
     _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, run.simulation_time)
     if duty_state == StaffDutyStateName.ON_SHIFT:
-        return (StaffWorkCommitmentName.SHIFT_DUTY
-                if cook_work_orders(run, cook, StaffWorkCommitmentName.SHIFT_DUTY) else None)
-    if duty_state != StaffDutyStateName.OFF_SHIFT:
+        if cook.location.code == "kitchen":
+            return (StaffWorkCommitmentName.SHIFT_DUTY
+                    if cook_work_orders(run, cook, StaffWorkCommitmentName.SHIFT_DUTY) else None)
+        from world.v3.staff_recreation import active_episode_for
+        episode = active_episode_for(cook)
+        kitchen = run.locations.filter(code="kitchen").first()
+        if (episode is not None and episode.activity_code == ActivityName.READ.value
+                and episode.status in (V3RecreationEpisode.Status.TRAVELLING,
+                                       V3RecreationEpisode.Status.READING)
+                and kitchen is not None
+                and shortest_route(run, cook.location_id, kitchen.pk)[0] is not None
+                and cook_work_orders(run, cook, StaffWorkCommitmentName.SHIFT_DUTY)):
+            return StaffWorkCommitmentName.SHIFT_DUTY
         return None
-    from world.scenarios.manifest import run_supports_off_duty_cook_volunteer
-    if not run_supports_off_duty_cook_volunteer(run):
+    if duty_state not in (StaffDutyStateName.OFF_SHIFT, StaffDutyStateName.BREAK_AVAILABLE):
+        return None
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_staff_recreation,
+        run_supports_manager_directed_work, run_supports_off_duty_cook_volunteer,
+    )
+    if duty_state == StaffDutyStateName.BREAK_AVAILABLE and not run_supports_manager_directed_work(run):
+        return None
+    if cook.location.code != "kitchen":
+        kitchen = run.locations.filter(code="kitchen").first()
+        if (not run_supports_first_hotel_staff_recreation(run) or kitchen is None
+                or shortest_route(run, cook.location_id, kitchen.pk)[0] is None):
+            return None
+    if (duty_state == StaffDutyStateName.OFF_SHIFT
+            and not run_supports_off_duty_cook_volunteer(run)):
         return None
     if not cook_work_orders(run, cook, StaffWorkCommitmentName.VOLUNTARY):
         return None
@@ -1343,6 +1385,12 @@ def _cook_work_options(run: Run, cook: Person,
     options = []
     for order in cook_work_orders(run, cook, commitment):
         order_key = f"v3-order:{order.pk}"
+        kitchen = run.locations.filter(code="kitchen").first()
+        return_seconds = 0
+        if cook.location_id != kitchen.pk:
+            route, return_seconds = shortest_route(run, cook.location_id, kitchen.pk)
+            if route is None:
+                continue
         options.append(StaffWorkOption(
             id=f"accept-v3-order-{order.pk}", kind="task",
             action=StaffWorkActionName.ACCEPT, task_id=order_key,
@@ -1351,7 +1399,7 @@ def _cook_work_options(run: Run, cook: Person,
             commitment=commitment, remaining_shift_seconds=remaining_shift,
             reason="A diner is seated and waiting for a meal.",
             label=f"Prepare the meal for {order.person.name}",
-            estimated_duration_seconds=run.meal_preparation_seconds,
+            estimated_duration_seconds=return_seconds + run.meal_preparation_seconds,
         ))
         if commitment == StaffWorkCommitmentName.VOLUNTARY:
             options.append(StaffWorkOption(
@@ -1426,11 +1474,66 @@ def next_cook_work_boundary(run: Run) -> int | None:
     return min(boundaries, default=None)
 
 
+def _staff_reading_options(run: Run, staff: Person):
+    """Build read choices from this staff owner's known, feasible declared places."""
+    from world.codex import ActivityName, IntentionName, SettingName
+    from world.v3.routing import shortest_route
+    from world.v3.recreation_pressure import effective_recreation
+    from world.v3.staff_recreation import staff_reading_places
+
+    options, evidence, place_codes = [], [], set()
+    connections = {(edge.origin.code, edge.destination.code): edge.travel_seconds
+                   for edge in run.connections.select_related("origin", "destination")}
+    for place, fact in staff_reading_places(run, staff, run.simulation_time):
+        route, travel_seconds = shortest_route(run, staff.location_id, place.pk)
+        if route is None:
+            continue
+        legs = [WaterRouteLeg(
+            origin_location_id=origin, destination_location_id=destination,
+            travel_seconds=connections[(origin, destination)],
+        ) for origin, destination in zip(route, route[1:])]
+        setting = (SettingName.STAFF_ONLY if place.code == "staffroom" else
+                   SettingName.QUIET_PUBLIC if place.code == "lobby" else
+                   SettingName.COMMUNAL)
+        options.append(DecisionOption(
+            id=f"reading:{place.code}", kind="recreation_reading",
+            target_location_id=place.code, origin_location_id=staff.location.code,
+            activity_code=ActivityName.READ.value,
+            intention_code=IntentionName.RECREATION, setting=setting,
+            reason=(f"Your recreation pressure {effective_recreation(staff.recreation, staff.recreation_growth_remainder):.3f} "
+                    f"has reached the leisure threshold. {place.name} offers reading."),
+            label=(f"Go to the {place.name.lower()} and read" if travel_seconds
+                   else f"Read in the {place.name.lower()}"),
+            estimated_duration_seconds=(travel_seconds
+                                        + ACTIVITY_DEFINITIONS[ActivityName.READ].duration_seconds),
+            travel_route=legs, route_duration_seconds=travel_seconds,
+            reading_place_evidence_id=fact.pk,
+            reading_place_event_sequence=fact.event.sequence,
+        ))
+        place_codes.add(place.code)
+        evidence.append(KnownEvidence(
+            subject_kind=fact.subject_kind, subject_id=fact.subject_code,
+            predicate=fact.predicate, value=fact.value, kind=fact.kind,
+            source=fact.source, learned_at=fact.learned_at,
+            effective_at=fact.effective_at,
+            source_event_sequence=fact.event.sequence,
+        ))
+    return options, evidence, place_codes
+
+
 def staff_personal_choice_due(staff: Person, at: int) -> bool:
     """Whether idle staff has an eligible personal pressure choice."""
     from world.v3.sleep import sleep_choice_due, sleep_route_available
 
     if staff.role != Person.Role.STAFF:
+        return False
+    from world.v3.staff_recreation import active_episode_for
+    if active_episode_for(staff) is not None:
+        return False
+    if V3CookReturnJourney.objects.filter(
+            run=staff.run, active_cook=staff,
+            status=V3CookReturnJourney.Status.TRAVELLING,
+    ).exists():
         return False
     if V3MealServiceWait.objects.filter(
             run=staff.run, person=staff,
@@ -1447,7 +1550,8 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
     meal_opportunity = _staff_meal_opportunity_available(staff.run, staff, at)
     sleep_due = sleep_choice_due(staff, at) and sleep_route_available(staff)
     water_due = bool(_water_options(staff.run, staff)[0])
-    if not (meal_due or meal_opportunity or sleep_due or water_due):
+    recreation_due = bool(_staff_reading_options(staff.run, staff)[0])
+    if not (meal_due or meal_opportunity or sleep_due or water_due or recreation_due):
         return False
     if V3SleepEpisode.objects.filter(
             run=staff.run, person=staff,
@@ -1507,10 +1611,13 @@ def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
             ).exists()):
         raise DecisionError("manager_offers_unavailable", "Manager is not available to contact staff")
     tasks = []
+    reserved_order_ids = V3CookReturnJourney.objects.filter(
+        run=run, status=V3CookReturnJourney.Status.TRAVELLING,
+    ).values("active_order_id")
     for order in V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.SEATED,
             person__location__code="restaurant",
-    ).select_related("person").order_by("arrival_order", "person__code"):
+    ).exclude(pk__in=reserved_order_ids).select_related("person").order_by("arrival_order", "person__code"):
         tasks.append((StaffWorkName.KITCHEN_PREPARATION, f"v3-order:{order.pk}", "kitchen", "Kitchen",
                       {"need": "A seated diner is waiting for meal preparation.",
                        "guest_name": order.person.name},
@@ -1564,16 +1671,6 @@ def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
                     recipient.staff_schedule_code, run.simulation_time,
                 )
                 cook_available = cook_work_commitment(run, recipient) is not None
-                if not cook_available and recipient_duty == StaffDutyStateName.BREAK_AVAILABLE:
-                    from world.scenarios.manifest import run_supports_manager_directed_work
-                    cook_available = (
-                        run_supports_manager_directed_work(run)
-                        and recipient.location.code == "kitchen"
-                        and not V3RestaurantOrder.objects.filter(
-                            run=run, cook=recipient,
-                            status=V3RestaurantOrder.Status.PREPARING,
-                        ).exists()
-                    )
                 if not cook_available:
                     continue
                 if (recipient_duty != StaffDutyStateName.ON_SHIFT
@@ -1606,6 +1703,14 @@ def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
             contacts[recipient.code] = StaffContactTarget(
                 id=recipient.code, name=recipient.name, job_code=StaffJobName(recipient.job_code),
             )
+            estimated_duration = definition.duration_seconds
+            if task_code == StaffWorkName.KITCHEN_PREPARATION and location_id == "kitchen":
+                kitchen = run.locations.get(code="kitchen")
+                if recipient.location_id != kitchen.pk:
+                    _, route_seconds = shortest_route(run, recipient.location_id, kitchen.pk)
+                    if route_seconds is None:
+                        continue
+                    estimated_duration += route_seconds
             options.append(V3StaffWorkOfferOption(
                 id=f"offer:{task_code.value}:{task_id}:{recipient.code}",
                 kind="v3_staff_work_offer", action="offer", task_code=task_code,
@@ -1614,7 +1719,7 @@ def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
                 target_job_code=StaffJobName(recipient.job_code),
                 target_location_id=location_id, target_location_name=location_name,
                 communicated_facts=facts, reason=facts["need"], label=label,
-                estimated_duration_seconds=definition.duration_seconds,
+                estimated_duration_seconds=estimated_duration,
             ))
             if len(options) >= 40:
                 break
@@ -1810,6 +1915,10 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
     recipient = offer.offered_to
     if staff_personal_choice_due(recipient, run.simulation_time):
         raise DecisionError("staff_personal_choice_due", "Resolve the recipient's personal choice first")
+    from world.v3.staff_recreation import active_episode_for, interruption_context
+    active_recreation = active_episode_for(recipient)
+    active_activity = (interruption_context(active_recreation, run.simulation_time)
+                       if active_recreation is not None else None)
     definition = STAFF_WORK_DEFINITIONS[StaffWorkName(offer.task_code)]
     if offer.task_code == StaffWorkName.RECEPTION_SERVICE.value:
         from world.scenarios.manifest import run_supports_off_duty_reception_volunteer
@@ -1863,7 +1972,8 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
     options = []
     if commitment is not None:
         options.append(V3StaffWorkOfferOption(
-            id=f"accept:{offer.code}", action="accept", commitment=commitment, **common,
+            id=f"accept:{offer.code}", action="accept", commitment=commitment,
+            interrupts_activity=active_activity, **common,
         ))
     options.append(V3StaffWorkOfferOption(
         id=f"decline:{offer.code}", action="decline", commitment=None, **common,
@@ -1876,7 +1986,10 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
             candidate_ids=[option.id for option in options],
             candidate_intentions={option.id: intention.value for option in options},
         ),
-        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        simulation_time=run.simulation_time, terms=TERMS,
+        person=state.model_copy(update={
+            "activity_id": active_activity.activity_id if active_activity else None,
+        }),
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
@@ -1884,6 +1997,7 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
         trait_definitions=TRAIT_DEFINITIONS, condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
         activity_definitions=ACTIVITY_DEFINITIONS,
+        active_activity=active_activity,
         staff_work_definitions={StaffWorkName(offer.task_code): definition},
         known_evidence=[], options=options,
     )
@@ -1906,16 +2020,6 @@ def _start_offered_v3_task(run, offer, recipient, choice, commitment):
             person__location__code="restaurant",
         ).first()
         valid_commitment = cook_work_commitment(run, recipient)
-        if valid_commitment is None and commitment == StaffWorkCommitmentName.VOLUNTARY:
-            from world.scenarios.manifest import run_supports_manager_directed_work
-            _, duty, _ = staff_duty_context(recipient.staff_schedule_code, run.simulation_time)
-            if (duty == StaffDutyStateName.BREAK_AVAILABLE
-                    and run_supports_manager_directed_work(run)
-                    and recipient.location.code == "kitchen"
-                    and not V3CookWorkDeferral.objects.filter(
-                        order=order, cook=recipient,
-                    ).exists()):
-                valid_commitment = StaffWorkCommitmentName.VOLUNTARY
         if (order is None or valid_commitment != commitment
                 or V3RestaurantOrder.objects.filter(
                     run=run, cook=recipient,
@@ -1923,7 +2027,7 @@ def _start_offered_v3_task(run, offer, recipient, choice, commitment):
                 ).exists()
                 or order not in cook_work_orders(run, recipient, commitment)):
             return False
-        start_preparation(
+        accept_kitchen_work(
             order.pk, recipient.pk, run.simulation_time, run.meal_preparation_seconds,
             choice_request_id=choice.pk, commitment=commitment,
         )
@@ -2013,6 +2117,12 @@ def apply_staff_work_offer_response(choice_id: int, *, owner_id=None,
                 unavailable = not _start_offered_v3_task(run, offer, recipient, choice, commitment)
             except (ValueError, TypeError):
                 unavailable = True
+            if not unavailable:
+                from world.v3.staff_recreation import interrupt_staff_recreation_for_work
+                interrupt_staff_recreation_for_work(
+                    run, recipient, choice, task_code=offer.task_code,
+                    task_id=offer.task_id,
+                )
     elif selected.action != StaffTaskOfferActionName.DECLINE:
         raise DecisionError("invalid_work_offer_response", "Unsupported response to manager work offer")
     status = (V3StaffWorkOffer.Status.UNAVAILABLE if unavailable else
@@ -2067,8 +2177,8 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
     cook = Person.objects.select_related("location").filter(
         pk=cook_id, run=run, role=Person.Role.STAFF, job_code=StaffJobName.COOK.value,
     ).first()
-    if cook is None or cook.location.code != "kitchen":
-        raise DecisionError("cook_unavailable", "The cook is not available at the kitchen")
+    if cook is None:
+        raise DecisionError("cook_unavailable", "The cook is unavailable")
     if run.v3_meal_service_waits.filter(
             person=cook,
             status__in=(V3MealServiceWait.Status.TRAVELLING,
@@ -2116,6 +2226,14 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
     )
     options = [option.model_dump(mode="json")
                for option in _cook_work_options(run, cook, commitment)]
+    from world.v3.staff_recreation import active_episode_for, interruption_context
+    active_recreation = active_episode_for(cook)
+    active_activity = (interruption_context(active_recreation, run.simulation_time)
+                       if active_recreation is not None else None)
+    for option in options:
+        if option.get("action") == StaffWorkActionName.ACCEPT.value:
+            option["interrupts_activity"] = (active_activity.model_dump(mode="json")
+                                               if active_activity else None)
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
@@ -2123,7 +2241,10 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
             candidate_ids=[option["id"] for option in options],
             candidate_intentions={option["id"]: IntentionName.DO_WORK.value for option in options},
         ),
-        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        simulation_time=run.simulation_time, terms=TERMS,
+        person=state.model_copy(update={
+            "activity_id": active_activity.activity_id if active_activity else None,
+        }),
         meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
@@ -2133,6 +2254,7 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions=INTENTION_DEFINITIONS,
         activity_definitions=ACTIVITY_DEFINITIONS,
+        active_activity=active_activity,
         setting_definitions=SETTING_DEFINITIONS,
         staff_work_definitions={
             StaffWorkName.KITCHEN_PREPARATION: STAFF_WORK_DEFINITIONS[
@@ -2191,6 +2313,10 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
                 for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
         pressure_deferrals=housekeeper.pressure_deferrals,
     )
+    from world.v3.staff_recreation import active_episode_for, interruption_context
+    active_recreation = active_episode_for(housekeeper)
+    active_activity = (interruption_context(active_recreation, run.simulation_time)
+                       if active_recreation is not None else None)
     options = [StaffWorkOption(
         id="accept-v3-room-cleaning", kind="task", action=StaffWorkActionName.ACCEPT,
         task_id="v3-category:guest_room_cleaning",
@@ -2202,6 +2328,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
                 "current position."),
         label="Clean guest rooms", estimated_duration_seconds=run.v3_configuration[
             "effective_settings"]["room_cleaning_seconds"],
+        interrupts_activity=active_activity,
     )]
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
@@ -2210,7 +2337,10 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
             candidate_ids=[option.id for option in options],
             candidate_intentions={option.id: IntentionName.DO_WORK.value for option in options},
         ),
-        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        simulation_time=run.simulation_time, terms=TERMS,
+        person=state.model_copy(update={
+            "activity_id": active_activity.activity_id if active_activity else None,
+        }),
         meal_service_windows={},
         meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
@@ -2220,6 +2350,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
         condition_definitions=CONDITION_DEFINITIONS,
         intention_definitions=INTENTION_DEFINITIONS,
         activity_definitions=ACTIVITY_DEFINITIONS,
+        active_activity=active_activity,
         staff_work_definitions={StaffWorkName.GUEST_ROOM_CLEANING:
             STAFF_WORK_DEFINITIONS[StaffWorkName.GUEST_ROOM_CLEANING]},
         known_evidence=[], options=options,
@@ -2247,6 +2378,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
     fatigue_due = (sleep_choice_due(staff, run.simulation_time)
                    and sleep_route_available(staff))
     water_options, water_evidence, water_source_codes = _water_options(run, staff)
+    reading_options, reading_evidence, reading_place_codes = _staff_reading_options(run, staff)
     destination = sleep_location_for(staff) if fatigue_due else None
     schedule, duty_state, remaining_shift = staff_duty_context(
         staff.staff_schedule_code, run.simulation_time,
@@ -2267,7 +2399,8 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         gender=staff.gender,
         conditions=staff.conditions, location_id=staff.location.code,
         known_location_codes=sorted(set(staff.known_location_codes + [staff.location.code]
-                                        + list(water_source_codes))),
+                                        + list(water_source_codes)
+                                        + list(reading_place_codes))),
         needs={"hunger": float(effective_hunger(staff.hunger, staff.hunger_growth_remainder)),
                "thirst": float(staff.thirst),
                "fatigue": float(effective_fatigue(staff.fatigue,
@@ -2278,11 +2411,14 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
             (PressureName.HUNGER, staff.hunger_tolerance),
             (PressureName.FATIGUE, staff.fatigue_tolerance),
             (PressureName.THIRST, tolerance_for(staff) if staff.thirst_growth_per_hour is not None else None),
+            (PressureName.RECREATION, PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at
+             if staff.recreation_growth_per_hour is not None else None),
         ) if value is not None},
         pressure_growth_per_hour={key: float(value) for key, value in (
             (PressureName.HUNGER, staff.hunger_growth_per_hour),
             (PressureName.FATIGUE, staff.fatigue_growth_per_hour),
             (PressureName.THIRST, staff.thirst_growth_per_hour),
+            (PressureName.RECREATION, staff.recreation_growth_per_hour),
         ) if value is not None},
         traits={trait.value: float(staff.traits.get(trait.value, 0.5))
                 for trait in TRAIT_DEFINITIONS
@@ -2303,6 +2439,28 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         settings[setting] = SETTING_DEFINITIONS[setting]
         intentions[option.intention_code] = INTENTION_DEFINITIONS[option.intention_code]
         candidate_intentions[option.id] = option.intention_code.value
+    if reading_options:
+        options.extend(reading_options)
+        activities[ActivityName.READ] = ACTIVITY_DEFINITIONS[ActivityName.READ]
+        intentions[IntentionName.RECREATION] = INTENTION_DEFINITIONS[IntentionName.RECREATION]
+        candidate_intentions.update({option.id: IntentionName.RECREATION.value
+                                     for option in reading_options})
+        settings.update({SettingName(option.setting): SETTING_DEFINITIONS[SettingName(option.setting)]
+                         for option in reading_options})
+        recreation_state = (staff.pressure_deferrals or {}).get("recreation", {})
+        recreation_interval = pressure_deferral_review_interval(
+            int(recreation_state.get("repeat_count", 0)),
+        )
+        defer_recreation = PressureDeferralOption(
+            id="defer:recreation", kind="pressure_deferral",
+            pressure=PressureName.RECREATION,
+            review_at=run.simulation_time + recreation_interval,
+            review_interval_seconds=recreation_interval,
+            reason="You can stay where you are and reconsider reading after a short interval.",
+            label="Wait and reconsider reading later",
+        )
+        options.append(defer_recreation)
+        candidate_intentions[defer_recreation.id] = IntentionName.RECREATION.value
     if meal_due or meal_opportunity:
         meal = _meal_service_choice(
             run, staff, meal_due, opportunity=meal_opportunity,
@@ -2454,7 +2612,8 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         activity_definitions=activities,
         setting_definitions=settings,
         staff_work_definitions=staff_work_definitions,
-        known_evidence=[*water_evidence, *_relevant_meal_schedule_evidence(run, staff, options)],
+        known_evidence=[*water_evidence, *reading_evidence,
+                        *_relevant_meal_schedule_evidence(run, staff, options)],
         options=options,
     )
     return freeze_choice(run.pk, staff.pk, packet.model_dump(mode="json"),
@@ -2542,6 +2701,10 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
                    else StaffWorkStatusName.AVAILABLE)
     action = (StaffWorkActionName.RESUME if pending.status == V3GuestCheckIn.Status.PAUSED
               else StaffWorkActionName.ACCEPT)
+    from world.v3.staff_recreation import active_episode_for, interruption_context
+    active_recreation = active_episode_for(receptionist)
+    active_activity = (interruption_context(active_recreation, run.simulation_time)
+                       if active_recreation is not None else None)
     work_options = [
             StaffWorkOption(
                 id=f"{'resume' if action == StaffWorkActionName.RESUME else 'accept'}-checkin:{pending.pk}",
@@ -2554,6 +2717,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
                 reason="An arriving guest is waiting for check-in. Their room remains private to the engine until you complete and communicate the assignment.",
                 label=f"{'Resume' if action == StaffWorkActionName.RESUME else 'Accept'} check-in for {pending.guest.name}",
                 estimated_duration_seconds=pending.remaining_service_seconds,
+                interrupts_activity=active_activity,
             ),
     ]
     if pending.status == V3GuestCheckIn.Status.WAITING:
@@ -2606,13 +2770,17 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
             candidate_ids=[option.id for option in work_options],
             candidate_intentions={option.id: intention.value for option in work_options},
         ),
-        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        simulation_time=run.simulation_time, terms=TERMS,
+        person=state.model_copy(update={
+            "activity_id": active_activity.activity_id if active_activity else None,
+        }),
         meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=pressure_definitions_for_person(receptionist),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
         intention_definitions={intention: INTENTION_DEFINITIONS[intention]},
         activity_definitions=ACTIVITY_DEFINITIONS, setting_definitions=SETTING_DEFINITIONS,
+        active_activity=active_activity,
         staff_work_definitions={StaffWorkName.RECEPTION_SERVICE:
                                 reception_work_definition},
         known_evidence=[], options=work_options,
@@ -3638,22 +3806,32 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                                    else sleep_choice_due(person, run.simulation_time)
                                    and sleep_route_available(person))
                 if pressure == PressureName.RECREATION:
-                    from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
                     from world.v3.recreation_pressure import effective_recreation
                     deferral = (person.pressure_deferrals or {}).get("recreation", {})
-                    pressure_is_due = (
-                        run_supports_first_hotel_guest_tv_recreation(run)
-                        and effective_recreation(
-                            person.recreation, person.recreation_growth_remainder,
-                        ) >= Decimal(str(
-                            PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
-                        ))
-                        and (deferral.get("review_at") is None
-                             or deferral["review_at"] <= run.simulation_time)
-                    )
+                    if person.role == Person.Role.STAFF:
+                        from world.scenarios.manifest import run_supports_first_hotel_staff_recreation
+                        from world.v3.staff_recreation import staff_reading_places
+
+                        pressure_is_due = (
+                            run_supports_first_hotel_staff_recreation(run)
+                            and bool(staff_reading_places(run, person, run.simulation_time))
+                        )
+                    else:
+                        from world.scenarios.manifest import run_supports_first_hotel_guest_tv_recreation
+
+                        pressure_is_due = (
+                            run_supports_first_hotel_guest_tv_recreation(run)
+                            and effective_recreation(
+                                person.recreation, person.recreation_growth_remainder,
+                            ) >= Decimal(str(
+                                PRESSURE_DEFINITIONS[PressureName.RECREATION].offers_at,
+                            ))
+                            and (deferral.get("review_at") is None
+                                 or deferral["review_at"] <= run.simulation_time)
+                        )
                 if not pressure_is_due:
                     raise DecisionError("guest_choice_unavailable",
-                                        f"Guest {pressure.value} is below their tolerance")
+                                        f"Person {pressure.value} is below their threshold")
                 state = dict(person.pressure_deferrals or {})
                 previous = state.get(pressure.value, {})
                 state[pressure.value] = {
@@ -3699,7 +3877,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if selected.service_window is not None:
                     _validate_meal_opportunity(run, diner, selected.service_window)
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:
@@ -4117,6 +4295,11 @@ def apply_receptionist_checkin_choice(choice_id: int, *, owner_id=None,
                         run, receptionist, checkin, run.simulation_time,
                         commitment=V3GuestCheckIn.ServiceCommitment(selected.commitment),
                     )
+                    from world.v3.staff_recreation import interrupt_staff_recreation_for_work
+                    interrupt_staff_recreation_for_work(
+                        run, receptionist, choice, task_code=selected.task_code.value,
+                        task_id=selected.task_id,
+                    )
                 except ValueError:
                     choice.status = V3ChoiceRequest.Status.STALE
                     choice.save(update_fields=["status"])
@@ -4166,6 +4349,7 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
     stale = False
     order = None
     result = None
+    journey = None
     with transaction.atomic():
         choice = V3ChoiceRequest.objects.select_related("person", "run").get(pk=choice_id)
         run = Run.objects.select_for_update().get(pk=choice.run_id)
@@ -4238,10 +4422,15 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                                  "commitment": selected.commitment.value},
                     )
                 else:
-                    order = start_preparation(
+                    order, journey = accept_kitchen_work(
                         order.pk, cook.pk, run.simulation_time,
                         run.meal_preparation_seconds, choice_request_id=choice.pk,
                         commitment=selected.commitment,
+                    )
+                    from world.v3.staff_recreation import interrupt_staff_recreation_for_work
+                    interrupt_staff_recreation_for_work(
+                        run, cook, choice, task_code=selected.task_code.value,
+                        task_id=selected.task_id,
                     )
                 from world.v3.beliefs import persist_applied_scene_beliefs
                 persist_applied_scene_beliefs(choice)
@@ -4255,8 +4444,11 @@ def apply_cook_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                     "decision_state_version": run.decision_state_version,
                     "simulation_time": run.simulation_time,
                     "applied_choice_id": choice.pk,
-                    "prepared_order_id": None if deferred else order.pk,
-                    "preparation_due_at": None if deferred else order.preparation_due_at,
+                    "prepared_order_id": None if deferred or journey else order.pk,
+                    "preparation_due_at": (None if deferred or journey
+                                           else order.preparation_due_at),
+                    "cook_return_journey_id": journey.pk if journey else None,
+                    "cook_return_due_at": journey.arrival_due_at if journey else None,
                     "deferred": deferred,
                     "order_status": order.status,
                 }
@@ -4317,6 +4509,11 @@ def apply_housekeeper_choice(choice_id: int, *, owner_id=None, fencing_generatio
                              "room_code": task.room.code,
                              "arrived_at": visit.arrived_at,
                              "choice_request_id": choice.pk},
+                )
+                from world.v3.staff_recreation import interrupt_staff_recreation_for_work
+                interrupt_staff_recreation_for_work(
+                    run, choice.person, choice, task_code=option.task_code.value,
+                    task_id=f"v3-room-obligation:{task.pk}",
                 )
                 from world.v3.beliefs import persist_applied_scene_beliefs
                 persist_applied_scene_beliefs(choice)

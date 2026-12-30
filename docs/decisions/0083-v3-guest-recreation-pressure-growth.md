@@ -4,7 +4,7 @@
 - Date: 2026-12-29
 - Supersedes: None
 - Amends: [ADR-0060](0060-v3-durable-run-runtime-and-guest-pressure.md) and [ADR-0081](0081-v3-guest-in-room-tv-recreation.md)
-- Amended by: [ADR-0084](0084-v3-voluntary-guest-reading.md)
+- Amended by: [ADR-0084](0084-v3-voluntary-guest-reading.md) and [ADR-0091](0091-v3-staff-boredom-and-voluntary-reading.md)
 
 ## Context
 

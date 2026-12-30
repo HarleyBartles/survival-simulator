@@ -92,22 +92,52 @@ def next_guest_recreation_boundary(person, at: int) -> int | None:
 
 
 def sync_person_recreation_timers(runtime, run) -> None:
-    """Project due guest pressure or deferral review into the Run runtime."""
-    from world.models import Person, V3SleepEpisode
-    from world.scenarios.manifest import run_supports_first_hotel_guest_recreation_growth
+    """Project due supported pressure and deferral reviews into the Run runtime."""
+    from world.models import (
+        Person, V3CookReturnJourney, V3GuestCheckIn, V3HousekeepingVisit,
+        V3RestaurantOrder, V3SleepEpisode,
+    )
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_guest_recreation_growth,
+        run_supports_first_hotel_staff_recreation,
+    )
 
-    if not run_supports_first_hotel_guest_recreation_growth(run):
+    if not (run_supports_first_hotel_guest_recreation_growth(run)
+            or run_supports_first_hotel_staff_recreation(run)):
         runtime.replace_person_recreation_timers({})
         return
     sleeping = set(V3SleepEpisode.objects.filter(
         run=run, status=V3SleepEpisode.Status.SLEEPING,
     ).values_list("person_id", flat=True))
+    working = set(V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.PREPARING,
+        cook__isnull=False,
+    ).values_list("cook_id", flat=True))
+    working.update(V3CookReturnJourney.objects.filter(
+        run=run, status=V3CookReturnJourney.Status.TRAVELLING,
+    ).values_list("cook_id", flat=True))
+    working.update(V3GuestCheckIn.objects.filter(
+        run=run, status__in=(V3GuestCheckIn.Status.TRAVELLING,
+                            V3GuestCheckIn.Status.SERVICING),
+        receptionist__isnull=False,
+    ).values_list("receptionist_id", flat=True))
+    working.update(V3HousekeepingVisit.objects.filter(
+        run=run, status__in=(V3HousekeepingVisit.Status.TRAVELLING,
+                            V3HousekeepingVisit.Status.ACCESS_PENDING,
+                            V3HousekeepingVisit.Status.ENTRY_PERMISSION_PENDING,
+                            V3HousekeepingVisit.Status.CLEANING,
+                            V3HousekeepingVisit.Status.EXITING,
+                            V3HousekeepingVisit.Status.DND_EXITING),
+    ).values_list("housekeeper_id", flat=True))
     timers = {}
     for person in run.people.filter(
-            role=Person.Role.GUEST,
+            role__in=(Person.Role.GUEST, Person.Role.STAFF),
             recreation_growth_per_hour__isnull=False,
     ).order_by("code"):
-        if person.pk in sleeping:
+        if (person.pk in sleeping
+                or person.role == Person.Role.STAFF
+                and (not run_supports_first_hotel_staff_recreation(run)
+                     or person.pk in working)):
             continue
         due_at = next_guest_recreation_boundary(person, run.simulation_time)
         if due_at is not None and due_at > run.simulation_time:

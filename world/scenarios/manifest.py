@@ -59,7 +59,7 @@ def run_supports_first_hotel_hydration(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"})
+            and manifest["definition_version"] in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"})
 
 
 def run_supports_first_hotel_personal_thirst_profile(run) -> bool:
@@ -85,7 +85,7 @@ def run_supports_first_hotel_checkin(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"})
+            and manifest["definition_version"] in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"})
 
 
 def run_supports_first_hotel_meal_windows(run) -> bool:
@@ -94,7 +94,7 @@ def run_supports_first_hotel_meal_windows(run) -> bool:
     if manifest is None or run.execution_version != "v3":
         return False
     return (manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-            and manifest["definition_version"] in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"})
+            and manifest["definition_version"] in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"})
 
 
 def run_supports_first_hotel_guest_meal_opportunities(run) -> bool:
@@ -112,7 +112,9 @@ def run_supports_first_hotel_guest_meal_opportunities(run) -> bool:
              or (manifest["definition_version"] == "18"
                  and run.bootstrap_ruleset == "v3.declared_hotel.v16")
              or (manifest["definition_version"] == "19"
-                 and run.bootstrap_ruleset == "v3.declared_hotel.v17"))
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v17")
+             or (manifest["definition_version"] == "20"
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v18"))
     )
 
 
@@ -129,7 +131,9 @@ def run_supports_first_hotel_public_guest_meal_origins(run) -> bool:
              or (manifest["definition_version"] == "18"
                  and run.bootstrap_ruleset == "v3.declared_hotel.v16")
              or (manifest["definition_version"] == "19"
-                 and run.bootstrap_ruleset == "v3.declared_hotel.v17"))
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v17")
+             or (manifest["definition_version"] == "20"
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v18"))
     )
 
 
@@ -144,18 +148,33 @@ def run_supports_first_hotel_staff_meal_opportunities(run) -> bool:
              or (manifest["definition_version"] == "18"
                  and run.bootstrap_ruleset == "v3.declared_hotel.v16")
              or (manifest["definition_version"] == "19"
-                 and run.bootstrap_ruleset == "v3.declared_hotel.v17"))
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v17")
+             or (manifest["definition_version"] == "20"
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v18"))
     )
 
 
 def run_supports_first_hotel_staff_names(run) -> bool:
-    """Enable generated staff display names only for definition 19/ruleset v17."""
+    """Enable generated staff display names from definition 19 onward."""
     manifest = scenario_manifest_payload(run)
     return bool(
         manifest is not None and run.execution_version == "v3"
         and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
-        and manifest["definition_version"] == "19"
-        and run.bootstrap_ruleset == "v3.declared_hotel.v17"
+        and ((manifest["definition_version"] == "19"
+              and run.bootstrap_ruleset == "v3.declared_hotel.v17")
+             or (manifest["definition_version"] == "20"
+                 and run.bootstrap_ruleset == "v3.declared_hotel.v18"))
+    )
+
+
+def run_supports_first_hotel_staff_recreation(run) -> bool:
+    """Enable staff boredom and role-aware reading only for definition 20."""
+    manifest = scenario_manifest_payload(run)
+    return bool(
+        manifest is not None and run.execution_version == "v3"
+        and manifest["scenario_code"] == ScenarioName.FIRST_HOTEL.value
+        and manifest["definition_version"] == "20"
+        and run.bootstrap_ruleset == "v3.declared_hotel.v18"
     )
 
 
@@ -267,7 +286,8 @@ def run_supports_off_duty_cook_volunteer(run) -> bool:
                                           "v3.declared_hotel.v10", "v3.declared_hotel.v11",
                                           "v3.declared_hotel.v12", "v3.declared_hotel.v13",
                                           "v3.declared_hotel.v14", "v3.declared_hotel.v15",
-                                          "v3.declared_hotel.v16", "v3.declared_hotel.v17"})
+                                          "v3.declared_hotel.v16", "v3.declared_hotel.v17",
+                                          "v3.declared_hotel.v18"})
 
 
 def run_supports_v3_housekeeping_key_entry(run) -> bool:

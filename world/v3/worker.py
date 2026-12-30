@@ -3,7 +3,7 @@
 from world.decision import DecisionError
 from world.models import (
     Person, Run, RunCommand, V3ChoiceRequest, V3GuestCheckIn, V3RecreationEpisode,
-    V3HousekeepingVisit, V3MealServiceWait, V3RestaurantOrder,
+    V3HousekeepingVisit, V3MealServiceWait, V3RestaurantOrder, V3CookReturnJourney,
 )
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.persistence import runtime_from_sql_snapshot
@@ -118,6 +118,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).first()
     if eating_due is not None:
         next_due = min([due for due in (next_due, eating_due) if due is not None])
+    cook_return_due = V3CookReturnJourney.objects.filter(
+        run=run, status=V3CookReturnJourney.Status.TRAVELLING,
+        arrival_due_at__gte=run.simulation_time,
+    ).order_by("arrival_due_at", "pk").values_list("arrival_due_at", flat=True).first()
+    if cook_return_due is not None:
+        next_due = min([due for due in (next_due, cook_return_due) if due is not None])
     arrival_due = V3RestaurantOrder.objects.filter(
         run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
                             V3RestaurantOrder.Status.RETURNING),
