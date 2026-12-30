@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-23
 - Supersedes: None
-- Amends: [ADR-0067](0067-v3-off-shift-staff-sleep.md); amended by [ADR-0070](0070-v3-decision-scoped-supervisor-context.md)
+- Amends: [ADR-0067](0067-v3-off-shift-staff-sleep.md); amended by [ADR-0070](0070-v3-decision-scoped-supervisor-context.md) and [ADR-0088](0088-v3-staff-pre-hunger-meal-opportunities.md)
 
 ## Context
 
