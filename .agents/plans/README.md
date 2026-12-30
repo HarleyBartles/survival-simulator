@@ -16,9 +16,11 @@ Use the [retirement playbook](../playbooks/collaboration/retire-completed-planni
 
 ### Completing slice
 
-1. Verify the outcome against merged code, tests, and the accepted decision record.
-2. Promote durable product or architecture decisions to `docs/` or an accepted ADR; promote reusable research and measurement findings to `.agents/research/`; update the single master roadmap only when its sequence, dependency, or future-work disposition changed.
-3. Keep the plan tracked through the completing PR and confirm that the merged base contains the plan and promoted durable content. Do not remove it from the completing branch, including when the PR is squash-merged.
+1. Verify the outcome against the implementation, tests, and accepted decision record in the completing PR.
+2. When a plan uses checkboxes, update its implementation and applicable validation items in the completing PR to reflect only work already done and supported by evidence. Keep unresolved or conditional scope open and explicit; do not imply that a broader plan is complete when the PR delivers only part of it.
+3. Do not use plan checkboxes for future PR lifecycle events such as final exact-head review, hosted checks, or merge. Those remain PR gates recorded in GitHub; never check them off before they happen, and do not create a follow-up PR solely to record them or close delivered work.
+4. Promote durable product or architecture decisions to `docs/` or an accepted ADR; promote reusable research and measurement findings to `.agents/research/`; update the single master roadmap only when its sequence, dependency, or future-work disposition changed.
+5. Keep the plan tracked through the completing PR and confirm that the merged base contains the plan and promoted durable content. Do not remove it from the completing branch, including when the PR is squash-merged. Eligible retirement remains a later successor-slice decision under the custody steps below.
 
 ### Successor slice
 
