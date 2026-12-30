@@ -4,7 +4,7 @@
 - Date: 2026-12-18
 - Supersedes: None
 - Amends: [ADR-0003](0003-record-runs-for-replay-and-intervention.md), [ADR-0018](0018-typed-codex-catalog.md), and [ADR-0051](0051-first-class-sandbox-settings.md)
-- Amended by: [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md), [ADR-0086](0086-v3-guest-meal-opportunities.md), and [ADR-0087](0087-v3-public-origin-guest-meal-journeys.md)
+- Amended by: [ADR-0085](0085-v3-seeded-thirst-profile-and-meal-hydration.md), [ADR-0086](0086-v3-guest-meal-opportunities.md), [ADR-0087](0087-v3-public-origin-guest-meal-journeys.md), and [ADR-0088](0088-v3-staff-pre-hunger-meal-opportunities.md)
 
 ## Context
 

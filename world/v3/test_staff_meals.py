@@ -21,6 +21,7 @@ class VoluntaryCookChoiceTests(TestCase):
 
         self.run = create_run(
             HotelStart("first_hotel", 20 * 3600, 1, 4, 1), HotelSettings(seed=6190),
+            scenario_definition_version="16",
         )
         self.run.people.update(hunger=0, fatigue=0, thirst=0)
         self.run.people.filter(job_code="cook").update(staff_schedule_code="day_cook_early")
@@ -838,7 +839,7 @@ class StaffMealEligibilityTests(TestCase):
 
         choice = freeze_ready_meal_choice(run.pk, cook.pk)
 
-        self.assertEqual(choice.packet["contract_version"], 52)
+        self.assertEqual(choice.packet["contract_version"], 53)
         self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
         historical = dict(choice.packet, contract_version=47)
         historical["person"]["staff_profile"]["reports_to"] = {

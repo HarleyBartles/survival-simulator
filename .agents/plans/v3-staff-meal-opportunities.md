@@ -37,14 +37,15 @@
 - Modify: `world/scenarios/manifest.py`
 - Modify: `world/v3/worker.py`
 - Modify: `world/v3/choices.py`
+- Modify: `world/codex.py`
 
-- [ ] Write tests for definition 17/ruleset v15 seeding meal hours to each staff owner, definition 16 retaining receptionist-only staff knowledge, and a staff packet containing only its owner's meal schedule.
-- [ ] Write tests for a below-tolerance staff member at an eligible break/off-shift boundary during a known open service window, and the absence of an opportunity on shift, during active work or when service is closed.
-- [ ] Run those tests before implementation and confirm they fail because v17 and the opportunity boundary do not exist.
-- [ ] Add definition 17/ruleset v15 and a scenario-support predicate; keep definition 16 behavior unchanged.
-- [ ] Seed owner-scoped schedule evidence for all staff only for definition 17; expose that staff member's saved meal windows and relevant schedule evidence in their frozen packet.
-- [ ] Add a durable per-person/per-window staff opportunity check and the next eligible break-start/shift-end boundary to the existing worker boundary selection.
-- [ ] Run the focused test module and confirm pass.
+- [x] Write tests for definition 17/ruleset v15 seeding meal hours to each staff owner, definition 16 retaining receptionist-only staff knowledge, and a staff packet containing only its owner's meal schedule.
+- [x] Write tests for a below-tolerance staff member at an eligible break/off-shift boundary during a known open service window, and the absence of an opportunity on shift, during active work or when service is closed.
+- [x] Run those tests before implementation and confirm they fail because v17 and the opportunity boundary do not exist.
+- [x] Add definition 17/ruleset v15, scenario-support predicates, and the staff meal packet contract version; keep definition 16 behavior unchanged.
+- [x] Seed owner-scoped schedule evidence for all staff only for definition 17; expose that staff member's saved meal windows and relevant schedule evidence in their frozen packet.
+- [x] Add a durable per-person/per-window staff opportunity check and the next eligible break-start/shift-end boundary to the existing worker boundary selection.
+- [x] Run the focused test module and confirm pass.
 
 ### Task 2: Add voluntary meal selection, decline and acceptance validation
 
@@ -53,11 +54,11 @@
 - Modify: `world/codex.py`
 - Test: `world/v3/test_staff_meal_opportunities.py`
 
-- [ ] Test a pre-hunger packet with a standard meal and typed pass option, and verify selecting another intention or passing suppresses another offer in that service window after SQL reconstruction.
-- [ ] Test offer invalidation after service closes or staff eligibility changes; test current route validation blocks an unreachable restaurant.
-- [ ] Add the staff-only opportunity path at existing eligible personal decision boundaries, without adding a hunger deferral before hunger is due.
-- [ ] Reuse the shared typed meal pass outcome while validating staff role, schedule knowledge, eligible duty, open service window and unchanged restaurant journey prerequisites.
-- [ ] Run staff meal, guest meal, meal-window and worker-recovery tests.
+- [x] Test a pre-hunger packet with a standard meal and typed pass option, and verify selecting another intention or passing suppresses another offer in that service window after SQL reconstruction.
+- [x] Test offer invalidation after service closes or staff eligibility changes; test current route validation blocks an unreachable restaurant.
+- [x] Add the staff-only opportunity path at existing eligible personal decision boundaries, without adding a hunger deferral before hunger is due.
+- [x] Reuse the shared typed meal pass outcome while validating staff role, schedule knowledge, eligible duty, open service window and unchanged restaurant journey prerequisites.
+- [x] Run staff meal, guest meal, meal-window and worker-recovery tests.
 
 ### Task 3: Record the durable decision and verify integration
 
@@ -70,8 +71,8 @@
 - Modify: `world/v3/tests.py`
 - Modify: `world/runs/tests/test_run_configuration_api.py`
 
-- [ ] Update current scenario defaults and creation validation to definition 17/ruleset v15; retain explicit creation support and behavior for prior definitions.
-- [ ] Run meaningful focused Django tests and required project validation.
+- [x] Update current scenario defaults and creation validation to definition 17/ruleset v15; retain explicit creation support and behavior for prior definitions.
+- [x] Run meaningful focused Django tests and required project validation.
 - [ ] Complete fresh exact-head independent review, resolve findings, and repeat review after any fixes.
 - [ ] Open the PR and merge only after exact-head hosted checks are green; fast-forward the main checkout.
 - [ ] Verify no disposable Run or resource remains from this work.
