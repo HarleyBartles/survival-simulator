@@ -45,6 +45,6 @@
 ## Validation commands
 
 - Caller search: `rg -n "profile_longitudinal_run|profile-longitudinal-run" .`
-- V3 tests: `python tools/run.py worktree-python -- manage.py test world.v3 --keepdb`
-- Historical reads: `python tools/run.py worktree-python -- manage.py test world.runs.tests world.history.tests world.scenarios.tests --keepdb`
+- V3 tests: `python tools/run.py worktree-python -- manage.py test world.v3`
+- Historical reads: `python tools/run.py worktree-python -- manage.py test world.runs.tests world.history.tests world.scenarios.tests`
 - Schema: `python tools/run.py worktree-python -- manage.py check` and `python tools/run.py worktree-python -- manage.py makemigrations --check --dry-run`

@@ -164,6 +164,126 @@ def test_primary_checkout_environment_uses_existing_env_and_compose_identity(
     assert "DB_PASSWORD" not in values
 
 
+def test_primary_database_runtime_verifies_exact_healthy_container_and_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "survival-simulator"
+    root.mkdir()
+    (root / ".env").write_text(
+        "DB_NAME=survival_simulator_local\nDB_PORT=33337\nDB_USER=simulator\nDB_PASSWORD=private\n",
+        encoding="utf-8",
+    )
+    compose_path = root / "compose.yaml"
+    compose_path.write_text("services: {db: {image: mysql:8.4}}\n", encoding="utf-8")
+    labels = {
+        "com.docker.compose.project": "survival-simulator",
+        "com.docker.compose.service": "db",
+        "com.docker.compose.project.working_dir": str(root.resolve()),
+        "com.docker.compose.project.config_files": str(compose_path.resolve()),
+    }
+    inspect_output = "|".join(
+        (
+            json.dumps(labels),
+            "running",
+            "healthy",
+            json.dumps({"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "33337"}]}),
+        )
+    )
+
+    def fake_run(args, cwd, **kwargs):
+        if "ps" in args:
+            return CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "ID": "container-id",
+                        "Service": "db",
+                        "State": "running",
+                        "Health": "healthy",
+                        "Publishers": [{
+                            "URL": "127.0.0.1",
+                            "TargetPort": 3306,
+                            "PublishedPort": 33337,
+                            "Protocol": "tcp",
+                        }],
+                    }
+                ),
+                stderr="",
+            )
+        return CompletedProcess(args=[], returncode=0, stdout=inspect_output, stderr="")
+
+    monkeypatch.setattr(lifecycle, "_run", fake_run)
+
+    lifecycle.verify_primary_checkout_database_runtime(
+        root,
+        expected_project_name="survival-simulator",
+        expected_database_port=33337,
+    )
+
+
+def test_primary_database_runtime_rejects_a_sibling_container_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "survival-simulator"
+    root.mkdir()
+    (root / ".env").write_text(
+        "DB_NAME=survival_simulator_local\nDB_PORT=33337\nDB_USER=simulator\nDB_PASSWORD=private\n",
+        encoding="utf-8",
+    )
+    compose_path = root / "compose.yaml"
+    compose_path.write_text("services: {db: {image: mysql:8.4}}\n", encoding="utf-8")
+    labels = {
+        "com.docker.compose.project": "sibling-project",
+        "com.docker.compose.service": "db",
+        "com.docker.compose.project.working_dir": str(root.resolve()),
+        "com.docker.compose.project.config_files": str(compose_path.resolve()),
+    }
+    inspect_output = "|".join(
+        (
+            json.dumps(labels),
+            "running",
+            "healthy",
+            json.dumps({"3306/tcp": [{"HostIp": "127.0.0.1", "HostPort": "33337"}]}),
+        )
+    )
+
+    def fake_run(args, cwd, **kwargs):
+        if "ps" in args:
+            return CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "ID": "container-id",
+                        "Service": "db",
+                        "State": "running",
+                        "Health": "healthy",
+                        "Publishers": [{
+                            "URL": "127.0.0.1",
+                            "TargetPort": 3306,
+                            "PublishedPort": 33337,
+                            "Protocol": "tcp",
+                        }],
+                    }
+                ),
+                stderr="",
+            )
+        return CompletedProcess(args=[], returncode=0, stdout=inspect_output, stderr="")
+
+    monkeypatch.setattr(lifecycle, "_run", fake_run)
+
+    with pytest.raises(
+        lifecycle.WorktreeEnvironmentError,
+        match="missing, unhealthy, or mismatched",
+    ):
+        lifecycle.verify_primary_checkout_database_runtime(
+            root,
+            expected_project_name="survival-simulator",
+            expected_database_port=33337,
+        )
+
+
 def test_primary_checkout_rejects_compose_configuration_that_targets_another_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
