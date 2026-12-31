@@ -106,7 +106,11 @@ class V3RestaurantLifecycleTests(TestCase):
         run.save(update_fields=["simulation_time", "revision"])
         choice = freeze_seated_meal_wait_choice(run.pk, order.pk)
         packet = choice.packet
+        from world.codex import DecisionPacket
+        typed_packet = DecisionPacket.model_validate(packet)
         self.assertEqual(packet["seated_meal_wait"]["elapsed_wait_seconds"], 900)
+        self.assertIsNone(typed_packet.meal_slot_capacity)
+        self.assertIsNone(typed_packet.meal_preparation_seconds)
         self.assertEqual(
             packet["seated_meal_wait"]["patience"],
             packet["person"]["traits"]["patience"],

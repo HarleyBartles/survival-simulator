@@ -2565,6 +2565,25 @@ class DecisionPacket(TypedModel):
         return data
 
     @model_validator(mode="after")
+    def restaurant_configuration_matches_packet_context(self):
+        configuration_fields = {
+            "meal_slot_capacity", "meal_preparation_seconds",
+        }
+        if self.seated_meal_wait is None:
+            if (self.meal_slot_capacity is None
+                    or self.meal_preparation_seconds is None):
+                raise ValueError(
+                    "meal capacity and preparation duration are required outside seated-wait packets"
+                )
+        elif (not configuration_fields.issubset(self.model_fields_set)
+              or self.meal_slot_capacity is not None
+              or self.meal_preparation_seconds is not None):
+            raise ValueError(
+                "seated-wait packets must explicitly set kitchen configuration values to null"
+            )
+        return self
+
+    @model_validator(mode="after")
     def intention_activity_pairs_are_supported(self):
         if self.pre_service_meal_wait_lead_seconds not in PRE_SERVICE_MEAL_WAIT_LEAD_SECONDS_OPTIONS:
             raise ValueError("pre-service meal wait lead must be a declared run setting")

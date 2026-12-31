@@ -17,6 +17,7 @@
 - Add the behavior to the next first-hotel definition and ruleset. Keep the 15-minute intervals provisional. Do not add compatibility machinery solely to retain old disposable Runs.
 - A diner seated without an arrived meal gets no reconsideration before `seated_at + 900`. At each due point the owner may continue for another 900 seconds or leave without eating. The choice reports actual elapsed seated time and the owner's patience, and never reports kitchen backlog, cook state or private coworker state.
 - Preparation settlement at the exact same simulation second as a seated-wait review wins before choice generation. If the meal is ready first, retire the wait deadline. Eating remains timed; hunger and meal hydration effects retain their existing settlement rules.
+- Seated-wait DecisionPackets explicitly set meal slot capacity and preparation duration to null to avoid unrelated kitchen configuration. Every other packet must retain both positive meal configuration values.
 - Leaving releases the table immediately, ends or cancels unconsumed order work coherently, lets FIFO waiters progress, and starts the existing durable route to the saved return location. No benefit applies unless eating starts and reaches its existing completion boundary.
 - A ready meal starts eating as continuation of the applied meal order when the diner/order/source choice remain valid and no other meaningful owner decision is due. If a real eligible alternative is due, expose it with the prepared meal in the same owner packet. Never auto-select that alternative, manufacture another choice, or bypass stale/order/location validation.
 - When hunger is due but restaurant service is closed and no meal action is currently feasible, do not freeze a singleton `defer:hunger` packet. Keep pressure growth and all other real choices. A person who knows the saved schedule receives an individually staggered pre-opening reconsideration inside the existing 60-minute travel-and-wait lead; the engine revalidates at the boundary and never auto-travels. Do not infer that food is absent from facts the owner does not know.
@@ -90,7 +91,8 @@ The inventory is supported by `next_choice_available`, the guest/staff choice bu
 - [x] Run focused tests and user-requested verification. Use a bounded representative live System One Run only if it can answer the timing/choice mechanics without forcing choices. Preserve useful evidence with limitations; stop and investigate stalls or provider errors.
 - [x] Verify new current Runs start and recover. If a schema change makes disposable Runs incompatible, inspect their evidence purpose and release state before using the named scoped cleanup procedure; preserve active/unreleased Runs and unrelated data.
 - [x] Update this plan's completed implementation tasks, ADR index, roadmap, invariants and affected API/narrator/UI contracts in the delivering PR.
-- [ ] Obtain a fresh independent review of the exact final head; reviewer reads root `REVIEW.md` and this plan. Resolve findings and repeat review; confirm all required exact-head checks green, merge the authorized PR, and fast-forward `main`.
+
+The delivering PR records the fresh exact-head review and required hosted checks. GitHub records the PR merge and `main` fast-forward; these integration events are not checklist items in this plan.
 
 ## Stop conditions
 

@@ -34,7 +34,7 @@ Do not generalize these rules into a singleton framework. Other singleton packet
 ## Consequences
 
 - Restaurant orders gain a durable seated reconsideration deadline and a source-linked review choice. The worker and API projection must expose and reconstruct active review state from SQL.
-- DecisionPacket's run-wide meal capacity and preparation duration are nullable for choice contexts where those facts are irrelevant. A seated-wait packet carries neither value, so the diner is not given unrelated kitchen configuration.
+- DecisionPacket's run-wide meal capacity and preparation duration permit explicit null only in a seated-wait packet, so the diner is not given unrelated kitchen configuration. Validation keeps both positive values required in every other packet context.
 - A departure uses the order's existing `RETURNING` lifecycle, with a terminal unconsumed order outcome and no table or preparation slot held during travel.
 - Prepared meal continuation saves a provider request and call only when the order owner has another real eligible decision; otherwise the original meal choice remains the causal anchor.
 - Known pre-opening food opportunities stay owner-scoped and staggered. The 15-minute interval, one-hour lead and attention timing are scenario mechanics inputs, not preference or population-frequency claims.
