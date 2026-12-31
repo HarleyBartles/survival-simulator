@@ -8,7 +8,7 @@ Make a due definition-15 guest meal opportunity visible to the Run choice projec
 
 - A live Run on `v3.first_hotel.v15` advanced beyond breakfast's scheduled guest attention times without producing a meal choice.
 - For guest-006 at its saved deterministic breakfast attention time, `_guest_meal_opportunity_due` returned true while `next_choice_available` returned false.
-- The bounded evidence export is outside the repository at `Z:/_agent-scratch/survival-simulator/retained-run-evidence/guest-meal-opportunity-fallback-guard-run18-20261229.json`.
+- The bounded evidence export is outside the repository at `D:/survival-simulator-data/evidence/runs/guest-meal-opportunity-fallback-guard-run18-20261229.json` on the local Windows workstation.
 
 ## Acceptance
 
