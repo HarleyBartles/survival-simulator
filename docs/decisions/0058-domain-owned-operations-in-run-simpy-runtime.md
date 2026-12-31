@@ -4,6 +4,7 @@
 - Date: 2026-12-20
 - Supersedes: None
 - Amends: [ADR-0053](0053-run-owned-simpy-runtime.md)
+- Amended by: [ADR-0097](0097-v3-multi-slot-cooking.md)
 
 ## Context
 

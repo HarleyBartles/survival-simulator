@@ -263,6 +263,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
         provider: str | None = None,
         meal_preparation_seconds: int | None = None,
         meal_eating_seconds: int | None = None,
+        meal_slot_capacity: int | None = None,
         room_cleaning_seconds: int | None = None,
         restaurant_tables: int | None = None,
         seed: int | None = None,
@@ -282,6 +283,7 @@ def create_server(api: SimulationApi, lifecycle: ApplicationLifecycle | None = N
             settings = {name: value for name, value in {
                 "meal_preparation_seconds": meal_preparation_seconds,
                 "meal_eating_seconds": meal_eating_seconds,
+                "meal_slot_capacity": meal_slot_capacity,
                 "room_cleaning_seconds": room_cleaning_seconds,
                 "restaurant_tables": restaurant_tables,
                 "seed": seed,

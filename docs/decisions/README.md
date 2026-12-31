@@ -41,7 +41,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0031](0031-purposeful-meal-seat-waiting.md) | Let diners choose whether to wait for a meal seat | Accepted, amends 0029; amended by 0052 |
 | [0032](0032-assign-meal-batches-after-cook-acceptance.md) | Assign meal batches after cook acceptance | Amended by 0034; typed service location and ownership remain active |
 | [0033](0033-record-run-meal-batch-capacity-policy.md) | Record the meal-batch capacity policy on each run | Superseded by 0034 |
-| [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; numeric tuning remains under evaluation |
+| [0034](0034-independent-meal-preparation-slots.md) | Model independent per-order meal preparation slots | Accepted; amended by 0056 and 0097 |
 | [0035](0035-personal-use-of-assigned-bedrooms.md) | Restrict personal use of bedrooms to assigned guests | Accepted, amends 0009 |
 | [0036](0036-seeded-live-guest-sleep.md) | Model live guest sleep as a seeded sustained activity | Accepted; amended for v3 by 0062; amends 0022 |
 | [0037](0037-capacity-limited-reception-service.md) | Model reception as a capacity-limited staffed service | Proposed |
@@ -65,7 +65,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0055](0055-matched-staffing-arm-guest-bootstrap.md) | Keep guest bootstrap history matched across staffing arms | Accepted; amends 0054 |
 | [0056](0056-meal-window-duty-and-cooking-takeover.md) | Keep meal-window duty until valid orders clear and keep cooking timers independent | Accepted; amends 0025, 0029, 0030 and 0034 |
 | [0057](0057-durable-provider-submission-history-and-ambiguous-recovery.md) | Persist provider submissions and stop on ambiguous delivery | Accepted; amends 0003, 0026 and 0038 |
-| [0058](0058-domain-owned-operations-in-run-simpy-runtime.md) | Keep domain operations in one Run-owned SimPy runtime | Accepted; amends 0053 |
+| [0058](0058-domain-owned-operations-in-run-simpy-runtime.md) | Keep domain operations in one Run-owned SimPy runtime | Accepted; amends 0053; amended by 0097 |
 | [0059](0059-housekeeping-active-cleaning-rollover-and-recovery.md) | Preserve and recover active housekeeping work at daily rollover | Accepted; amends 0010 and 0040 |
 | [0060](0060-v3-durable-run-runtime-and-guest-pressure.md) | Make the v3 Run runtime durable and pressure boundaries explicit | Accepted; supersedes ADR-0053 for v3 Runs; amended by 0062, 0081, 0083, 0084, 0085 and 0086 |
 | [0061](0061-narrated-v3-decisions.md) | Narrate v3 choices with owner-scoped scenes | Accepted; amended by 0063, 0064, 0065, 0066, 0079 and 0086; amends 0048 and 0057 |
@@ -82,8 +82,8 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0072](0072-idempotent-local-mcp-run-creation.md) | Create local v3 Runs with durable MCP idempotency | Accepted; amended by 0076 |
 | [0073](0073-v3-daily-meal-service-windows.md) | Add versioned daily meal service windows to v3 | Accepted; amended by 0086 |
 | [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amended by 0096; amends 0072 |
-| [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amends 0056, 0068 and 0073 |
-| [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072 |
+| [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amended by 0085 and 0097; amends 0056, 0068 and 0073 |
+| [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072; amended by 0097 |
 | [0077](0077-v3-no-response-housekeeping-entry.md) | Handle unanswered v3 housekeeping knocks with private in-room permission | Accepted; amends 0010 and 0023 |
 | [0078](0078-v3-manager-directed-demand-work.md) | Let managers and deputies offer existing v3 demand work | Superseded by 0095; amended by 0091 and 0094 |
 | [0079](0079-v3-preserve-unspecified-gender.md) | Preserve unspecified gender in v3 decision context | Accepted; amends 0061 |
@@ -102,8 +102,9 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0092](0092-v3-restaurant-wait-and-cook-demand-corrections.md) | Preserve diner choice at restaurant wait expiry and reconcile cook demand | Accepted; amends 0028, 0029, 0031, 0052, 0056 and 0091 |
 | [0093](0093-v3-time-of-day-seeded-initial-guest-fatigue.md) | Seed time-of-day initial fatigue for first-hotel guests | Accepted; amends 0054 and 0062 |
 | [0094](0094-v3-location-agnostic-manager-work-offers.md) | Let accepted manager work offers travel to the task post | Accepted; amended by 0095; amends 0078 and 0091 |
-| [0095](0095-v3-engine-driven-management-work-dispatch.md) | Dispatch management work offers from the engine | Accepted; supersedes 0078; amends 0091 and 0094 |
+| [0095](0095-v3-engine-driven-management-work-dispatch.md) | Dispatch management work offers from the engine | Accepted; supersedes 0078; amends 0091 and 0094; amended by 0097 |
 | [0096](0096-windows-credential-manager-hosted-fallback-startup.md) | Deliver hosted fallback credentials to application children from Windows Credential Manager | Accepted; amends 0074 |
+| [0097](0097-v3-multi-slot-cooking.md) | Use saved per-cook capacity for v3 meal preparation | Accepted; amends 0034, 0058, 0075, 0076 and 0095 |
 
 ## Writing and changing decisions
 

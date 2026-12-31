@@ -429,6 +429,11 @@ class V3RestaurantOrder(models.Model):
         "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
         related_name="restaurant_orders",
     )
+    accepted_work_choice = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="accepted_restaurant_work_orders",
+    )
+    accepted_work_commitment = models.CharField(max_length=16, blank=True, default="")
     wait_choice_request = models.ForeignKey(
         "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
         related_name="restaurant_wait_orders",
@@ -480,6 +485,12 @@ class V3RestaurantOrder(models.Model):
                            | Q(status__in=["travelling", "returning", "wait_choice", "waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
                                eating_due_at__isnull=True)),
                 name="v3_restaurant_eating_due_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(accepted_work_choice__isnull=True, accepted_work_commitment="")
+                           | Q(accepted_work_choice__isnull=False,
+                               accepted_work_commitment__in=["shift_duty", "voluntary"])),
+                name="v3_restaurant_work_acceptance_pair",
             ),
         ]
 

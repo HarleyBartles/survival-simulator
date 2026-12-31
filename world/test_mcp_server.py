@@ -200,7 +200,11 @@ class McpServerToolTests(SimpleTestCase):
             if request.method == "POST" and request.url.path == "/api/runs/v3/":
                 self.assertEqual(request.headers["Idempotency-Key"], "mcp-create-91")
                 body = __import__("json").loads(request.content)
-                self.assertEqual(body, {"start": {"guest_count": 1}, "provider": "system_one"})
+                self.assertEqual(body, {
+                    "start": {"guest_count": 1},
+                    "settings": {"meal_slot_capacity": 6},
+                    "provider": "system_one",
+                })
                 return json_response(request, receipt, status=201)
             self.fail(f"unexpected request {request.method} {request.url}")
 
@@ -208,7 +212,8 @@ class McpServerToolTests(SimpleTestCase):
                             transport=httpx.MockTransport(handler))
         try:
             result = await create_server(api).call_tool("create_run", {
-                "idempotency_key": "mcp-create-91", "guest_count": 1, "provider": "system_one",
+                "idempotency_key": "mcp-create-91", "guest_count": 1,
+                "meal_slot_capacity": 6, "provider": "system_one",
             })
         finally:
             await api.close()

@@ -128,6 +128,10 @@ class OpenApiResponseContractTests(TestCase):
         self.assertEqual(body["settings"]["room_cleaning_seconds"]["default"], 600)
         self.assertEqual(body["settings"]["meal_preparation_seconds"]["default"], 300)
         self.assertEqual(body["settings"]["meal_eating_seconds"]["default"], 600)
+        self.assertEqual(body["settings"]["meal_slot_capacity"], {
+            "default": 3,
+            "options": [1, 2, 3, 4, 6],
+        })
 
         identity = self.client.get(reverse("mcp-identity"))
         identity_body = self.assert_json_contract(identity, "/api/mcp/identity/", "get", 200)

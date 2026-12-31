@@ -150,6 +150,7 @@ const v3RunSetup = {
   settings: {
     meal_preparation_seconds: { default: 300, min: 1, max: 32767 },
     meal_eating_seconds: { default: 600, min: 1, max: 32767 },
+    meal_slot_capacity: { default: 3, options: [1, 2, 3, 4, 6] },
     room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
     restaurant_tables: { default: 8, default_by_guest_count: { '1': 1, '4': 2, '12': 6 } },
     meal_service_windows: {

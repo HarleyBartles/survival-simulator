@@ -93,6 +93,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
       settings: {
         meal_preparation_seconds: { default: 300, min: 1, max: 32767 },
         meal_eating_seconds: { default: 600, min: 1, max: 32767 },
+        meal_slot_capacity: { default: 3, options: [1, 2, 3, 4, 6] },
         room_cleaning_seconds: { default: 600, options: [300, 600, 900] },
           restaurant_tables: { default: 8, default_by_guest_count: { '1': 1, '4': 2, '12': 6 } },
           meal_service_windows: {
@@ -139,6 +140,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
       expect(screen.getByRole('combobox', { name: /GUESTS/ })).toBeEnabled()
       expect(screen.getByRole('spinbutton', { name: /PREP SECONDS/ })).toHaveValue(300)
       expect(screen.getByRole('spinbutton', { name: /EAT SECONDS/ })).toHaveValue(600)
+      expect(screen.getByRole('combobox', { name: /COOK SLOTS/ })).toHaveValue('3')
       expect(within(screen.getByRole('combobox', { name: /ROOM CLEANING TIME/ })).getAllByRole('option')).toHaveLength(3)
     })
     await user.selectOptions(screen.getByRole('combobox', { name: /GUESTS/ }), '4')
@@ -147,6 +149,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
     await user.type(screen.getByRole('spinbutton', { name: /PREP SECONDS/ }), '600')
     await user.clear(screen.getByRole('spinbutton', { name: /EAT SECONDS/ }))
     await user.type(screen.getByRole('spinbutton', { name: /EAT SECONDS/ }), '720')
+    await user.selectOptions(screen.getByRole('combobox', { name: /COOK SLOTS/ }), '6')
     await user.selectOptions(screen.getByLabelText('RUN'), '42')
     expect(await screen.findByRole('heading', { name: 'First hotel' })).toBeVisible()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -175,7 +178,7 @@ test('simulation shell and its single playback loop survive dashboard navigation
     expect(createBodies[0]).toEqual({
       start: { guest_count: 4 },
       settings: { meal_preparation_seconds: 600, meal_eating_seconds: 720,
-        room_cleaning_seconds: 900, seed: 7315 },
+        meal_slot_capacity: 6, room_cleaning_seconds: 900, seed: 7315 },
     })
     expect(settingBodies).toEqual([])
     view.unmount()

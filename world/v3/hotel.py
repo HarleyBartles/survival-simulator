@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from world.codex import STAFF_SCHEDULE_DEFINITIONS, StaffScheduleName
+from world.scenario_contract import MEAL_SLOT_CAPACITY_VALUES
 from world.scenarios.catalog import resolve_scenario
 from world.scenarios.contracts import ScenarioName
 
@@ -23,12 +24,13 @@ class HotelSettings:
 
     meal_preparation_seconds: int = 300
     meal_eating_seconds: int = 600
+    meal_slot_capacity: int = 3
     room_cleaning_seconds: int = 600
     restaurant_tables: int = 8
     seed: int = 1
 
     def __post_init__(self) -> None:
-        for name in ("meal_preparation_seconds", "meal_eating_seconds",
+        for name in ("meal_preparation_seconds", "meal_eating_seconds", "meal_slot_capacity",
                      "room_cleaning_seconds", "restaurant_tables", "seed"):
             if type(getattr(self, name)) is not int:
                 raise ValueError(f"{name} must be an integer")
@@ -36,6 +38,10 @@ class HotelSettings:
             value = getattr(self, name)
             if not MEAL_DURATION_MIN_SECONDS <= value <= MEAL_DURATION_MAX_SECONDS:
                 raise ValueError(f"{name} must be between 1 and 32767 seconds")
+        if self.meal_slot_capacity not in MEAL_SLOT_CAPACITY_VALUES:
+            raise ValueError(
+                f"meal_slot_capacity must be one of {list(MEAL_SLOT_CAPACITY_VALUES)}",
+            )
         if self.room_cleaning_seconds <= 0:
             raise ValueError("room cleaning duration must be positive")
         if self.restaurant_tables <= 0:
@@ -166,6 +172,10 @@ def setup_configuration_payload() -> dict:
                 "default": defaults.meal_eating_seconds,
                 "min": MEAL_DURATION_MIN_SECONDS,
                 "max": MEAL_DURATION_MAX_SECONDS,
+            },
+            "meal_slot_capacity": {
+                "default": defaults.meal_slot_capacity,
+                "options": list(MEAL_SLOT_CAPACITY_VALUES),
             },
             "room_cleaning_seconds": {
                 "default": defaults.room_cleaning_seconds,

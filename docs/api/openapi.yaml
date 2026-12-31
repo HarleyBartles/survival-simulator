@@ -851,7 +851,7 @@ components:
           items: { type: integer, enum: [1, 4, 12] }
         settings:
           type: object
-          required: [meal_preparation_seconds, meal_eating_seconds, room_cleaning_seconds, restaurant_tables, meal_service_windows]
+          required: [meal_preparation_seconds, meal_eating_seconds, meal_slot_capacity, room_cleaning_seconds, restaurant_tables, meal_service_windows]
           properties:
             meal_preparation_seconds:
               type: object
@@ -868,6 +868,17 @@ components:
                 default: { type: integer, const: 600 }
                 min: { type: integer, const: 1 }
                 max: { type: integer, const: 32767 }
+              additionalProperties: false
+            meal_slot_capacity:
+              type: object
+              required: [default, options]
+              properties:
+                default: { type: integer, const: 3 }
+                options:
+                  type: array
+                  minItems: 5
+                  maxItems: 5
+                  items: { type: integer, enum: [1, 2, 3, 4, 6] }
               additionalProperties: false
             room_cleaning_seconds:
               type: object

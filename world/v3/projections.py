@@ -274,6 +274,16 @@ def serialize_run(run):
         V3RestaurantOrder.Status.PREPARING, V3RestaurantOrder.Status.READY,
         V3RestaurantOrder.Status.EATING,
     )]
+    slot_numbers = {}
+    cook_slot_counts = {}
+    for order in sorted(
+            (item for item in orders if item.status == V3RestaurantOrder.Status.PREPARING),
+            key=lambda item: (item.cook_id or 0, item.ordered_at or 0,
+                              item.arrival_order, item.pk)):
+        if order.cook_id is None:
+            continue
+        cook_slot_counts[order.cook_id] = cook_slot_counts.get(order.cook_id, 0) + 1
+        slot_numbers[order.pk] = cook_slot_counts[order.cook_id]
     seats = []
     for table in run.restaurant_tables.order_by("code"):
         diners = [order.person.name for order in orders
@@ -367,7 +377,7 @@ def serialize_run(run):
             "active_preparations": [{
                 "code": f"v3-order-{order.pk}", "location": "kitchen",
                 "cook_name": order.cook.name if order.cook_id else "",
-                "slot_number": 1,
+                "slot_number": slot_numbers.get(order.pk),
                 "remaining_seconds": max(0, (order.preparation_due_at or run.simulation_time)
                                           - run.simulation_time),
                 "status": order.status,

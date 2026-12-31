@@ -15,15 +15,15 @@ from world.v3.persistence import create_run
 
 
 class V3ManagerWorkOfferBootstrapTests(TestCase):
-    def test_default_first_hotel_adds_deputy_and_pins_definition_twenty_one_ruleset_nineteen(self):
+    def test_default_first_hotel_adds_deputy_and_pins_definition_twenty_two_ruleset_twenty(self):
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
             HotelSettings(seed=7801),
         )
 
         deputy = run.people.get(job_code="deputy_manager")
-        self.assertEqual(run.scenario_manifest["definition_version"], "21")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v19")
+        self.assertEqual(run.scenario_manifest["definition_version"], "22")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v20")
         self.assertEqual(deputy.staff_schedule_code, "overnight_deputy")
         self.assertEqual(deputy.supervisor.code, "staff-manager")
 
@@ -190,7 +190,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
 
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
-            HotelSettings(seed=78034),
+            HotelSettings(seed=78034, meal_slot_capacity=4),
         )
         Evidence.objects.filter(run=run, predicate="meal_service_schedule").delete()
         for staff in run.people.filter(role=Person.Role.STAFF):
@@ -237,7 +237,8 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         self.assertEqual(accept["estimated_duration_seconds"],
                          run.meal_preparation_seconds
                          + accept["communicated_facts"]["travel_seconds"])
-        self.assertEqual(accept["communicated_facts"]["concurrent_meal_capacity"], 1)
+        self.assertEqual(accept["communicated_facts"]["concurrent_meal_capacity"], 4)
+        self.assertEqual(accept["communicated_facts"]["free_meal_slots"], 4)
         self.assertEqual(accept["communicated_facts"]["meals_in_preparation"], 0)
         self.assertIn("available for another qualified staff offer", decline["reason"])
         response.status = V3ChoiceRequest.Status.ANSWERED
@@ -263,7 +264,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         self.assertEqual(order.cook_id, cook.pk)
         self.assertEqual(order.preparation_due_at, journey.terminal_at + run.meal_preparation_seconds)
 
-    def test_stale_kitchen_offer_reports_one_cook_slot_and_existing_preparation(self):
+    def test_stale_kitchen_offer_reports_saved_capacity_and_existing_preparation(self):
         from world.v3.choices import (
             apply_manager_work_choice, freeze_manager_work_choice,
             freeze_staff_work_offer_response,
@@ -272,7 +273,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
 
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 4, 4, 1),
-            HotelSettings(seed=78035),
+            HotelSettings(seed=78035, meal_slot_capacity=4),
         )
         cook = run.people.filter(job_code="cook").order_by("code").first()
         cook.staff_schedule_code = "day_cook_early"
@@ -308,8 +309,9 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         self.assertEqual([option["action"] for option in response.packet["options"]], ["decline"])
         decline = response.packet["options"][0]
         facts = decline["communicated_facts"]
-        self.assertEqual(facts["concurrent_meal_capacity"], 1)
+        self.assertEqual(facts["concurrent_meal_capacity"], 4)
         self.assertEqual(facts["meals_in_preparation"], 1)
+        self.assertEqual(facts["free_meal_slots"], 3)
         self.assertIn("scheduled shift work", facts["recipient_commitment"])
         self.assertIn("available for another qualified staff offer", decline["reason"])
 

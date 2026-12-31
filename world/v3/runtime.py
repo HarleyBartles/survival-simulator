@@ -29,6 +29,8 @@ class RunRuntime:
         self.invalidated = False
         self._due_orders: dict[int, list[int]] = defaultdict(list)
         self._scheduled_orders: dict[int, int] = {}
+        self.restaurant_slot_resources: dict[int, simpy.Resource] = {}
+        self._restaurant_slot_requests: dict[int, tuple[int, simpy.Resource, object]] = {}
         self._due_meal_service_waits: dict[int, list[tuple[int, int]]] = defaultdict(list)
         self._scheduled_meal_service_waits: dict[int, int] = {}
         self._due_housekeeping: dict[int, list[tuple[int, str, int]]] = defaultdict(list)
@@ -90,6 +92,46 @@ class RunRuntime:
                 self._scheduled_orders[order_id] = due_at
             else:
                 self.schedule_order(order_id, due_at)
+
+    def replace_restaurant_slots(self, cooks: tuple[int, ...], capacity: int,
+                                 assignments: tuple[tuple[int, int], ...]) -> None:
+        """Reconcile per-cook slot requests from committed preparing orders."""
+        if self.invalidated:
+            raise RuntimeError("v3 Run runtime is invalidated")
+        if capacity < 1:
+            raise ValueError("restaurant slot capacity must be positive")
+        desired = {int(order_id): int(cook_id) for order_id, cook_id in assignments}
+        if len(desired) != len(assignments):
+            raise ValueError("a preparing order cannot occupy more than one cook slot")
+        counts: dict[int, int] = defaultdict(int)
+        for cook_id in desired.values():
+            counts[cook_id] += 1
+        if any(count > capacity for count in counts.values()):
+            raise ValueError("durable preparations exceed the saved cook slot capacity")
+        cook_ids = {int(cook_id) for cook_id in cooks} | set(counts)
+        for cook_id in sorted(cook_ids):
+            resource = self.restaurant_slot_resources.get(cook_id)
+            if resource is None:
+                self.restaurant_slot_resources[cook_id] = simpy.Resource(
+                    self.env, capacity=capacity,
+                )
+            elif resource.capacity != capacity:
+                raise ValueError("a Run's saved cook slot capacity cannot change in a live runtime")
+        for order_id, (cook_id, resource, request) in tuple(
+                self._restaurant_slot_requests.items()):
+            if desired.get(order_id) != cook_id:
+                resource.release(request)
+                self._restaurant_slot_requests.pop(order_id, None)
+        for order_id, cook_id in assignments:
+            order_id, cook_id = int(order_id), int(cook_id)
+            if order_id in self._restaurant_slot_requests:
+                continue
+            resource = self.restaurant_slot_resources[cook_id]
+            request = resource.request()
+            if not request.triggered:
+                request.cancel()
+                raise ValueError("durable preparation could not acquire its cook slot")
+            self._restaurant_slot_requests[order_id] = (cook_id, resource, request)
 
     def take_due_orders(self, at: int) -> tuple[int, ...]:
         """Return each timer occurrence once after advancing to its boundary."""
