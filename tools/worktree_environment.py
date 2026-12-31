@@ -762,29 +762,28 @@ def _worktree_python_environment(
         "APPDATA",
         "LOCALAPPDATA",
     }
-    child = {
-        key: value
-        for key, value in os.environ.items()
-        if key.upper() in operating_system_keys
-    }
+    child = {}
+    for key in operating_system_keys:
+        value = os.environ.get(key)
+        if value is not None:
+            child[key] = value
     child.update(_parse_env(_env_path(root)))
     for secret_name in ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "JEV_API_KEY"):
         child.pop(secret_name, None)
-    ambient_openrouter_key = os.environ.get("OPENROUTER_API_KEY", "")
     selected_route = os.environ.get("JEV_ROUTE", child.get("JEV_ROUTE", "openrouter"))
     if "JEV_ROUTE" in os.environ:
         child["JEV_ROUTE"] = selected_route
     if include_openrouter_fallback:
-        if selected_route.casefold() == "openrouter":
+        if selected_route == "openrouter":
             shared_key = os.environ.get("JEV_API_KEY", "")
             if shared_key:
                 child["JEV_API_KEY"] = shared_key
-            key = ambient_openrouter_key
+            key = os.environ.get("OPENROUTER_API_KEY", "")
             if not key and not shared_key:
                 key = _read_openrouter_credential() or ""
             if key:
                 child["OPENROUTER_API_KEY"] = key
-        elif selected_route.casefold() == "typesafe":
+        elif selected_route == "typesafe":
             for secret_name in ("TYPESAFE_API_KEY", "JEV_API_KEY"):
                 key = os.environ.get(secret_name, "")
                 if key:

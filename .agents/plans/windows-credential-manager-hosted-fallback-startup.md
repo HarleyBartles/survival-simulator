@@ -52,7 +52,7 @@
 
 ### Task 4: Live startup verification
 
-- [x] Run the failure-first tests, focused lifecycle tests, provider readiness tests, and full tools pytest suite. The pre-existing primary-checkout test database is incompatible with current migrations, so the database-backed/full Django suite still needs a clean hosted CI result; no test schema or application data was cleared.
+- [x] Run failure-first tests (including an invalid case-variant route and unrelated-command environment read), focused lifecycle tests, provider readiness tests, and the full tools pytest suite. The pre-existing primary-checkout test database is incompatible with current migrations, so the database-backed/full Django suite still needs a clean hosted CI result; no test schema or application data was cleared.
 - [ ] After Codex reloads this main-checkout MCP code, restart only the managed API and dispatcher, verify API readiness and normal process identity, and verify a missing credential leaves local System One usable through deterministic coverage.
 - [ ] Use one explicitly controlled provider-backed worker decision only if needed to verify actual OpenRouter validity and worker delivery; preserve agency, retain no unrelated Run, and clean the controlled Run through the named scoped lifecycle procedure.
 - [ ] Confirm no Run state was created or changed outside the controlled verification.

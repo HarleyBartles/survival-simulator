@@ -587,8 +587,10 @@ def test_worktree_hosted_fallback_comes_from_credential_manager_for_api_and_work
     assert lifecycle._parse_env(root / ".env")["OPENROUTER_API_KEY"] == ""
 
 
-def test_non_openrouter_route_never_reads_or_receives_openrouter_credential(
+@pytest.mark.parametrize("route", ["typesafe", "OpenRouter"])
+def test_non_openrouter_or_invalid_route_never_reads_or_receives_openrouter_credential(
     worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch,
+    route: str,
 ) -> None:
     root, identity = worktree
     manifest = lifecycle._new_environment(root, identity)
@@ -597,20 +599,29 @@ def test_non_openrouter_route_never_reads_or_receives_openrouter_credential(
     env_path = root / ".env"
     env_path.write_text(
         env_path.read_text(encoding="utf-8").replace(
-            "DJANGO_SECRET_KEY=", "JEV_ROUTE=typesafe\nOPENROUTER_API_KEY=stale-value\n"
+            "DJANGO_SECRET_KEY=", f"JEV_ROUTE={route}\nOPENROUTER_API_KEY=stale-value\n"
             "DJANGO_SECRET_KEY=",
             1,
         ),
         encoding="utf-8",
     )
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.delenv("JEV_ROUTE", raising=False)
+    if route == "typesafe":
+        monkeypatch.setenv("TYPESAFE_API_KEY", "mock-typesafe-value")
     read_credential = Mock(side_effect=AssertionError("wrong route must not read WCM"))
     monkeypatch.setattr(lifecycle, "_read_openrouter_credential", read_credential, raising=False)
 
     child = lifecycle._worktree_python_environment(root, include_openrouter_fallback=True)
 
-    assert child["JEV_ROUTE"] == "typesafe"
+    assert child["JEV_ROUTE"] == route
     assert child.get("OPENROUTER_API_KEY") is None
+    if route == "typesafe":
+        assert child["TYPESAFE_API_KEY"] == "mock-typesafe-value"
+    else:
+        assert child.get("TYPESAFE_API_KEY") is None
     read_credential.assert_not_called()
 
 
@@ -643,9 +654,31 @@ def test_unrelated_worktree_commands_do_not_attempt_credential_lookup(
     read_credential = Mock(side_effect=AssertionError("unrelated command queried WCM"))
     monkeypatch.setattr(lifecycle, "_read_openrouter_credential", read_credential, raising=False)
 
+    class TrackingEnvironment(dict):
+        def __init__(self, values):
+            super().__init__(values)
+            self.secret_reads: list[str] = []
+
+        def get(self, key, default=None):
+            if key in {"OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "JEV_API_KEY"}:
+                self.secret_reads.append(key)
+            return super().get(key, default)
+
+        def items(self):
+            for key, value in super().items():
+                if key in {"OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "JEV_API_KEY"}:
+                    self.secret_reads.append(key)
+                yield key, value
+
+    parent_environment = TrackingEnvironment({
+        "PATH": "C:/safe/path", "OPENROUTER_API_KEY": "mock-ambient-value",
+    })
+    monkeypatch.setattr(lifecycle.os, "environ", parent_environment)
+
     child = lifecycle._worktree_python_environment(root)
 
     assert child.get("OPENROUTER_API_KEY", "") == ""
+    assert parent_environment.secret_reads == []
     read_credential.assert_not_called()
 
 
