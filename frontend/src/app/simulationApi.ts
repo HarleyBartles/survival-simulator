@@ -28,6 +28,7 @@ export interface V3RunSetup {
   settings: {
     meal_preparation_seconds: { default: number; min: number; max: number }
     meal_eating_seconds: { default: number; min: number; max: number }
+    meal_slot_capacity: { default: number; options: number[] }
     room_cleaning_seconds: { default: number; options: number[] }
     restaurant_tables: { default: number; default_by_guest_count: Record<string, number> }
     meal_service_windows: Record<'breakfast' | 'lunch' | 'dinner', {
@@ -49,6 +50,7 @@ export interface V3RunCreateRequest {
   settings?: Partial<{
     meal_preparation_seconds: number
     meal_eating_seconds: number
+    meal_slot_capacity: number
     room_cleaning_seconds: number
     restaurant_tables: number
     seed: number
@@ -401,6 +403,8 @@ export function getV3RunSetup(): Promise<V3RunSetup> {
           isNumber(setting.default) && isNumber(setting.min) && isNumber(setting.max))
         && hasFields(settings.meal_eating_seconds, (setting) =>
           isNumber(setting.default) && isNumber(setting.min) && isNumber(setting.max))
+        && hasFields(settings.meal_slot_capacity, (setting) =>
+          isNumber(setting.default) && isArrayOf(setting.options, isNumber))
         && hasFields(settings.room_cleaning_seconds, (setting) =>
           isNumber(setting.default) && isArrayOf(setting.options, isNumber))
         && hasFields(settings.restaurant_tables, (setting) => isNumber(setting.default)

@@ -35,6 +35,7 @@ export default function App() {
   const [personCount, setPersonCount] = useState<number | null>(null)
   const [mealPreparationSeconds, setMealPreparationSeconds] = useState<number | null>(null)
   const [mealEatingSeconds, setMealEatingSeconds] = useState<number | null>(null)
+  const [mealSlotCapacity, setMealSlotCapacity] = useState<number | null>(null)
   const [guestRoomCleaningSeconds, setGuestRoomCleaningSeconds] = useState<number | null>(null)
   const [seed, setSeed] = useState('')
   const [busy, setBusy] = useState(false)
@@ -148,6 +149,10 @@ export default function App() {
       if (mealEatingSeconds !== null
           && mealEatingSeconds !== v3RunSetup.settings.meal_eating_seconds.default) {
         settings.meal_eating_seconds = mealEatingSeconds
+      }
+      if (mealSlotCapacity !== null
+          && mealSlotCapacity !== v3RunSetup.settings.meal_slot_capacity.default) {
+        settings.meal_slot_capacity = mealSlotCapacity
       }
       if (guestRoomCleaningSeconds !== null
           && guestRoomCleaningSeconds !== v3RunSetup.settings.room_cleaning_seconds.default) {
@@ -361,6 +366,8 @@ export default function App() {
     ?? v3RunSetup?.settings.meal_preparation_seconds.default ?? 300
   const activeMealEatingSeconds = mealEatingSeconds
     ?? v3RunSetup?.settings.meal_eating_seconds.default ?? 600
+  const activeMealSlotCapacity = mealSlotCapacity
+    ?? v3RunSetup?.settings.meal_slot_capacity.default ?? 3
   const activeGuestRoomCleaningSeconds = guestRoomCleaningSeconds
     ?? v3RunSetup?.settings.room_cleaning_seconds.default ?? 600
   const runProviderDefinition = providerDefinitions.find((item) => item.code === run?.provider)
@@ -431,6 +438,14 @@ export default function App() {
             value={activeMealPreparationSeconds}
             onChange={(event) => setMealPreparationSeconds(Number(event.target.value))}
             disabled={!v3RunSetup} />
+        </label>
+        <label className="count-wrap"><span>COOK SLOTS</span>
+          <select value={activeMealSlotCapacity}
+            onChange={(event) => setMealSlotCapacity(Number(event.target.value))}
+            disabled={!v3RunSetup}>
+            {(v3RunSetup?.settings.meal_slot_capacity.options || []).map((value) =>
+              <option value={value} key={value}>{value} per cook</option>)}
+          </select>
         </label>
         <label className="count-wrap"><span>EAT SECONDS</span>
           <input type="number" min={v3RunSetup?.settings.meal_eating_seconds.min ?? 1}

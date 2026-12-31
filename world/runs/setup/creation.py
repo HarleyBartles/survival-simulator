@@ -23,6 +23,10 @@ START_FIELDS = frozenset({
     "code", "start_time", "guest_count", "cook_count", "housekeeper_count",
 })
 SETTING_FIELDS = frozenset({
+    "meal_preparation_seconds", "meal_eating_seconds", "meal_slot_capacity", "room_cleaning_seconds",
+    "restaurant_tables", "seed",
+})
+LEGACY_SETTING_FIELDS = frozenset({
     "meal_preparation_seconds", "meal_eating_seconds", "room_cleaning_seconds",
     "restaurant_tables", "seed",
 })
@@ -165,15 +169,15 @@ def legacy_creation_hash_matches(run, intent: V3RunCreationIntent) -> bool:
 
     effective_settings = {
         name: saved_settings[name]
-        for name in SETTING_FIELDS
+        for name in LEGACY_SETTING_FIELDS
         if name in saved_settings
     }
-    if set(effective_start) != START_FIELDS or set(effective_settings) != SETTING_FIELDS:
+    if set(effective_start) != START_FIELDS or set(effective_settings) != LEGACY_SETTING_FIELDS:
         return False
     legacy_payload = {
         "provider": run.provider,
         "start": asdict(HotelStart(**effective_start)),
-        "settings": asdict(HotelSettings(**effective_settings)),
+        "settings": effective_settings,
     }
     return _payload_hash(legacy_payload) == run.creation_payload_hash
 

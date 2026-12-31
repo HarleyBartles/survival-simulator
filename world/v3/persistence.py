@@ -273,12 +273,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -300,9 +300,9 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     scheduled_guest_codes = set(scheduled_guest_offsets) if start.guest_count > 1 else set()
     seeded_names = (guest_names_for(
         settings.seed, [f"guest-{index:03d}" for index in range(1, start.guest_count + 1)],
-    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21"} else {})
+    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21", "22"} else {})
     seeded_demographics = bool(
-        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21"}
+        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21", "22"}
     )
     def person_gender(person_code: str) -> str:
         if seeded_demographics:
@@ -327,24 +327,27 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             "effective_settings": {
                 "meal_preparation_seconds": settings.meal_preparation_seconds,
                 "meal_eating_seconds": settings.meal_eating_seconds,
+                "meal_slot_capacity": settings.meal_slot_capacity,
                 "room_cleaning_seconds": settings.room_cleaning_seconds,
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"} else {}),
+                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"} else {}),
             },
         },
         simulation_time=start.start_time,
         seed=settings.seed,
+        meal_slot_capacity=settings.meal_slot_capacity,
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v19" if checkin_enabled and preset.version == "21"
+        bootstrap_ruleset=("v3.declared_hotel.v20" if checkin_enabled and preset.version == "22"
+                           else "v3.declared_hotel.v19" if checkin_enabled and preset.version == "21"
                            else "v3.declared_hotel.v18" if checkin_enabled and preset.version == "20"
                            else "v3.declared_hotel.v17" if checkin_enabled and preset.version == "19"
                            else "v3.declared_hotel.v16" if checkin_enabled and preset.version == "18"
@@ -474,7 +477,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         **staff_recreation_fields("staff-manager"),
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
         Person.objects.create(
             run=run, code="staff-deputy",
             name=seeded_staff_names.get("staff-deputy", "Deputy manager"), role=Person.Role.STAFF,
@@ -646,7 +649,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
         _seed_initial_meal_schedule_knowledge(run)
     if reading_enabled:
         for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("code"):

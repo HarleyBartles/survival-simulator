@@ -116,7 +116,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}
             and guest.location.code == "restaurant")
 
 
@@ -510,7 +510,7 @@ def _meal_opportunity_reason(run: Run, person: Person, service_window) -> str:
     next_name, next_open, next_close = next_service
     hunger = effective_hunger(person.hunger, person.hunger_growth_remainder)
     hydration = (" and clears thirst"
-                 if (run.scenario_manifest or {}).get("definition_version") in {"15", "16", "17", "18", "19", "20", "21"} else "")
+                 if (run.scenario_manifest or {}).get("definition_version") in {"15", "16", "17", "18", "19", "20", "21", "22"} else "")
     return (
         f"{service_window.value.title()} is open from {clock_label(active[1])} "
         f"to {clock_label(active[2])}. Next service is {next_name.value} "
@@ -553,7 +553,7 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool, *,
     if not meal_due and not opportunity:
         return None
     from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
         if is_meal_service_open_at(run, run.simulation_time):
             from world.v3.meal_schedule import meal_service_window_at
             active_window = meal_service_window_at(run, run.simulation_time)
@@ -4088,7 +4088,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if selected.service_window is not None:
                     _validate_meal_opportunity(run, diner, selected.service_window)
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:

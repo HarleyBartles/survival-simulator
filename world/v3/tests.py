@@ -263,13 +263,13 @@ class V3RunCreationTests(TestCase):
         self.assertIn("pressure_deferral", kinds)
         self.assertTrue(any(option_id.startswith("accept-checkin:") for option_id in ids))
 
-    def test_default_definition_twenty_one_preserves_daily_meal_windows_and_inherits_volunteer_ruleset(self):
+    def test_default_definition_twenty_two_preserves_daily_meal_windows_and_inherits_volunteer_ruleset(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "21")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v19")
+        self.assertEqual(run.scenario_manifest["definition_version"], "22")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v20")
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
@@ -4556,7 +4556,7 @@ class V3WaterJourneyTests(TransactionTestCase):
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v19")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v20")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 13)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)

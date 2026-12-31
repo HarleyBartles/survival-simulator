@@ -40,11 +40,11 @@
 
 **Interfaces:** `HotelSettings.meal_slot_capacity: int = 3`; the API setup payload declares default 3 and options `[1, 2, 3, 4, 6]`; `create_run` accepts an optional integer override and persists it in both `Run.meal_slot_capacity` and `v3_configuration.effective_settings`.
 
-- [ ] Add failure-first tests for the default, each declared option, rejection outside the catalog, API/MCP explicit override, persisted projection, and same-key retry after API defaults change.
-- [ ] Run those tests before implementation and confirm they fail on the missing setting/contract.
-- [ ] Add typed API-owned setting validation and the new first-hotel definition/ruleset while preserving prior feature gates for current Runs.
-- [ ] Update the UI to render the declared slot options and submit a value only when it differs from the API default.
-- [ ] Run focused API, MCP, scenario, and frontend tests and verify the OpenAPI/setup response exposes the same contract.
+- [x] Add failure-first tests for the default, complete declared options, rejection outside the catalog, nondefault API/MCP override, persisted projection, and same-key retry after API defaults change.
+- [x] Run the focused API tests before implementation; the three assertions failed on the missing default/version behavior.
+- [x] Add typed API-owned setting validation and first-hotel definition 22/ruleset v20 while preserving prior feature gates for current Runs.
+- [x] Update the UI to render the declared slot options and submit a value only when it differs from the API default.
+- [x] Run focused API, MCP, scenario, and frontend tests; the 14 API, 41 MCP/scenario, and 78 frontend tests passed.
 
 ### Task 2: Persist accepted commitment and fill slots atomically
 
