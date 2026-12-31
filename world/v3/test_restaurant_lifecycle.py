@@ -108,9 +108,21 @@ class V3RestaurantLifecycleTests(TestCase):
         packet = choice.packet
         from world.codex import DecisionPacket
         typed_packet = DecisionPacket.model_validate(packet)
+        from world.v3.narrator_contract import narrator_input
+        narrator_packet = narrator_input(typed_packet)
         self.assertEqual(packet["seated_meal_wait"]["elapsed_wait_seconds"], 900)
         self.assertIsNone(typed_packet.meal_slot_capacity)
         self.assertIsNone(typed_packet.meal_preparation_seconds)
+        self.assertEqual(len(narrator_packet.options), 2)
+        self.assertTrue(all("meal has not arrived yet" in option.reason.lower()
+                            and "15 minutes" in option.reason.lower()
+                            and "patience" in option.reason.lower()
+                            for option in narrator_packet.options))
+        self.assertTrue(all(
+            not any("cook" in key or "kitchen" in key
+                    for key in option.details)
+            for option in narrator_packet.options
+        ))
         self.assertEqual(
             packet["seated_meal_wait"]["patience"],
             packet["person"]["traits"]["patience"],
