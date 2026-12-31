@@ -12,6 +12,8 @@ This roadmap sequences the authorized replacement of v2 simulation behavior with
 
 ## Delivery sequence
 
+The next bounded restaurant/staff-work slice is [V3 Multi-slot Cooking](../../plans/v3-multi-slot-cooking.md). It brings the accepted independent per-order slot model to current first-hotel v3, with three saved per-cook slots by default, SQL-backed FIFO fill and SimPy resource reconstruction. Its finite supported-roster assessment and any remaining larger-population limitation are part of the slice; this does not change the four-cook rota or imply a service guarantee.
+
 The current Stage 5 slice is [V3 Staff Boredom and Voluntary Reading](../../plans/v3-staff-boredom-and-reading.md), versioned by [ADR-0091](../../../docs/decisions/0091-v3-staff-boredom-and-voluntary-reading.md). It adds staff boredom growth, three explicitly scoped on-duty role/location cases, and off-duty reading for all roles at declared, personally known, accessible places. Work interruption and durable away-cook return travel remain in scope; no other on-duty recreation policy is implied.
 
 | # | Title | Status | Plan File | Commit | PR | Notes |
