@@ -20,8 +20,8 @@ from world.v3.persistence import (
     runtime_from_sql_snapshot,
 )
 from world.v3.sleep import (
-    effective_fatigue, grow_fatigue, predicted_wake_at, profile_for, sleep_kind_at,
-    seconds_until_tolerance,
+    effective_fatigue, grow_fatigue, initial_guest_fatigue, predicted_wake_at,
+    profile_for, sleep_kind_at, seconds_until_tolerance,
 )
 from world.v3.choices import apply_guest_choice, freeze_guest_choice, next_choice_available
 from world.v3.housekeeping import (
@@ -53,6 +53,22 @@ class FatigueModelTests(SimpleTestCase):
         self.assertEqual(grow_fatigue(Decimal("0.999"), 350_000, rate, 3600),
                          (Decimal("1.000"), 0))
 
+    def test_initial_guest_fatigue_uses_a_reproducible_bounded_wake_clock(self):
+        first = initial_guest_fatigue(721, "guest-001", 18 * 3600,
+                                      profile_for(721, "guest-001").growth_per_hour)
+        replay = initial_guest_fatigue(721, "guest-001", 18 * 3600,
+                                       profile_for(721, "guest-001").growth_per_hour)
+        other = initial_guest_fatigue(721, "guest-002", 18 * 3600,
+                                      profile_for(721, "guest-002").growth_per_hour)
+
+        self.assertEqual(first, replay)
+        self.assertGreater(first[0], Decimal("0"))
+        self.assertLessEqual(first[0], Decimal("0.700"))
+        self.assertNotEqual(first, other)
+        self.assertEqual(initial_guest_fatigue(721, "guest-001", 5 * 3600,
+                                               profile_for(721, "guest-001").growth_per_hour),
+                         (Decimal("0"), 0))
+
     def test_sleep_kind_boundaries_and_forecast_are_person_specific(self):
         self.assertEqual(sleep_kind_at(5 * 3600 + 59 * 60), "natural")
         self.assertEqual(sleep_kind_at(6 * 3600), "nap")
@@ -69,6 +85,79 @@ class FatigueModelTests(SimpleTestCase):
 
 
 class SleepHousekeepingInteractionTests(TestCase):
+    def test_definition_twenty_one_persists_guest_fatigue_at_run_and_scheduled_arrival_times(self):
+        from world.v3.hunger import profile_for as hunger_profile_for
+        from world.v3.thirst import profile_for as thirst_profile_for
+
+        seed = 72_101
+        run = create_run(
+            HotelStart("first_hotel", 18 * 3600, 4, 4, 1),
+            HotelSettings(seed=seed),
+        )
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        for guest in guests:
+            expected = initial_guest_fatigue(
+                seed, guest.code, run.simulation_time,
+                profile_for(seed, guest.code).growth_per_hour,
+            )
+            self.assertEqual((guest.fatigue, guest.fatigue_growth_remainder), expected)
+            self.assertEqual(guest.hunger_growth_per_hour,
+                             hunger_profile_for(seed, guest.code).growth_per_hour)
+            self.assertEqual(guest.thirst_growth_per_hour,
+                             thirst_profile_for(seed, guest.code).growth_per_hour)
+        self.assertGreater(len({guest.fatigue for guest in guests}), 1)
+
+        arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-001")
+        expected_arrival = initial_guest_fatigue(
+            seed, arrival.guest_code, arrival.due_at,
+            profile_for(seed, arrival.guest_code).growth_per_hour,
+        )
+        self.assertEqual(Decimal(arrival.profile["initial_fatigue"]), expected_arrival[0])
+        self.assertEqual(arrival.profile["initial_fatigue_growth_remainder"], expected_arrival[1])
+
+    def test_scheduled_guest_materializes_saved_fatigue_at_arrival_once(self):
+        from world.v3.persistence import commit_preparation_boundary, runtime_from_sql_snapshot
+
+        run = create_run(
+            HotelStart("first_hotel", 10 * 3600, 4, 4, 1),
+            HotelSettings(seed=72_102),
+        )
+        run.people.update(
+            hunger=Decimal("0"), fatigue=Decimal("0"), thirst=Decimal("0"),
+            recreation=Decimal("0"), pressure_deferrals={},
+        )
+        run.v3_housekeeping_obligations.update(
+            status="completed", completed_at=run.simulation_time,
+        )
+        arrival = run.v3_scheduled_guest_arrivals.get(guest_code="guest-001")
+        expected_fatigue = Decimal(arrival.profile["initial_fatigue"])
+        expected_remainder = arrival.profile["initial_fatigue_growth_remainder"]
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="scheduled-arrival-initial-fatigue",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            claim_next_run_command(run.pk, owner, generation)
+            runtime.advance_to(arrival.due_at)
+            commit_preparation_boundary(
+                run.pk, runtime, arrival.due_at, owner_id=owner,
+                fencing_generation=generation, command_id=command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        guest = run.people.get(code=arrival.guest_code)
+        self.assertEqual((guest.fatigue, guest.fatigue_growth_remainder),
+                         (expected_fatigue, expected_remainder))
+        self.assertEqual(run.events.filter(
+            person=guest, kind="v3.guest.arrived",
+        ).count(), 1)
+
     def test_thirst_crosses_during_nap_without_waking_and_is_offered_after_recovery(self):
         run = create_run(
             HotelStart("first_hotel", 8 * 3600, 1, 4, 1),

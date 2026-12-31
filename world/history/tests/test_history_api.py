@@ -245,6 +245,59 @@ class RunEventHistoryApiTests(TestCase):
         ]), {"limit": 2, "before_sequence": 6})
         self.assertEqual([event["sequence"] for event in next_owner_page.json()["records"]], [4, 5])
 
+    def test_staff_work_offer_events_are_visible_only_in_recipient_history(self):
+        location = Location.objects.create(
+            run=self.run, code="staff-work-privacy", name="Staffroom", x=0, y=0,
+            map_geometry={"x": 0, "y": 0, "width": 80, "height": 55},
+        )
+        recipient = Person.objects.create(
+            run=self.run, code="cook-privacy", name="Private Person",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=location,
+        )
+        other_person = Person.objects.create(
+            run=self.run, code="other-person", name="Other Person",
+            role=Person.Role.GUEST, age=30, gender="unspecified", location=location,
+        )
+        offer_event = WorldEvent.objects.create(
+            run=self.run, person=recipient, sequence=7, simulation_time=420,
+            kind="v3.staff_work.offer_created", actors=[recipient.code],
+            payload={"task_id": "order-guest-012", "commitment_basis": "voluntary",
+                     "private_marker": "off_duty_offer"},
+        )
+        response_event = WorldEvent.objects.create(
+            run=self.run, person=recipient, sequence=8, simulation_time=480,
+            kind="v3.staff_work.offer_response", actors=[recipient.code],
+            causal_event_sequence=offer_event.sequence,
+            payload={"task_id": "order-guest-012", "response": "decline",
+                     "private_marker": "declined_offer"},
+        )
+
+        public_feed = self.get_page(limit=100)
+        run_detail = serialize_run(self.run)
+        recipient_feed = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, recipient.code, "events",
+        ]), {"limit": 100})
+        other_feed = self.client.get(reverse("history:person-history", args=[
+            self.run.pk, other_person.code, "events",
+        ]), {"limit": 100})
+
+        self.assertEqual(public_feed.status_code, 200)
+        self.assertFalse({offer_event.kind, response_event.kind} & {
+            event["kind"] for event in public_feed.json()["events"]
+        })
+        self.assertFalse({offer_event.kind, response_event.kind} & {
+            event["kind"] for event in run_detail["events"]
+        })
+        self.assertNotIn("off_duty_offer", public_feed.content.decode())
+        self.assertNotIn("declined_offer", public_feed.content.decode())
+        recipient_events = recipient_feed.json()["records"]
+        self.assertEqual({offer_event.kind, response_event.kind} & {
+            event["kind"] for event in recipient_events
+        }, {offer_event.kind, response_event.kind})
+        self.assertFalse({offer_event.kind, response_event.kind} & {
+            event["kind"] for event in other_feed.json()["records"]
+        })
+
     def test_invalid_parameters_and_missing_run_return_api_errors(self):
         for params in ({"limit": "0"}, {"limit": "101"}, {"limit": "nope"},
                        {"before_sequence": "0"}, {"before_sequence": "4.5"}):

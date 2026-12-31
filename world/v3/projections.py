@@ -11,6 +11,7 @@ from world.models import (
     V3WaterJourney,
     V3RecreationEpisode,
     V3CookReturnJourney,
+    V3ReceptionistReturnJourney,
     RunRuntimeLease,
 )
 from world.scenarios.manifest import (
@@ -70,6 +71,12 @@ def serialize_run(run):
         for journey in V3CookReturnJourney.objects.filter(
             run=run, status=V3CookReturnJourney.Status.TRAVELLING,
         ).select_related("order__person")
+    }
+    active_receptionist_returns = {
+        journey.receptionist_id: journey
+        for journey in V3ReceptionistReturnJourney.objects.filter(
+            run=run, status=V3ReceptionistReturnJourney.Status.TRAVELLING,
+        ).select_related("checkin__guest")
     }
     latest_recreation = {}
     for episode in run.v3_recreation_episodes.filter(
@@ -201,6 +208,19 @@ def serialize_run(run):
                 "deadline_at": cook_return.arrival_due_at,
                 "remaining_seconds": max(0, cook_return.arrival_due_at - run.simulation_time),
                 "commitment": cook_return.commitment,
+            }
+        receptionist_return = active_receptionist_returns.get(person.pk)
+        if receptionist_return is not None:
+            item["work_journey"] = {
+                "id": receptionist_return.pk,
+                "task_id": f"v3-checkin:{receptionist_return.checkin_id}",
+                "status": receptionist_return.status,
+                "task_label": f"Return to reception for {receptionist_return.checkin.guest.name}",
+                "route": receptionist_return.route,
+                "started_at": receptionist_return.started_at,
+                "deadline_at": receptionist_return.arrival_due_at,
+                "remaining_seconds": max(0, receptionist_return.arrival_due_at - run.simulation_time),
+                "commitment": receptionist_return.commitment,
             }
         latest_episode = latest_recreation.get(person.pk)
         if latest_episode is not None:

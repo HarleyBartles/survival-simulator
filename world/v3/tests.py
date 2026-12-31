@@ -263,13 +263,13 @@ class V3RunCreationTests(TestCase):
         self.assertIn("pressure_deferral", kinds)
         self.assertTrue(any(option_id.startswith("accept-checkin:") for option_id in ids))
 
-    def test_default_definition_twenty_preserves_daily_meal_windows_and_inherits_volunteer_ruleset(self):
+    def test_default_definition_twenty_one_preserves_daily_meal_windows_and_inherits_volunteer_ruleset(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=8240),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "20")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v18")
+        self.assertEqual(run.scenario_manifest["definition_version"], "21")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v19")
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
@@ -384,12 +384,12 @@ class V3RunCreationTests(TestCase):
         self.assertTrue(all(person.supervisor.code == "staff-manager"
                             and person.location.code == "lobby" for person in receptionists))
 
-    def test_default_definition_twenty_persists_staggered_solo_arrivals(self):
+    def test_default_definition_twenty_one_persists_staggered_solo_arrivals(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 4, 4, 1), HotelSettings(seed=825),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "20")
+        self.assertEqual(run.scenario_manifest["definition_version"], "21")
         self.assertEqual(run.v3_configuration["arrival_policy"], {
             "seconds_after_start_by_guest_code": {
                 "guest-001": 1800, "guest-002": 2700,
@@ -407,21 +407,21 @@ class V3RunCreationTests(TestCase):
         initial_knowledge_sources = set(Evidence.objects.filter(
             run=run, predicate="personal_room_assignment",
         ).values_list("source", flat=True))
-        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v20"})
+        self.assertEqual(initial_knowledge_sources, {"first_hotel_definition_v21"})
         staff_meal_sources = set(Evidence.objects.filter(
             run=run, owner__role=Person.Role.STAFF, predicate="meal_service_schedule",
         ).values_list("source", flat=True))
-        self.assertEqual(staff_meal_sources, {"first_hotel_definition_v20"})
+        self.assertEqual(staff_meal_sources, {"first_hotel_definition_v21"})
         self.assertTrue(all(not item.party_code for item in run.people.filter(
             role=Person.Role.GUEST,
         )))
 
-    def test_default_definition_twenty_keeps_single_guest_in_house(self):
+    def test_default_definition_twenty_one_keeps_single_guest_in_house(self):
         run = _create_run(
             HotelStart("first_hotel", 70_000, 1, 4, 1), HotelSettings(seed=826),
         )
 
-        self.assertEqual(run.scenario_manifest["definition_version"], "20")
+        self.assertEqual(run.scenario_manifest["definition_version"], "21")
         self.assertFalse(run.v3_scheduled_guest_arrivals.exists())
         guest = run.people.get(role=Person.Role.GUEST)
         self.assertIsNotNone(guest.v3_room_assignment)
@@ -4549,14 +4549,14 @@ class V3WaterJourneyTests(TransactionTestCase):
         self.assertEqual(run.scenario_manifest, {
             "schema_version": 1,
             "scenario_code": "first_hotel",
-            "definition_version": "20",
+            "definition_version": "21",
         })
         self.assertEqual(run.v3_configuration["effective_settings"]["meal_service_windows"], {
             "breakfast": {"start_seconds": 25_200, "end_seconds": 32_400},
             "lunch": {"start_seconds": 43_200, "end_seconds": 50_400},
             "dinner": {"start_seconds": 64_800, "end_seconds": 79_200},
         })
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v18")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v19")
         self.assertEqual(run.simulation_time, 70000)
         self.assertEqual(run.people.count(), 13)
         self.assertEqual(run.people.filter(job_code="head_chef").count(), 1)
@@ -5474,27 +5474,103 @@ class V3RestaurantTests(TestCase):
         self.assertEqual(allocated, [self.waiter.pk])
         self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.SEATED)
 
-    def test_worker_expires_waiter_to_room_at_patience_deadline(self):
-        self.assertEqual(self.first.status, V3RestaurantOrder.Status.SEATED)
-        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.WAITING)
-        response = self.client.post(
-            reverse("runs:advance", args=[self.run.pk]), data="{}",
-            content_type="application/json", HTTP_IDEMPOTENCY_KEY="v3-wait-expiry-boundary",
-        )
-        self.assertEqual(response.status_code, 202, response.json())
-        worker = RunRuntimeWorker(self.run.pk, heartbeat_seconds=60)
-        try:
-            self.assertTrue(worker.run_once())
-        finally:
-            worker.close()
+    def test_worker_exposes_continue_or_leave_choice_at_patience_deadline(self):
+        from world.v3.choices import freeze_restaurant_wait_choice
 
-        self.run.refresh_from_db()
-        self.waiter.refresh_from_db()
-        self.assertEqual(self.run.simulation_time, self.waiter.patience_deadline)
-        self.assertEqual(self.waiter.status, V3RestaurantOrder.Status.RETURNING)
-        self.assertGreaterEqual(self.waiter.arrival_due_at, self.run.simulation_time)
-        expired = self.run.events.get(kind="v3.restaurant.wait_expired", person=self.waiter.person)
-        self.assertEqual(expired.payload["return_due_at"], self.waiter.arrival_due_at)
+        run = create_run(
+            HotelStart("first_hotel", 7 * 3600, 4, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=98_021),
+            scenario_definition_version="21",
+        )
+        from world.scenarios.manifest import run_supports_first_hotel_wait_expiry_choice
+        self.assertTrue(run_supports_first_hotel_wait_expiry_choice(run),
+                        f"{run.scenario_manifest} {run.bootstrap_ruleset}")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        first = arrive(run.pk, guests[0].pk, run.simulation_time, 600)
+        from world.v3.restaurant import arrive_from_travel, begin_restaurant_journey
+        travel = begin_restaurant_journey(
+            run.pk, guests[1].pk, run.simulation_time,
+            patience_seconds=600, meal_choice="standard",
+        )
+        waiter = arrive_from_travel(travel.pk, travel.arrival_due_at)
+        run.simulation_time = waiter.arrived_at
+        run.save(update_fields=["simulation_time"])
+        initial_choice = freeze_restaurant_wait_choice(run.pk, waiter.pk)
+        initial_choice.status = V3ChoiceRequest.Status.ANSWERED
+        initial_choice.answer = {"answer": {"option_id": f"wait:{waiter.pk}"}}
+        initial_choice.save(update_fields=["status", "answer"])
+        _, waiter, _ = apply_guest_choice(initial_choice.pk)
+        run.simulation_time = waiter.patience_deadline
+        run.save(update_fields=["simulation_time"])
+        self.assertEqual(first.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(waiter.status, V3RestaurantOrder.Status.WAITING)
+        from world.v3.restaurant import allocate_waiters
+        allocate_waiters(run, waiter.patience_deadline)
+
+        run.refresh_from_db()
+        waiter.refresh_from_db()
+        self.assertEqual(run.simulation_time, waiter.patience_deadline)
+        self.assertEqual(waiter.status, V3RestaurantOrder.Status.WAIT_CHOICE)
+        self.assertIsNone(waiter.arrival_due_at)
+        expired = run.events.get(kind="v3.restaurant.wait_expired", person=waiter.person)
+        self.assertNotIn("return_due_at", expired.payload)
+        choice = freeze_restaurant_wait_choice(run.pk, waiter.pk)
+        self.assertEqual(
+            {option["id"] for option in choice.packet["options"]},
+            {f"continue:{waiter.pk}", f"leave:{waiter.pk}"},
+        )
+        reasons = " ".join(option["reason"] for option in choice.packet["options"])
+        self.assertIn("breakfast", reasons.lower())
+        self.assertIn("09:00", reasons)
+
+    def test_expired_wait_can_continue_without_losing_fifo_position(self):
+        from world.v3.choices import apply_guest_choice, freeze_restaurant_wait_choice
+        from world.v3.restaurant import allocate_waiters
+
+        run = create_run(
+            HotelStart("first_hotel", 7 * 3600, 4, 4, 1),
+            HotelSettings(restaurant_tables=1, seed=98_022),
+            scenario_definition_version="21",
+        )
+        from world.scenarios.manifest import run_supports_first_hotel_wait_expiry_choice
+        self.assertTrue(run_supports_first_hotel_wait_expiry_choice(run),
+                        f"{run.scenario_manifest} {run.bootstrap_ruleset}")
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code"))
+        seated = arrive(run.pk, guests[0].pk, run.simulation_time, 600)
+        from world.v3.restaurant import arrive_from_travel, begin_restaurant_journey
+        travel = begin_restaurant_journey(
+            run.pk, guests[1].pk, run.simulation_time,
+            patience_seconds=600, meal_choice="standard",
+        )
+        waiter = arrive_from_travel(travel.pk, travel.arrival_due_at)
+        run.simulation_time = waiter.arrived_at
+        run.save(update_fields=["simulation_time"])
+        initial_choice = freeze_restaurant_wait_choice(run.pk, waiter.pk)
+        initial_choice.status = V3ChoiceRequest.Status.ANSWERED
+        initial_choice.answer = {"answer": {"option_id": f"wait:{waiter.pk}"}}
+        initial_choice.save(update_fields=["status", "answer"])
+        _, accepted, _ = apply_guest_choice(initial_choice.pk)
+        original_sequence, original_arrived_at = accepted.arrival_order, accepted.arrived_at
+        deadline = accepted.patience_deadline
+        run.simulation_time = deadline
+        run.save(update_fields=["simulation_time"])
+        allocate_waiters(run, deadline)
+
+        expiry_choice = freeze_restaurant_wait_choice(run.pk, waiter.pk)
+        expiry_choice.status = V3ChoiceRequest.Status.ANSWERED
+        expiry_choice.answer = {"answer": {
+            "option_id": f"continue:{waiter.pk}",
+        }}
+        expiry_choice.save(update_fields=["status", "answer"])
+        applied, continued, _ = apply_guest_choice(expiry_choice.pk)
+
+        self.assertEqual(applied.status, V3ChoiceRequest.Status.APPLIED)
+        self.assertEqual(continued.status, V3RestaurantOrder.Status.WAITING)
+        self.assertEqual(continued.arrival_order, original_sequence)
+        self.assertEqual(continued.arrived_at, original_arrived_at)
+        self.assertEqual(continued.patience_deadline, deadline + 600)
+        self.assertEqual(continued.wait_choice_request_id, expiry_choice.pk)
+        self.assertEqual(seated.status, V3RestaurantOrder.Status.SEATED)
 
     def test_due_cook_absence_releases_table_before_simultaneous_guest_arrival(self):
         from world.v3.restaurant import begin_restaurant_journey
@@ -8255,6 +8331,7 @@ class V3GuestTVRecreationTests(TransactionTestCase):
         self.assertEqual(tv["activity_code"], "watch_tv")
         self.assertEqual(tv["estimated_duration_seconds"], 1800)
         self.assertEqual(wait["review_interval_seconds"], 900)
+        self.assertIn("15 minutes", wait["reason"])
         choice.status = V3ChoiceRequest.Status.ANSWERED
         choice.answer = {"answer": {"option_id": tv["id"]}}
         choice.save(update_fields=["status", "answer"])
@@ -8295,6 +8372,20 @@ class V3GuestTVRecreationTests(TransactionTestCase):
             "episode_id": episode.pk, "status": V3RecreationEpisode.Status.COMPLETE,
             "watch_due_at": due_at,
         }])
+
+    def test_pressure_deferral_reason_names_the_actual_four_hour_interval(self):
+        run, guest = self._run_with_tv_due()
+        guest.pressure_deferrals = {"recreation": {"repeat_count": 4}}
+        guest.save(update_fields=["pressure_deferrals"])
+
+        choice = freeze_guest_choice(run.pk, guest.pk)
+
+        wait = next(item for item in choice.packet["options"]
+                    if item["id"] == "defer:recreation")
+        self.assertEqual(wait["review_interval_seconds"], 14_400)
+        self.assertEqual(wait["review_at"], run.simulation_time + 14_400)
+        self.assertIn("4 hours", wait["reason"])
+        self.assertNotIn("short interval", wait["reason"])
 
     def test_recreation_intention_keeps_food_and_rest_competing_options(self):
         run, guest = self._run_with_tv_due()

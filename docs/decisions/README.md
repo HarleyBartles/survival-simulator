@@ -85,7 +85,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amends 0056, 0068 and 0073 |
 | [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072 |
 | [0077](0077-v3-no-response-housekeeping-entry.md) | Handle unanswered v3 housekeeping knocks with private in-room permission | Accepted; amends 0010 and 0023 |
-| [0078](0078-v3-manager-directed-demand-work.md) | Let managers and deputies offer existing v3 demand work | Accepted; amends 0010, 0030 and 0070 |
+| [0078](0078-v3-manager-directed-demand-work.md) | Let managers and deputies offer existing v3 demand work | Superseded by 0095; amended by 0091 and 0094 |
 | [0079](0079-v3-preserve-unspecified-gender.md) | Preserve unspecified gender in v3 decision context | Accepted; amends 0061 |
 | [0080](0080-v3-direct-guest-reception-communication.md) | Let an arriving guest ask reception for saved meal hours | Accepted; amends 0012 and 0071; amended by 0086 |
 | [0081](0081-v3-guest-in-room-tv-recreation.md) | Offer voluntary guest TV recreation in assigned rooms | Accepted; amends 0060; amended by 0083 and 0084 |
@@ -98,7 +98,11 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0088](0088-v3-staff-pre-hunger-meal-opportunities.md) | Offer staff voluntary meals before hunger is due | Accepted; amends 0054, 0068 and 0073 |
 | [0089](0089-v3-seeded-guest-names.md) | Seed first-hotel gender and guest names in v3 Runs | Accepted; amends 0054 and 0071 |
 | [0090](0090-v3-seeded-staff-names.md) | Seed first-hotel staff display names in v3 Runs | Accepted; amends 0054 and 0089 |
-| [0091](0091-v3-staff-boredom-and-voluntary-reading.md) | Model staff boredom and voluntary role-aware reading | Accepted; amends 0030, 0078, 0083 and 0084 |
+| [0091](0091-v3-staff-boredom-and-voluntary-reading.md) | Model staff boredom and voluntary role-aware reading | Accepted; amended by 0094 and 0095; amends 0030, 0078, 0083 and 0084 |
+| [0092](0092-v3-restaurant-wait-and-cook-demand-corrections.md) | Preserve diner choice at restaurant wait expiry and reconcile cook demand | Accepted; amends 0028, 0029, 0031, 0052, 0056 and 0091 |
+| [0093](0093-v3-time-of-day-seeded-initial-guest-fatigue.md) | Seed time-of-day initial fatigue for first-hotel guests | Accepted; amends 0054 and 0062 |
+| [0094](0094-v3-location-agnostic-manager-work-offers.md) | Let accepted manager work offers travel to the task post | Accepted; amended by 0095; amends 0078 and 0091 |
+| [0095](0095-v3-engine-driven-management-work-dispatch.md) | Dispatch management work offers from the engine | Accepted; supersedes 0078; amends 0091 and 0094 |
 
 ## Writing and changing decisions
 

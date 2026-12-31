@@ -500,7 +500,7 @@ class StaffRecreationTests(TransactionTestCase):
         self.assertEqual(orders[2].status, V3RestaurantOrder.Status.SEATED)
 
     def test_changed_return_route_preserves_demand_for_a_later_cook_choice(self):
-        from world.v3.choices import cook_work_orders, freeze_cook_choice
+        from world.v3.choices import cook_work_orders
         from world.v3.restaurant import settle_cook_return_journey
         from world.codex import StaffWorkCommitmentName
 
@@ -570,6 +570,72 @@ class StaffRecreationTests(TransactionTestCase):
 
         self.assertEqual(journey.failure_code, "demand_gone")
         self.assertNotIn(order, cook_work_orders(run, cook, StaffWorkCommitmentName.VOLUNTARY))
+        event = WorldEvent.objects.get(
+            run=run, kind="v3.kitchen.cook_return_unavailable",
+            payload__return_journey_id=journey.pk,
+        )
+        self.assertFalse(event.payload["task_available"])
+
+    def test_cook_is_not_offered_the_order_for_their_own_seated_meal(self):
+        from world.codex import StaffWorkCommitmentName
+        from world.v3.choices import cook_work_orders, freeze_cook_choice
+
+        run = self._run(version="21", seed=91_014)
+        cook, other_cook = list(run.people.filter(job_code="cook").order_by("code")[:2])
+        cook.location = run.locations.get(code="restaurant")
+        cook.staff_schedule_code = "day_cook_early"
+        cook.save(update_fields=["location", "staff_schedule_code"])
+        other_cook.staff_schedule_code = "day_cook_late"
+        other_cook.save(update_fields=["staff_schedule_code"])
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=cook, arrival_order=1, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+
+        self.assertNotIn(
+            order, cook_work_orders(run, cook, StaffWorkCommitmentName.VOLUNTARY),
+        )
+        self.assertIn(
+            order, cook_work_orders(run, other_cook, StaffWorkCommitmentName.VOLUNTARY),
+        )
+
+    def test_own_diner_return_reconciles_departed_order_instead_of_preparing_it(self):
+        from world.models import V3ChoiceRequest
+        from world.v3.restaurant import settle_cook_return_journey, shortest_route
+
+        run = self._run(at=7 * 3600, seed=91_015)
+        cook = run.people.filter(job_code="cook").order_by("code").first()
+        cook.location = run.locations.get(code="restaurant")
+        cook.staff_schedule_code = "overnight_cook_early"
+        cook.save(update_fields=["location", "staff_schedule_code"])
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=cook, arrival_order=1, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+            table=run.restaurant_tables.first(),
+        )
+        choice = V3ChoiceRequest.objects.create(
+            run=run, person=cook, source_revision=run.revision,
+            packet={"request_id": "preexisting-self-order-choice", "options": []},
+        )
+        route, seconds = shortest_route(
+            run, cook.location_id, run.locations.get(code="kitchen").pk,
+        )
+        journey = V3CookReturnJourney.objects.create(
+            run=run, order=order, cook=cook, active_cook=cook, active_order=order,
+            choice=choice, commitment="voluntary", status=V3CookReturnJourney.Status.TRAVELLING,
+            route=route, started_at=run.simulation_time,
+            arrival_due_at=run.simulation_time + seconds,
+        )
+
+        settled = settle_cook_return_journey(run, journey.pk, journey.arrival_due_at)
+
+        order.refresh_from_db()
+        self.assertEqual(settled.failure_code, "demand_gone")
+        self.assertEqual(order.status, V3RestaurantOrder.Status.LEFT)
+        self.assertIsNone(order.table_id)
+        self.assertEqual(order.meal_outcome, "diner_left")
         event = WorldEvent.objects.get(
             run=run, kind="v3.kitchen.cook_return_unavailable",
             payload__return_journey_id=journey.pk,

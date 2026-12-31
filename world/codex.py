@@ -2117,7 +2117,7 @@ class StaffTaskOfferOption(TypedModel):
 
 
 class StaffContactTarget(TypedModel):
-    """A stable staff identity and job shown in a manager's work decision."""
+    """A stable staff identity and job used by typed work offer choices."""
 
     id: str
     name: str
@@ -2157,7 +2157,9 @@ class V3StaffWorkOfferOption(TypedModel):
                 raise ValueError("manager work offers must communicate why the task is needed")
         elif (self.offer_id is None or self.target_person_id is None
               or self.target_person_name is not None or self.target_job_code is not None
-              or self.offered_by_person_id is None or self.offered_by_person_name is None):
+              or ((self.offered_by_person_id is None) != (self.offered_by_person_name is None))
+              or (self.offered_by_person_id is None
+                  and self.communicated_facts.get("dispatch_source") != "management_work_queue")):
             raise ValueError("recipient choices require one identified pending work offer")
         if ((self.action == StaffTaskOfferActionName.ACCEPT)
                 != (self.commitment is not None)):
@@ -3079,8 +3081,8 @@ class DecisionPacket(TypedModel):
                 else:
                     if (option.target_person_id != self.person.id
                             or self.person.staff_profile.job_code not in definition.eligible_jobs
-                            or not option.offer_id or not option.offered_by_person_id):
-                        raise ValueError("v3 offer responses require the named eligible recipient")
+                            or not option.offer_id):
+                        raise ValueError("v3 offer responses require the eligible recipient")
                     if (option.action == StaffTaskOfferActionName.ACCEPT
                             and option.commitment not in (StaffWorkCommitmentName.SHIFT_DUTY,
                                                           StaffWorkCommitmentName.VOLUNTARY)):

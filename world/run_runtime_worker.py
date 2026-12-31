@@ -8,7 +8,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from world.decision import DecisionError
-from world.models import Run, RunCommand, V3ChoiceRequest, V3RestaurantOrder
+from world.models import Person, Run, RunCommand, V3ChoiceRequest, V3RestaurantOrder
 from world.run_runtime_commands import (
     RunRuntimeOwnershipError,
     acquire_run_lease,
@@ -142,7 +142,7 @@ class RunRuntimeWorker:
                         self.runtime, result = guest_result
                         return result
                     from world.v3.worker import (
-                        resolve_manager_work_offer_one, resolve_staff_work_offer_one,
+                        dispatch_staff_work_offer_one, resolve_staff_work_offer_one,
                     )
 
                     offer_result = resolve_staff_work_offer_one(
@@ -151,13 +151,6 @@ class RunRuntimeWorker:
                     )
                     if offer_result is not None:
                         self.runtime, result = offer_result
-                        return result
-                    manager_result = resolve_manager_work_offer_one(
-                        run, owner_id=self.owner_id,
-                        fencing_generation=self.generation, command_id=command.pk,
-                    )
-                    if manager_result is not None:
-                        self.runtime, result = manager_result
                         return result
                     from world.v3.worker import resolve_receptionist_one
 
@@ -187,14 +180,39 @@ class RunRuntimeWorker:
                             run, runtime=self.runtime, owner_id=self.owner_id,
                             fencing_generation=self.generation, command_id=command.pk,
                         )
-                    else:
-                        from world.v3.worker import resolve_housekeeper_one
-
-                        self.runtime, result = resolve_housekeeper_one(
-                            run, runtime=self.runtime, owner_id=self.owner_id,
-                            fencing_generation=self.generation, command_id=command.pk,
+                        return result
+                    dispatch_result = dispatch_staff_work_offer_one(
+                        run, owner_id=self.owner_id,
+                        fencing_generation=self.generation, command_id=command.pk,
+                    )
+                    if dispatch_result is not None:
+                        self.runtime, result = dispatch_result
+                        return result
+                    housekeeping_due = run.v3_housekeeping_obligations.filter(
+                        status="available", due_at__lte=run.simulation_time,
+                    ).exists()
+                    if housekeeping_due:
+                        from world.v3.housekeeping import (
+                            eligible_room_obligations, housekeeper_can_start_work,
                         )
-                    return result
+                        has_local_housekeeper = any(
+                            housekeeper_can_start_work(person, run.simulation_time)
+                            and eligible_room_obligations(run.pk, person.pk, run.simulation_time)
+                            for person in run.people.filter(
+                                role=Person.Role.STAFF, job_code="housekeeper",
+                            ).select_related("location").order_by("code")
+                        )
+                        if has_local_housekeeper:
+                            from world.v3.worker import resolve_housekeeper_one
+                            self.runtime, result = resolve_housekeeper_one(
+                                run, runtime=self.runtime, owner_id=self.owner_id,
+                                fencing_generation=self.generation, command_id=command.pk,
+                            )
+                            return result
+                        raise DecisionError(
+                            "no_eligible_housekeeper", "No housekeeper is available for due work",
+                        )
+                    raise DecisionError("no_eligible_v3_choice", "No eligible v3 choice could be resolved")
                 from world.v3.worker import resolve_cook_one
 
                 self.runtime, result = resolve_cook_one(

@@ -4,6 +4,7 @@ from world.decision import DecisionError
 from world.models import (
     Person, Run, RunCommand, V3ChoiceRequest, V3GuestCheckIn, V3RecreationEpisode,
     V3HousekeepingVisit, V3MealServiceWait, V3RestaurantOrder, V3CookReturnJourney,
+    V3ReceptionistReturnJourney,
 )
 from world.v3.persistence import commit_preparation_boundary
 from world.v3.persistence import runtime_from_sql_snapshot
@@ -17,8 +18,7 @@ from world.v3.choices import (
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
     next_choice_available, eligible_cook_for_run, eligible_receptionists_for_checkin,
     next_cook_work_boundary, next_staff_meal_opportunity_boundary,
-    apply_manager_work_choice, apply_staff_work_offer_response,
-    freeze_manager_work_choice, freeze_staff_work_offer_response,
+    apply_staff_work_offer_response, freeze_staff_work_offer_response,
 )
 from world.v3.hunger import guest_hunger_choice_due, sync_person_hunger_timers
 from world.v3.sleep import sleep_choice_due, sleep_route_available
@@ -124,6 +124,12 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).order_by("arrival_due_at", "pk").values_list("arrival_due_at", flat=True).first()
     if cook_return_due is not None:
         next_due = min([due for due in (next_due, cook_return_due) if due is not None])
+    receptionist_return_due = V3ReceptionistReturnJourney.objects.filter(
+        run=run, status=V3ReceptionistReturnJourney.Status.TRAVELLING,
+        arrival_due_at__gte=run.simulation_time,
+    ).order_by("arrival_due_at", "pk").values_list("arrival_due_at", flat=True).first()
+    if receptionist_return_due is not None:
+        next_due = min([due for due in (next_due, receptionist_return_due) if due is not None])
     arrival_due = V3RestaurantOrder.objects.filter(
         run=run, status__in=(V3RestaurantOrder.Status.TRAVELLING,
                             V3RestaurantOrder.Status.RETURNING),
@@ -184,6 +190,10 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         cook_boundary = next_cook_work_boundary(run)
         if cook_boundary is not None:
             next_due = min([due for due in (next_due, cook_boundary) if due is not None])
+    from world.v3.work_dispatch import next_off_duty_kitchen_offer_boundary
+    off_duty_kitchen_boundary = next_off_duty_kitchen_offer_boundary(run)
+    if off_duty_kitchen_boundary is not None:
+        next_due = min([due for due in (next_due, off_duty_kitchen_boundary) if due is not None])
     for status, patience_deadline, service_due_at, travel_due_at, receptionist_id, commitment in (
         run.v3_guest_checkins.filter(
             status__in=(V3GuestCheckIn.Status.WAITING, V3GuestCheckIn.Status.SERVICING,
@@ -340,18 +350,22 @@ def resolve_staff_work_offer_one(run: Run, *, owner_id, fencing_generation,
                           and option.get("offer_id")
                           for option in item.packet.get("options", ()))), None)
     if choice is None:
-        offer = V3StaffWorkOffer.objects.filter(
+        offers = V3StaffWorkOffer.objects.filter(
             run=run, status=V3StaffWorkOffer.Status.PENDING,
             response_choice__isnull=True,
-        ).order_by("created_at", "offered_to__code").first()
+        ).order_by("created_at", "offered_to__code")
+        offer = None
+        for pending in offers:
+            if V3ChoiceRequest.objects.filter(
+                    run=run, person_id=pending.offered_to_id,
+                    source_revision=run.revision,
+                    status__in=(V3ChoiceRequest.Status.FROZEN,
+                                V3ChoiceRequest.Status.ANSWERED),
+            ).exists():
+                continue
+            offer = pending
+            break
         if offer is None:
-            return None
-        if V3ChoiceRequest.objects.filter(
-                run=run, person_id=offer.offered_to_id,
-                source_revision=run.revision,
-                status__in=(V3ChoiceRequest.Status.FROZEN,
-                            V3ChoiceRequest.Status.ANSWERED),
-        ).exists():
             return None
         try:
             choice = freeze_staff_work_offer_response(
@@ -372,49 +386,15 @@ def resolve_staff_work_offer_one(run: Run, *, owner_id, fencing_generation,
     return None, result
 
 
-def resolve_manager_work_offer_one(run: Run, *, owner_id, fencing_generation,
-                                   command_id: int):
-    """Resolve one on-duty manager or deputy choice to contact qualified staff."""
-    from world.models import V3StaffWorkOffer
+def dispatch_staff_work_offer_one(run: Run, *, owner_id, fencing_generation,
+                                  command_id: int):
+    """Dispatch one deterministic management work offer without a manager choice."""
+    from world.v3.work_dispatch import dispatch_one
 
-    choices = V3ChoiceRequest.objects.filter(
-        run=run, person__job_code__in=("hotel_manager", "deputy_manager"),
-        status__in=(V3ChoiceRequest.Status.FROZEN, V3ChoiceRequest.Status.ANSWERED),
-        source_revision=run.revision,
-    ).order_by("created_at", "person__code")
-    choice = next((item for item in choices
-                   if any(option.get("kind") == "v3_staff_work_offer"
-                          and option.get("action") == "offer"
-                          for option in item.packet.get("options", ()))), None)
-    if choice is None:
-        if V3StaffWorkOffer.objects.filter(
-                run=run, status=V3StaffWorkOffer.Status.PENDING,
-        ).exists():
-            return None
-        managers = run.people.filter(
-            role=Person.Role.STAFF,
-            job_code__in=("hotel_manager", "deputy_manager"),
-        ).order_by("code")
-        for manager in managers:
-            try:
-                choice = freeze_manager_work_choice(
-                    run.pk, manager.pk, owner_id=owner_id,
-                    fencing_generation=fencing_generation,
-                )
-                break
-            except DecisionError as error:
-                if error.code not in ("manager_offers_unavailable", "no_manager_work_offers"):
-                    raise
-        if choice is None:
-            return None
-    resolved = (resolve_frozen_choice(choice.pk, owner_id=owner_id,
-                                      fencing_generation=fencing_generation)
-                if choice.status == V3ChoiceRequest.Status.FROZEN else choice)
-    _, _, result = apply_manager_work_choice(
-        resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
+    return dispatch_one(
+        run.pk, owner_id=owner_id, fencing_generation=fencing_generation,
         command_id=command_id,
     )
-    return None, result
 
 
 def resolve_cook_one(run: Run, *, runtime: RunRuntime | None, owner_id,
