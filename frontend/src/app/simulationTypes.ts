@@ -82,6 +82,7 @@ export interface SimulationRun {
     seats: Array<{ location_code: string; location_name: string; occupants: string[]; in_use: number; capacity: number }>
     active_preparations: Array<{ code: string; location: string; cook_name: string; slot_number: number; remaining_seconds: number; status: string }>
     active_eating?: Array<{ code: string; person_name: string; remaining_seconds: number }>
+    seated_wait_reviews?: Array<{ code: string; person_name: string; elapsed_seconds: number; review_in_seconds: number }>
   }
   reception_service?: {
     queued: number

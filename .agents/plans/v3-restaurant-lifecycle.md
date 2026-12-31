@@ -33,6 +33,22 @@
 - **Inventory:** classify actual singleton packets, provider bypasses and expected mechanical transitions. Handle ready-meal continuation and closed-service hunger; report other paths as assessed or deferred without creating a generic singleton framework.
 - **Validation:** meaningful failure-first tests for each claimed behavior, focused Django/API/MCP/narrator/frontend checks, full required local checks, a bounded real System One observation if feasible, fresh independent exact-head review, required hosted checks, merged PR and fast-forwarded `main`. Live results are mechanics evidence, not frequency or preference calibration.
 
+## Singleton and mechanical-boundary inventory
+
+This inventory is scoped to current v3 meal and person-choice paths; it is not a generic singleton framework.
+
+| Current path | Classification | Expected handling |
+| --- | --- | --- |
+| Ready prepared meal (`freeze_ready_meal_choice`) | Mechanical continuation when no other meaningful owner action is due; real owner decision when an alternative is due | Continue from the applied order choice into timed eating, or include the ready meal with the actually due alternative. Never issue a consume-only provider packet for definition 23. |
+| Seated diner at the 15-minute review | Real owner decision | Continue for another 15 minutes or leave; expose only the diner's elapsed wait, patience and feasible return route. |
+| Full restaurant table (`freeze_restaurant_wait_choice`) | Real owner decision | Wait for the existing bounded interval or return. On expiry, ask again whether to continue or leave; don't automatically send the diner away. |
+| Open meal opportunity without hunger due | Real owner decision | Offer the meal with an explicit pass option. If hunger is due, retain a pressure deferral only when a real meal choice is feasible. |
+| Hunger due while service is closed and no meal is feasible | No action exists yet, not a singleton choice | Omit `defer:hunger`; keep pressure growth. A guest with owner-known service hours gets an individually derived wake inside the existing one-hour lead and can voluntarily choose a feasible wait/travel action. Staff reconsider at existing break/off-shift boundaries; this slice adds no staff pre-opening wake. New relevant knowledge may make an ordinary eligible decision due sooner. |
+| Meal travel, FIFO seat allocation, prep completion, eating completion, return travel and service close | Mechanical persisted boundaries | Reconstruct and settle from SQL in deterministic order. They do not create a provider request unless a separate meaningful owner choice is due. |
+| Hunger, fatigue and recreation when their actions are feasible | Real pressure decisions with domain-specific alternatives | Keep each existing activity and purposeful deferral/competing option. Thirst remains a source-and-route constrained water choice without a generic singleton deferral. Do not suppress or auto-select these choices as part of meal continuation. |
+
+The inventory is supported by `next_choice_available`, the guest/staff choice builders, worker boundary dispatch, restaurant settlement and the focused lifecycle tests. Other singleton paths remain outside this meal-specific disposition.
+
 ## Tasks
 
 ### Task 1: Establish plan and custody
@@ -40,40 +56,40 @@
 - [x] Confirm current main contains the complete multi-slot work and canonical ADR/invariant/roadmap promotion.
 - [x] Retire `.agents/plans/v3-multi-slot-cooking.md` and remove its sole inbound roadmap link in the same commit, replacing it with the integrated result and this successor slice.
 - [x] Keep this plan active through implementation and its completing PR. Record implementation checkboxes in the delivering PR; do not create a later checkbox-only PR.
-- [ ] Add/refresh ADR-0098 for the chosen lifecycle semantics and update the ADR index and any materially affected invariant/roadmap guidance.
+- [x] Add/refresh ADR-0098 for the chosen lifecycle semantics and update the ADR index and any materially affected invariant/roadmap guidance. Existing simulation invariants already require owner choice, causal ordering, durable recovery and close-before-seat ordering; this slice does not materially change that rubric.
 
 ### Task 2: Add the seated meal-wait deadline and owner choice
 
-- [ ] Add a nullable per-order seated reconsideration deadline and latest applied review choice reference, with a migration and constraints appropriate to the order lifecycle.
-- [ ] Set the first deadline on initial seating and FIFO seat allocation for the new definition. Clear it on preparation completion, order cancellation, return, or another terminal transition.
-- [ ] Add a typed choice packet for continue/leave, including the exact elapsed seated seconds, the person's patience, a truthful no-meal-arrived statement, the feasible return location and its route duration. Do not expose cook or kitchen facts.
-- [ ] Add the boundary to worker availability/advance and SQL reconstruction. Apply continue by saving `now + 900`; apply leave by releasing the table, cancelling unconsumed preparation if needed, starting durable return travel, and waking the next FIFO diner.
-- [ ] Add failure-first tests for exact 900-second timing, no early or repeated prompt, both responses, repeat interval, prep/review tie, meal arriving first, leave during preparation, immediate table reuse, correct event provenance and replacement-worker recovery.
-- [ ] Assess the API/MCP run projection and narrator option contract; update only the fields and user-facing surface needed to make the current durable state understandable.
+- [x] Add a nullable per-order seated reconsideration deadline and latest applied review choice reference, with a migration and constraints appropriate to the order lifecycle.
+- [x] Set the first deadline on initial seating and FIFO seat allocation for the new definition. Clear it on preparation completion, order cancellation, return, or another terminal transition.
+- [x] Add a typed choice packet for continue/leave, including the exact elapsed seated seconds, the person's patience, a truthful no-meal-arrived statement, the feasible return location and its route duration. Do not expose cook or kitchen facts.
+- [x] Add the boundary to worker availability/advance and SQL reconstruction. Apply continue by saving `now + 900`; apply leave by releasing the table, cancelling unconsumed preparation if needed, starting durable return travel, and waking the next FIFO diner.
+- [x] Add failure-first tests for exact 900-second timing, no early or repeated prompt, both responses, repeat interval, prep/review tie, meal arriving first, leave during preparation, immediate table reuse, correct event provenance and replacement-worker recovery.
+- [x] Assess the API/MCP run projection and narrator option contract; update only the fields and user-facing surface needed to make the current durable state understandable.
 
 ### Task 3: Continue prepared meals and preserve real alternatives
 
-- [ ] Inventory all ready-meal singleton construction/dispatch and due alternative choices for guests and staff.
-- [ ] At preparation completion, continue valid meals into the existing timed eating state from the original applied order choice when no other meaningful owner choice is due.
-- [ ] If a genuine alternative is due, freeze one owner packet with the ready meal and the actual alternative; route selected actions to their existing handlers and leave the ready meal valid when another choice wins.
-- [ ] Preserve source-linked eating start/consumption events, table occupancy, hunger/hydration timing, staff return travel and exact-once settlement across worker replacement.
-- [ ] Add failure-first tests for ordinary continuation without a provider request, real competing choice, alternative selected, missing/stale source/order/diner, exact prep completion, worker replacement and no duplicated effects.
-- [ ] Update API/MCP/narrator consumers only where the added active state or source provenance requires it.
+- [x] Inventory all ready-meal singleton construction/dispatch and due alternative choices for guests and staff.
+- [x] At preparation completion, continue valid meals into the existing timed eating state from the original applied order choice when no other meaningful owner choice is due.
+- [x] If a genuine alternative is due, freeze one owner packet with the ready meal and the actual alternative; route selected actions to their existing handlers and leave the ready meal valid when another choice wins.
+- [x] Preserve source-linked eating start/consumption events, table occupancy, hunger/hydration timing, staff return travel and exact-once settlement across worker replacement.
+- [x] Add failure-first tests for ordinary continuation without a provider request, real competing choice, alternative selected, missing/stale source/order/diner, exact prep completion, worker replacement and no duplicated effects.
+- [x] Update API/MCP/narrator consumers only where the added active state or source provenance requires it.
 
 ### Task 4: Schedule a known pre-opening hunger reconsideration
 
-- [ ] Inventory guest and staff hunger-due behavior while service is closed, including `next_choice_available`, frozen packet construction and hunger timers.
-- [ ] Suppress a hunger deferral when no meal action is feasible. Preserve any other currently meaningful choices and normal pressure growth.
-- [ ] Extend the current input-derived per-person meal opportunity boundary to the next known service opening's last 60 minutes, using only the persisted schedule, owner-scoped evidence and stable seeded attention. Preserve exact decision-loop behavior for asleep, travelling or otherwise occupied people.
-- [ ] At the boundary, validate the known opening, route, current state and attention; offer voluntary travel-and-wait only under existing ADR-0052 semantics. Recompute from durable SQL state after worker replacement and when relevant owner knowledge changes.
-- [ ] Add failure-first tests for closed/no-food no-packet behavior, ongoing hunger growth, person-specific wake times, timing at the one-hour edge, reconstruction, busy/sleeping guest reconsideration, new schedule knowledge, stale route/schedule and no duplicated/synchronized prompts.
+- [x] Inventory guest and staff hunger-due behavior while service is closed, including `next_choice_available`, frozen packet construction and hunger timers.
+- [x] Suppress a hunger deferral when no meal action is feasible. Preserve any other currently meaningful choices and normal pressure growth.
+- [x] Extend the current input-derived per-person meal opportunity boundary to the next known service opening's last 60 minutes, using only the persisted schedule, owner-scoped evidence and stable seeded attention. Preserve exact decision-loop behavior for asleep, travelling or otherwise occupied people.
+- [x] At the boundary, validate the known opening, route, current state and attention; offer voluntary travel-and-wait only under existing ADR-0052 semantics. Recompute from durable SQL state after worker replacement and when relevant owner knowledge changes.
+- [x] Add failure-first tests for closed/no-food no-packet behavior, ongoing hunger growth, person-specific wake times, timing at the one-hour edge, reconstruction, busy/sleeping guest reconsideration, new schedule knowledge, stale route/schedule and no duplicated/synchronized prompts.
 
 ### Task 5: Validate, observe and close out
 
-- [ ] Finish a source inventory of remaining actual singleton packets and transitions; classify each as a real choice, mechanical continuation, or deferred domain decision.
-- [ ] Run focused tests and user-requested verification. Use a bounded representative live System One Run only if it can answer the timing/choice mechanics without forcing choices. Preserve useful evidence with limitations; stop and investigate stalls or provider errors.
-- [ ] Verify new current Runs start and recover. If a schema change makes disposable Runs incompatible, inspect their evidence purpose and release state before using the named scoped cleanup procedure; preserve active/unreleased Runs and unrelated data.
-- [ ] Update this plan's completed implementation tasks, ADR index, roadmap, invariants and affected API/narrator/UI contracts in the delivering PR.
+- [x] Finish a source inventory of remaining actual singleton packets and transitions; classify each as a real choice, mechanical continuation, or deferred domain decision.
+- [x] Run focused tests and user-requested verification. Use a bounded representative live System One Run only if it can answer the timing/choice mechanics without forcing choices. Preserve useful evidence with limitations; stop and investigate stalls or provider errors.
+- [x] Verify new current Runs start and recover. If a schema change makes disposable Runs incompatible, inspect their evidence purpose and release state before using the named scoped cleanup procedure; preserve active/unreleased Runs and unrelated data.
+- [x] Update this plan's completed implementation tasks, ADR index, roadmap, invariants and affected API/narrator/UI contracts in the delivering PR.
 - [ ] Obtain a fresh independent review of the exact final head; reviewer reads root `REVIEW.md` and this plan. Resolve findings and repeat review; confirm all required exact-head checks green, merge the authorized PR, and fast-forward `main`.
 
 ## Stop conditions

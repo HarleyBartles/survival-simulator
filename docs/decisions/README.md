@@ -105,6 +105,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0095](0095-v3-engine-driven-management-work-dispatch.md) | Dispatch management work offers from the engine | Accepted; supersedes 0078; amends 0091 and 0094; amended by 0097 |
 | [0096](0096-windows-credential-manager-hosted-fallback-startup.md) | Deliver hosted fallback credentials to application children from Windows Credential Manager | Accepted; amends 0074 |
 | [0097](0097-v3-multi-slot-cooking.md) | Use saved per-cook capacity for v3 meal preparation | Accepted; amends 0034, 0058, 0075, 0076 and 0095 |
+| [0098](0098-v3-seated-meal-patience-and-continuation.md) | Preserve choice and continue the v3 restaurant meal lifecycle | Accepted; amends 0028, 0029, 0031, 0052, 0058, 0073, 0075, 0086 and 0092 |
 
 ## Writing and changing decisions
 

@@ -42,6 +42,7 @@ DEFAULT_V3_MEAL_WINDOWS = {
 }
 MAX_MEAL_SERVICE_WAIT_SECONDS = 60 * 60
 MEAL_OPPORTUNITY_ATTENTION_SPAN_SECONDS = 60 * 60
+PRE_SERVICE_ATTENTION_PURPOSE = "guest-pre-service-meal-attention-v1"
 
 
 def resolve_v3_meal_windows(windows=None):
@@ -56,7 +57,7 @@ def resolve_v3_meal_windows(windows=None):
 
 def meal_windows_for_run(run):
     """Return persisted definition-5+ windows, leaving historical Runs unchanged."""
-    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}):
+    if (run is None or (run.scenario_manifest or {}).get("definition_version") not in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}):
         return None
     settings = (run.v3_configuration or {}).get("effective_settings", {})
     windows = settings.get("meal_service_windows")
@@ -184,3 +185,19 @@ def guest_meal_opportunity_attention_at(run, person_code: str, service_window,
         f"day-{day}-{MealWindowName(service_window).value}", span,
     )
     return window_start + offset
+
+
+def guest_pre_service_meal_attention_at(run, person_code: str, service_window,
+                                        opening_at: int, lead_seconds: int) -> int:
+    """Choose one stable person-specific attention boundary in the pre-open lead."""
+    from world.v3.seeded_draws import stable_integer
+
+    if lead_seconds <= 0:
+        raise ValueError("pre-service attention lead must be positive")
+    start = opening_at - lead_seconds
+    day = opening_at // SECONDS_PER_DAY
+    offset = stable_integer(
+        run.seed, person_code, PRE_SERVICE_ATTENTION_PURPOSE,
+        f"day-{day}-{MealWindowName(service_window).value}", lead_seconds,
+    )
+    return start + offset

@@ -50,7 +50,7 @@ class GuestReadingChoiceTests(TransactionTestCase):
         self.assertNotIn("restaurant", {item["target_location_id"] for item in reading})
         self.assertEqual(
             set(choice.packet["person"]["known_location_codes"]),
-            {guest.location.code, "lobby", "lounge"},
+            {guest.location.code, "restaurant", "lobby", "lounge"},
         )
         evidence = choice.packet["known_evidence"]
         reading_facts = [item for item in evidence

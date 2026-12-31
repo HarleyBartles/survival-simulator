@@ -159,7 +159,9 @@ def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3Res
         order.table = table
         order.status = V3RestaurantOrder.Status.SEATED
         order.seated_at = at
-        order.save(update_fields=["table", "status", "seated_at"])
+        order.seated_wait_review_at = initial_seated_wait_review_at(run, at)
+        order.save(update_fields=["table", "status", "seated_at",
+                                  "seated_wait_review_at"])
         fill_committed_cook_slots(run, at)
     return order
 
@@ -224,6 +226,77 @@ def begin_restaurant_journey(run_id: int, person_id: int, at: int,
     return order
 
 
+def initial_seated_wait_review_at(run: Run, seated_at: int) -> int | None:
+    """Return the new-definition first review, leaving older orders unchanged."""
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+
+    return (seated_at + 900
+            if run_supports_first_hotel_restaurant_lifecycle(run) else None)
+
+
+@transaction.atomic
+def resolve_seated_meal_wait(order_id: int, at: int, *, action: str,
+                             choice_request_id: int) -> V3RestaurantOrder:
+    """Apply one diner-owned reconsideration of a seated meal wait."""
+    initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    order = V3RestaurantOrder.objects.select_for_update().select_related(
+        "person", "person__location", "return_location",
+    ).get(pk=order_id, run=run)
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+
+    if (not run_supports_first_hotel_restaurant_lifecycle(run)
+            or at != run.simulation_time
+            or order.status not in (V3RestaurantOrder.Status.SEATED,
+                                    V3RestaurantOrder.Status.PREPARING)
+            or order.person.location.code != "restaurant"
+            or order.seated_at is None or order.seated_wait_review_at is None
+            or at < order.seated_wait_review_at
+            or (order.status == V3RestaurantOrder.Status.PREPARING
+                and order.preparation_due_at is not None
+                and order.preparation_due_at <= at)):
+        raise RestaurantRuleError("seated meal wait review is no longer available")
+    if action == "continue_waiting":
+        order.seated_wait_choice_request_id = choice_request_id
+        order.seated_wait_review_at = at + 900
+        order.save(update_fields=("seated_wait_choice_request", "seated_wait_review_at"))
+        append_event(
+            run, "v3.restaurant.seated_wait_continued", at=at,
+            person_id=order.person_id, actors=(order.person.code,),
+            location_id=order.person.location_id,
+            payload={"order_id": order.pk, "choice_request_id": choice_request_id,
+                     "elapsed_wait_seconds": at - order.seated_at,
+                     "next_review_at": order.seated_wait_review_at},
+        )
+        return order
+    if action != "leave_without_eating":
+        raise RestaurantRuleError("unknown seated meal wait decision")
+    target = restaurant_return_location(order)
+    route, travel_seconds = shortest_route(run, order.person.location_id, target.pk)
+    if route is None:
+        raise RestaurantRuleError("diner return location is not reachable from the restaurant")
+    order.status = V3RestaurantOrder.Status.RETURNING
+    order.meal_outcome = "left_before_meal"
+    order.table = None
+    order.preparation_due_at = None
+    order.arrival_due_at = at + travel_seconds
+    order.travel_route = route
+    order.seated_wait_choice_request_id = choice_request_id
+    order.seated_wait_review_at = None
+    order.save(update_fields=("status", "meal_outcome", "table", "preparation_due_at",
+                              "arrival_due_at", "travel_route",
+                              "seated_wait_choice_request", "seated_wait_review_at"))
+    append_event(
+        run, "v3.restaurant.seated_wait_left", at=at, person_id=order.person_id,
+        actors=(order.person.code,), location_id=order.person.location_id,
+        payload={"order_id": order.pk, "choice_request_id": choice_request_id,
+                 "elapsed_wait_seconds": at - order.seated_at,
+                 "cancelled_preparation": order.cook_id is not None},
+    )
+    allocate_waiters(run, at)
+    return order
+
+
 @transaction.atomic
 def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
@@ -250,7 +323,8 @@ def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
                       else "v3.restaurant.guest_returned_to_room")
         choice_request_id = (order.consumption_choice_request_id
                              if order.meal_outcome == "consumed"
-                             else order.wait_choice_request_id)
+                             else order.seated_wait_choice_request_id
+                             or order.wait_choice_request_id)
         append_event(
             run, event_kind, at=at,
             person_id=order.person_id, actors=(order.person.code,),
@@ -269,7 +343,9 @@ def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
     order.arrival_due_at = None
     if table is not None:
         order.seated_at = at
-    order.save(update_fields=["status", "table", "arrival_due_at", "seated_at"])
+        order.seated_wait_review_at = initial_seated_wait_review_at(run, at)
+    order.save(update_fields=["status", "table", "arrival_due_at", "seated_at",
+                              "seated_wait_review_at"])
     event_kind = ("v3.restaurant.staff_arrived" if order.person.role == Person.Role.STAFF
                   else "v3.restaurant.guest_arrived")
     append_event(
@@ -751,7 +827,9 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
         order.table = table
         order.status = V3RestaurantOrder.Status.SEATED
         order.seated_at = at
-        order.save(update_fields=["table", "status", "seated_at"])
+        order.seated_wait_review_at = initial_seated_wait_review_at(run, at)
+        order.save(update_fields=["table", "status", "seated_at",
+                                  "seated_wait_review_at"])
         append_event(
             run, ("v3.restaurant.staff_seated" if order.person.role == Person.Role.STAFF
                   else "v3.restaurant.guest_seated"), at=at, person_id=order.person_id,
@@ -816,7 +894,8 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
     else:
         order.status = V3RestaurantOrder.Status.DISCARDED
         order.meal_outcome = "unclaimed"
-    order.save(update_fields=["status", "meal_outcome"])
+    order.seated_wait_review_at = None
+    order.save(update_fields=["status", "meal_outcome", "seated_wait_review_at"])
     append_event(
         run, "v3.kitchen.preparation_settled", at=at, person_id=order.person_id,
         actors=tuple(code for code in (
@@ -832,6 +911,67 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
             completed_order_ids_by_cook={order.cook_id: (order.pk,)},
         )
     return order
+
+
+@transaction.atomic
+def continue_prepared_meal(run: Run, order_id: int, at: int) -> V3RestaurantOrder:
+    """Begin timed eating from the diner’s already-applied meal choice."""
+    locked_run = Run.objects.select_for_update().get(pk=run.pk)
+    order = V3RestaurantOrder.objects.select_for_update().select_related(
+        "person", "person__location", "choice_request",
+    ).get(pk=order_id, run=locked_run)
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    from world.models import V3ChoiceRequest
+
+    if (not run_supports_first_hotel_restaurant_lifecycle(locked_run)
+            or order.status != V3RestaurantOrder.Status.READY
+            or order.person.location.code != "restaurant"
+            or order.choice_request_id is None or at != locked_run.simulation_time
+            or order.choice_request.status != V3ChoiceRequest.Status.APPLIED
+            or locked_run.meal_eating_seconds <= 0):
+        raise RestaurantRuleError("prepared meal cannot continue from its saved meal choice")
+    order.status = V3RestaurantOrder.Status.EATING
+    order.eating_due_at = at + locked_run.meal_eating_seconds
+    order.consumption_choice_request_id = order.choice_request_id
+    order.save(update_fields=("status", "eating_due_at", "consumption_choice_request"))
+    append_event(
+        locked_run, "v3.restaurant.eating_started", at=at,
+        person_id=order.person_id, actors=(order.person.code,),
+        location_id=order.person.location_id,
+        payload={"order_id": order.pk,
+                 "choice_request_id": order.choice_request_id,
+                 "eating_due_at": order.eating_due_at,
+                 "continuation_of_applied_meal_choice": True},
+    )
+    return order
+
+
+@transaction.atomic
+def continue_ready_meals_without_choice(run: Run) -> tuple[int, ...]:
+    """Continue saved meal choices that have no currently due competing action."""
+    locked_run = Run.objects.select_for_update().get(pk=run.pk)
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    if not run_supports_first_hotel_restaurant_lifecycle(locked_run):
+        return ()
+    from world.v3.choices import ready_meal_has_competing_choice
+
+    continued = []
+    orders = V3RestaurantOrder.objects.select_related(
+        "person", "person__location",
+    ).filter(
+        run=locked_run, status=V3RestaurantOrder.Status.READY,
+        person__location__code="restaurant",
+    ).order_by("arrival_order", "person__code")
+    for order in orders:
+        if not ready_meal_has_competing_choice(locked_run, order):
+            started = continue_prepared_meal(locked_run, order.pk, locked_run.simulation_time)
+            continued.append(started.pk)
+    if continued:
+        from world.v3.choices import _advance_decision_state
+        locked_run.revision += 1
+        _advance_decision_state(locked_run)
+        locked_run.save(update_fields=("revision", "decision_state_version"))
+    return tuple(continued)
 
 
 @transaction.atomic

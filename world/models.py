@@ -438,6 +438,10 @@ class V3RestaurantOrder(models.Model):
         "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
         related_name="restaurant_wait_orders",
     )
+    seated_wait_choice_request = models.ForeignKey(
+        "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="restaurant_seated_wait_orders",
+    )
     consumption_choice_request = models.ForeignKey(
         "V3ChoiceRequest", on_delete=models.PROTECT, null=True, blank=True,
         related_name="restaurant_consumption_orders",
@@ -450,6 +454,7 @@ class V3RestaurantOrder(models.Model):
     arrival_order = models.PositiveBigIntegerField()
     arrived_at = models.PositiveBigIntegerField()
     seated_at = models.PositiveBigIntegerField(null=True, blank=True)
+    seated_wait_review_at = models.PositiveBigIntegerField(null=True, blank=True)
     arrival_due_at = models.PositiveBigIntegerField(null=True, blank=True)
     travel_route = models.JSONField(default=list)
     patience_deadline = models.PositiveBigIntegerField()
@@ -485,6 +490,13 @@ class V3RestaurantOrder(models.Model):
                            | Q(status__in=["travelling", "returning", "wait_choice", "waiting", "seated", "preparing", "ready", "served", "left", "burned", "discarded"],
                                eating_due_at__isnull=True)),
                 name="v3_restaurant_eating_due_matches_status",
+            ),
+            models.CheckConstraint(
+                condition=(Q(seated_wait_review_at__isnull=True)
+                           | Q(status__in=["seated", "preparing"],
+                               seated_at__isnull=False,
+                               seated_wait_review_at__gt=F("seated_at"))),
+                name="v3_restaurant_seated_review_matches_status",
             ),
             models.CheckConstraint(
                 condition=(Q(accepted_work_choice__isnull=True, accepted_work_commitment="")

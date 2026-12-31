@@ -351,7 +351,7 @@ class SleepHousekeepingInteractionTests(TestCase):
             worker.close()
 
         episode = run.v3_sleep_episodes.get(person=manager)
-        self.assertEqual(episode.choice.packet["contract_version"], 53)
+        self.assertEqual(episode.choice.packet["contract_version"], 54)
         legacy_staff_packet = dict(episode.choice.packet)
         legacy_staff_packet["contract_version"] = 44
         with self.assertRaises(ValueError):
