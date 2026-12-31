@@ -27,7 +27,8 @@ def effective_cook_slot_capacity(run: Run) -> int:
     return int(run.meal_slot_capacity)
 
 
-def _fill_committed_cook_slots(run: Run, cook: Person, at: int) -> tuple[int, ...]:
+def _fill_committed_cook_slots(run: Run, cook: Person, at: int, *,
+                               completed_order_ids=()) -> tuple[int, ...]:
     """Fill free slots from FIFO seated demand after an accepted cook commitment."""
     capacity = effective_cook_slot_capacity(run)
     active = V3RestaurantOrder.objects.filter(
@@ -44,6 +45,14 @@ def _fill_committed_cook_slots(run: Run, cook: Person, at: int) -> tuple[int, ..
         run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
         accepted_work_choice__isnull=False,
     ).order_by("ordered_at", "arrival_order", "pk").first()
+    if anchor is None and completed_order_ids:
+        anchor = V3RestaurantOrder.objects.filter(
+            run=run, cook=cook, pk__in=tuple(completed_order_ids),
+            status__in=(V3RestaurantOrder.Status.READY,
+                        V3RestaurantOrder.Status.BURNED,
+                        V3RestaurantOrder.Status.DISCARDED),
+            accepted_work_choice__isnull=False,
+        ).order_by("ordered_at", "arrival_order", "pk").first()
     if anchor is None:
         return ()
     from world.codex import (
@@ -83,7 +92,8 @@ def _fill_committed_cook_slots(run: Run, cook: Person, at: int) -> tuple[int, ..
 
 
 @transaction.atomic
-def fill_committed_cook_slots(run: Run, at: int, *, cook_ids=None) -> tuple[int, ...]:
+def fill_committed_cook_slots(run: Run, at: int, *, cook_ids=None,
+                              completed_order_ids_by_cook=None) -> tuple[int, ...]:
     """Atomically fill free slots for still-committed cooks from real FIFO demand."""
     run = Run.objects.select_for_update().get(pk=run.pk)
     _require_v3(run)
@@ -93,8 +103,12 @@ def fill_committed_cook_slots(run: Run, at: int, *, cook_ids=None) -> tuple[int,
     if cook_ids is not None:
         cooks = cooks.filter(pk__in=tuple(sorted(set(cook_ids))))
     started = []
+    completed_order_ids_by_cook = completed_order_ids_by_cook or {}
     for cook in cooks.select_related("location").order_by("code"):
-        started.extend(_fill_committed_cook_slots(run, cook, at))
+        started.extend(_fill_committed_cook_slots(
+            run, cook, at,
+            completed_order_ids=completed_order_ids_by_cook.get(cook.pk, ()),
+        ))
     return tuple(started)
 
 
@@ -418,7 +432,8 @@ def restaurant_return_location(order):
 @transaction.atomic
 def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
                       choice_request_id: int | None = None,
-                      commitment=None, *, automatic_fill: bool = False) -> V3RestaurantOrder:
+                      commitment=None, *, automatic_fill: bool = False,
+                      acceptance_already_recorded: bool = False) -> V3RestaurantOrder:
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
@@ -463,7 +478,8 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
         )
     order.save(update_fields=["status", "cook", "ordered_at", "preparation_due_at",
                               "accepted_work_choice", "accepted_work_commitment"])
-    if choice_request_id is not None and not automatic_fill:
+    if (choice_request_id is not None and not automatic_fill
+            and not acceptance_already_recorded):
         append_event(
             run, "v3.kitchen.work_accepted", at=at, person_id=cook.pk,
             actors=(cook.code, order.person.code), location_id=cook.location_id,
@@ -681,6 +697,7 @@ def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookRetu
         order.pk, cook.pk, at, run.meal_preparation_seconds,
         choice_request_id=journey.choice_id,
         commitment=StaffWorkCommitmentName(journey.commitment),
+        acceptance_already_recorded=True,
     )
     fill_committed_cook_slots(run, at, cook_ids=(cook.pk,))
     append_event(
@@ -810,7 +827,10 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
                  "diner_present": diner_present, "cook_attended": attended},
     )
     if order.cook_id is not None:
-        fill_committed_cook_slots(run, at, cook_ids=(order.cook_id,))
+        fill_committed_cook_slots(
+            run, at, cook_ids=(order.cook_id,),
+            completed_order_ids_by_cook={order.cook_id: (order.pk,)},
+        )
     return order
 
 

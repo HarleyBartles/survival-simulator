@@ -243,10 +243,20 @@ class MultiSlotCookingAcceptanceTests(TestCase):
         )
 
         self.assertIsNotNone(journey)
+        acceptance_events = list(WorldEvent.objects.filter(
+            run=run, kind="v3.kitchen.work_accepted",
+        ).values_list("payload", flat=True))
+        self.assertEqual(len(acceptance_events), 1)
+        self.assertEqual(acceptance_events[0]["choice_request_id"], choice.pk)
         self.assertFalse(V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.PREPARING,
         ).exists())
         settled = settle_cook_return_journey(run, journey.pk, journey.arrival_due_at)
+        acceptance_events = list(WorldEvent.objects.filter(
+            run=run, kind="v3.kitchen.work_accepted",
+        ).values_list("payload", flat=True))
+        self.assertEqual(len(acceptance_events), 1)
+        self.assertEqual(acceptance_events[0]["choice_request_id"], choice.pk)
         active = list(V3RestaurantOrder.objects.filter(
             run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
         ).order_by("arrival_order"))
@@ -403,8 +413,55 @@ class MultiSlotCookingAcceptanceTests(TestCase):
             self.assertEqual(WorldEvent.objects.filter(
                 run=run, kind="v3.kitchen.preparation_settled",
             ).count(), 3)
+            refilled = orders[3]
+            refilled.refresh_from_db()
+            self.assertEqual(refilled.status, V3RestaurantOrder.Status.PREPARING)
+            self.assertEqual(refilled.cook_id, cook.pk)
+            self.assertEqual(refilled.accepted_work_choice_id, choice.pk)
+            self.assertEqual(refilled.accepted_work_commitment,
+                             StaffWorkCommitmentName.SHIFT_DUTY.value)
+            self.assertEqual(refilled.ordered_at, due_at)
+            self.assertEqual(refilled.preparation_due_at,
+                             due_at + run.meal_preparation_seconds)
+            self.assertEqual(WorldEvent.objects.filter(
+                run=run, kind="v3.kitchen.preparation_slot_filled",
+                payload__order_id=refilled.pk,
+            ).count(), 1)
         finally:
             release_run_lease(run.pk, replacement_owner, replacement_generation)
+
+    def test_capacity_one_replacement_boundary_refills_from_just_completed_acceptance(self):
+        run, cook, orders, choice = self._run_with_seated_orders(capacity=1, count=2)
+        self._accept(run, cook, orders[0], choice)
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            due_at = run.simulation_time + run.meal_preparation_seconds
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="single-slot-completion-refill",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk,
+                             command.pk)
+            runtime.advance_to(due_at)
+            with patch("world.v3.choices.next_choice_available", return_value=False):
+                commit_preparation_boundary(
+                    run.pk, runtime, due_at, owner_id=owner,
+                    fencing_generation=generation, command_id=command.pk,
+                    attended_order_ids=(orders[0].pk,),
+                )
+            orders[1].refresh_from_db()
+            self.assertEqual(orders[1].status, V3RestaurantOrder.Status.PREPARING)
+            self.assertEqual(orders[1].cook_id, cook.pk)
+            self.assertEqual(orders[1].accepted_work_choice_id, choice.pk)
+            self.assertEqual(orders[1].ordered_at, due_at)
+            self.assertEqual(orders[1].preparation_due_at,
+                             due_at + run.meal_preparation_seconds)
+        finally:
+            release_run_lease(run.pk, owner, generation)
 
     def test_reconciliation_releases_a_slot_only_after_sql_completion(self):
         run, cook, orders, choice = self._run_with_seated_orders(count=4)

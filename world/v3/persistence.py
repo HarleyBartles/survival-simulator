@@ -979,7 +979,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             ))
             arrived_orders = []
             settled_orders = []
-            settled_cook_ids = set()
+            settled_order_ids_by_cook = {}
             wait_deadline_due = False
             arrived_guests = []
             for order in orders:
@@ -1024,10 +1024,13 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 )
                 settled_orders.append(order.pk)
                 if order.cook_id is not None:
-                    settled_cook_ids.add(order.cook_id)
-            if settled_cook_ids:
+                    settled_order_ids_by_cook.setdefault(order.cook_id, []).append(order.pk)
+            if settled_order_ids_by_cook:
                 from world.v3.restaurant import fill_committed_cook_slots
-                fill_committed_cook_slots(run, at, cook_ids=settled_cook_ids)
+                fill_committed_cook_slots(
+                    run, at, cook_ids=settled_order_ids_by_cook,
+                    completed_order_ids_by_cook=settled_order_ids_by_cook,
+                )
             if wait_deadline_due:
                 from world.v3.restaurant import allocate_waiters
 

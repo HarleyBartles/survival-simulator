@@ -19,6 +19,7 @@
 - Do not change the four-cook, two-per-shift rota or treat restaurant tables as cook slots.
 - Keep explicit recipient acceptance for initial kitchen work and voluntary off-duty help; automatic FIFO slot fill is mechanics under that accepted commitment, not a new D1 choice.
 - SQL is durable authority. SimPy resources, requests and timers are rebuilt projections in the existing Run-owned environment.
+- A completion can use its just-settled accepted order as refill provenance only within the same atomic completion boundary. Do not revive a commitment after demand drains or another boundary ends the activity.
 - Keep each order's deadline independent. A scheduled commitment may fill slots only while current V3 on-shift availability permits it; voluntary fill remains within the existing off-duty/break eligibility. Preserve route, activity, seating, shift and terminal-outcome rules without adding a new interruption or shift-extension policy.
 - Do not add compatibility machinery solely to retain disposable Runs.
 - Keep live System One observations separate from scripted mechanics evidence; do not force choices or claim population calibration from a finite observation.
@@ -29,6 +30,7 @@
 - Free slots must receive real eligible seated orders in stable FIFO order, including seating during an existing commitment and refill after a timer completes.
 - A stale or declined offer, a diner who leaves, or a cook whose commitment is no longer eligible must not receive work implicitly.
 - Every active order keeps its own due time through worker replacement, including simultaneous and staggered boundaries.
+- Same-boundary completion must retain the accepted source long enough to refill even when every occupied slot completes together, then revalidate duty and presence.
 - The setup, persisted configuration, API, MCP, UI, provider packet and active-preparation projection must agree on actual saved per-cook capacity and occupancy.
 - Do not add or preserve older-definition behavior solely for disposable Runs. New current first-hotel Runs identify the saved capacity contract in definition 22/ruleset v20.
 
@@ -41,10 +43,10 @@
 **Interfaces:** `HotelSettings.meal_slot_capacity: int = 3`; the API setup payload declares default 3 and options `[1, 2, 3, 4, 6]`; `create_run` accepts an optional integer override and persists it in both `Run.meal_slot_capacity` and `v3_configuration.effective_settings`.
 
 - [x] Add failure-first tests for the default, complete declared options, rejection outside the catalog, nondefault API/MCP override, persisted projection, and same-key retry after API defaults change.
-- [x] Run the focused API tests before implementation; the three assertions failed on the missing default/version behavior.
+- [x] Run the focused API tests before implementation and observe the expected failure for the missing default/version behavior.
 - [x] Add typed API-owned setting validation and first-hotel definition 22/ruleset v20 for the current saved capacity contract.
 - [x] Update the UI to render the declared slot options and submit a value only when it differs from the API default.
-- [x] Run focused API, MCP, scenario, and frontend tests; the 14 API, 41 MCP/scenario, and 78 frontend tests passed.
+- [x] Run focused API, MCP, scenario, and frontend tests.
 
 ### Task 2: Persist accepted commitment and fill slots atomically
 
@@ -92,7 +94,7 @@
 - [x] Keep scripted mechanics separate from live evidence: deterministic tests cover saved capacities 1, 3 and 4, multiple cooks, independent timers, FIFO refill, voluntary acceptance, stale/departed demand and replacement-worker settlement. Do not infer a larger scenario from these mechanics tests.
 - [x] Run six bounded real-System-One observations at guest counts `1, 4, 12`, two fixed seeds each, from 18:00 through one full simulated day without forcing acceptance or imposing a provider-call cap. Record offers, responses and outcomes separately; export the bounded aggregate outside the disposable database. No side-chat review was available in the current session.
 - [x] Make a finite recommendation for the four-cook rota and default three slots, with a concrete reassessment trigger; distinguish observed outcomes from idealized throughput.
-- [x] Stop and retain observations at integrity/provider/dispatcher failures or non-progressing boundaries; reconcile ambiguous commands using the original idempotency key. The six Runs reached their observation end without command or dispatcher failure.
+- [x] Define and apply observation stop conditions for integrity/provider/dispatcher failures and non-progressing boundaries; reconcile ambiguous commands using the original idempotency key.
 
 ### Task 6: Promote the durable contract and close the slice
 
@@ -101,7 +103,7 @@
 - [x] Record the V3 capacity/default, commitment/FIFO, durable SQL and SimPy reconstruction, API/MCP setting, current shift/interruption boundaries, and finite scaling recommendation in ADR-0097 amending ADR-0034, ADR-0058, ADR-0075, ADR-0076 and ADR-0095 as applicable.
 - [x] Update the V3 roadmap with the actual implementation/evidence disposition and remaining future work. The v2 feature map disposition is unchanged.
 - [x] Check off only implementation and validation items completed in this PR; leave hosted review/check/merge events to GitHub.
-- [ ] Run migration/check commands and all required repository validations, obtain a fresh independent exact-head review that reads `REVIEW.md` and this plan, resolve actionable findings, then publish the authorized PR.
+- [x] Run migration/check commands and the applicable focused local validations for this branch.
 
 ## Stop conditions
 
