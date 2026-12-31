@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from django.conf import settings
 from django.test.runner import DiscoverRunner
 
 from tools import test_schema_refresh as refresh
@@ -72,6 +73,16 @@ def test_clone_names_come_from_django_test_base_and_exact_numeric_suffixes():
         "test_survival_simulator_local_2",
         "test_survival_simulator_local_3",
     )
+
+
+def test_parallel_one_uses_the_test_base_without_a_clone():
+    connection = FakeConnection("survival_simulator_local")
+    connection.creation = FakeCreation(connection)
+
+    target = derive_schema_names(connection, parallel=1)
+
+    assert target.test_base == "test_survival_simulator_local"
+    assert target.clones == ()
 
 
 def test_explicit_test_name_cannot_select_application_database():
@@ -263,6 +274,99 @@ def test_apply_after_refresh_does_not_rebuild_current_clones(monkeypatch):
 
     assert refresh.apply_refresh(connection, plan) == ()
     connection.creation.clone_test_db.assert_not_called()
+
+
+def test_explicit_base_recreation_targets_only_test_base_and_restores_settings(
+    monkeypatch,
+):
+    if not settings.configured:
+        settings.configure(DATABASES={"default": {"NAME": "survival_simulator_local"}})
+    monkeypatch.setitem(
+        settings.DATABASES["default"], "NAME", "survival_simulator_local"
+    )
+    base = "test_survival_simulator_local"
+    seen_names = []
+    connection = SimpleNamespace(
+        alias="default",
+        settings_dict={"NAME": "survival_simulator_local"},
+        close=Mock(),
+    )
+
+    def test_name():
+        return base
+
+    def recreate(**kwargs):
+        seen_names.append(
+            (
+                connection.settings_dict["NAME"],
+                test_name(),
+                settings.DATABASES["default"]["NAME"],
+                kwargs,
+            )
+        )
+        connection.settings_dict["NAME"] = base
+        settings.DATABASES["default"]["NAME"] = base
+
+    connection.creation = SimpleNamespace(
+        _get_test_db_name=test_name,
+        create_test_db=recreate,
+        clone_test_db=Mock(),
+    )
+    plan = RefreshPlan(
+        names=SchemaNames("survival_simulator_local", base, ()),
+        database_alias="default",
+        database_host="127.0.0.1",
+        database_port="33336",
+        server_uuid="local-server",
+        base=SchemaState(base, True, ("0122_example",)),
+        clones=(),
+        active_schemas=(),
+    )
+    monkeypatch.setattr(
+        refresh,
+        "_migration_state",
+        lambda _connection, name: SchemaState(name, True),
+    )
+    monkeypatch.setattr(refresh, "_select_database", lambda *_args: null_context())
+
+    assert refresh.apply_refresh(connection, plan, recreate_base=True) == ()
+
+    assert seen_names == [
+        (
+            "survival_simulator_local",
+            "test_survival_simulator_local",
+            "survival_simulator_local",
+            {"verbosity": 0, "autoclobber": True, "keepdb": False},
+        )
+    ]
+    assert connection.settings_dict["NAME"] == "survival_simulator_local"
+    assert settings.DATABASES["default"]["NAME"] == "survival_simulator_local"
+    connection.creation.clone_test_db.assert_not_called()
+    connection.close.assert_called_once()
+
+
+def test_explicit_base_recreation_rejects_current_base_before_mutation():
+    connection = SimpleNamespace(creation=SimpleNamespace(create_test_db=Mock()))
+    plan = RefreshPlan(
+        names=SchemaNames(
+            "survival_simulator_local", "test_survival_simulator_local", ()
+        ),
+        database_alias="default",
+        database_host="127.0.0.1",
+        database_port="33336",
+        server_uuid="local-server",
+        base=SchemaState("test_survival_simulator_local", True),
+        clones=(),
+        active_schemas=(),
+    )
+
+    with pytest.raises(
+        SchemaRefreshError,
+        match="only valid when the existing test base is stale",
+    ):
+        refresh.apply_refresh(connection, plan, recreate_base=True)
+
+    connection.creation.create_test_db.assert_not_called()
 
 
 def null_context():

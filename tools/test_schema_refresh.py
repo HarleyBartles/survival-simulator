@@ -75,9 +75,10 @@ def derive_schema_names(connection, parallel: int) -> SchemaNames:
         )
     test_connection = connection.copy(alias=f"{connection.alias}_test_name_probe")
     test_connection.settings_dict["NAME"] = test_base
+    clone_suffixes = range(1, parallel + 1) if parallel > 1 else ()
     clones = tuple(
         test_connection.creation.get_test_db_clone_settings(str(suffix))["NAME"]
-        for suffix in range(1, parallel + 1)
+        for suffix in clone_suffixes
     )
     if any(not _valid_identifier(name) for name in clones):
         raise SchemaRefreshError("Django produced an unsafe MySQL clone identifier")
