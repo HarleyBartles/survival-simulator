@@ -23,6 +23,7 @@ from world.models import (
     V3WaterJourney,
     V3RecreationEpisode,
     V3CookReturnJourney,
+    V3ReceptionistReturnJourney,
 )
 from world.knowledge import EvidenceKind, EvidencePredicate, EvidenceSubjectKind
 from world.run_runtime_commands import (
@@ -272,12 +273,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -299,9 +300,9 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     scheduled_guest_codes = set(scheduled_guest_offsets) if start.guest_count > 1 else set()
     seeded_names = (guest_names_for(
         settings.seed, [f"guest-{index:03d}" for index in range(1, start.guest_count + 1)],
-    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20"} else {})
+    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21"} else {})
     seeded_demographics = bool(
-        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20"}
+        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21"}
     )
     def person_gender(person_code: str) -> str:
         if seeded_demographics:
@@ -330,12 +331,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"} else {}),
+                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -343,7 +344,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v18" if checkin_enabled and preset.version == "20"
+        bootstrap_ruleset=("v3.declared_hotel.v19" if checkin_enabled and preset.version == "21"
+                           else "v3.declared_hotel.v18" if checkin_enabled and preset.version == "20"
                            else "v3.declared_hotel.v17" if checkin_enabled and preset.version == "19"
                            else "v3.declared_hotel.v16" if checkin_enabled and preset.version == "18"
                            else "v3.declared_hotel.v15" if checkin_enabled and preset.version == "17"
@@ -360,6 +362,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                            else "v3.declared_hotel.v4" if checkin_enabled and preset.version == "6"
                            else "v3.declared_hotel.v3"),
     )
+    from world.scenarios.manifest import run_supports_first_hotel_time_of_day_guest_fatigue
+    initial_guest_fatigue_enabled = run_supports_first_hotel_time_of_day_guest_fatigue(run)
     hydration_enabled = run_supports_first_hotel_hydration(run)
     personal_thirst_enabled = run_supports_first_hotel_personal_thirst_profile(run)
     recreation_growth_enabled = run_supports_first_hotel_guest_recreation_growth(run)
@@ -470,7 +474,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         **staff_recreation_fields("staff-manager"),
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
         Person.objects.create(
             run=run, code="staff-deputy",
             name=seeded_staff_names.get("staff-deputy", "Deputy manager"), role=Person.Role.STAFF,
@@ -522,6 +526,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         guest_code = f"guest-{index:03d}"
         hunger_profile = profile_for(settings.seed, guest_code)
         fatigue_profile = fatigue_profile_for(settings.seed, guest_code)
+        from world.v3.sleep import initial_guest_fatigue
+        initial_fatigue, initial_fatigue_remainder = (
+            initial_guest_fatigue(settings.seed, guest_code, start.start_time,
+                                  fatigue_profile.growth_per_hour)
+            if initial_guest_fatigue_enabled else (Decimal("0"), 0)
+        )
         recreation_profile = recreation_profile_for(settings.seed, guest_code)
         guest = Person.objects.create(
             run=run, code=guest_code, name=seeded_names.get(guest_code, f"Guest {index}"),
@@ -531,7 +541,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
             fatigue_growth_per_hour=fatigue_profile.growth_per_hour,
             fatigue_tolerance=fatigue_profile.tolerance,
             fatigue_recovery_seconds=fatigue_profile.recovery_seconds,
-            fatigue_growth_remainder=0,
+            fatigue=initial_fatigue,
+            fatigue_growth_remainder=initial_fatigue_remainder,
             recreation=(Decimal("0.45") if run_supports_first_hotel_guest_tv_recreation(run)
                         else Decimal("0")),
             recreation_growth_per_hour=(recreation_profile.growth_per_hour
@@ -551,6 +562,13 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         for arrival_order, code in enumerate(sorted(scheduled_guest_codes), start=1):
             hunger_profile = profile_for(settings.seed, code)
             fatigue_profile = fatigue_profile_for(settings.seed, code)
+            from world.v3.sleep import initial_guest_fatigue
+            initial_fatigue, initial_fatigue_remainder = (
+                initial_guest_fatigue(
+                    settings.seed, code, start.start_time + scheduled_guest_offsets[code],
+                    fatigue_profile.growth_per_hour,
+                ) if initial_guest_fatigue_enabled else (Decimal("0"), 0)
+            )
             recreation_profile = recreation_profile_for(settings.seed, code)
             V3ScheduledGuestArrival.objects.create(
                 run=run,
@@ -566,6 +584,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                     "fatigue_growth_per_hour": str(fatigue_profile.growth_per_hour),
                     "fatigue_tolerance": str(fatigue_profile.tolerance),
                     "fatigue_recovery_seconds": fatigue_profile.recovery_seconds,
+                    "initial_fatigue": str(initial_fatigue),
+                    "initial_fatigue_growth_remainder": initial_fatigue_remainder,
                     "thirst_growth_per_hour": (
                         str(thirst_profile_for(settings.seed, code).growth_per_hour)
                         if personal_thirst_enabled else "0.06000" if hydration_enabled else None
@@ -626,7 +646,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"}:
         _seed_initial_meal_schedule_knowledge(run)
     if reading_enabled:
         for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("code"):
@@ -761,7 +781,7 @@ def seed_staff_reading_place_knowledge(run: Run, staff: Person) -> None:
             predicate=EvidencePredicate.READING_PLACE_OFFERED.value,
             value={"activity_code": "read", "place_code": place.code},
             kind=EvidenceKind.GENERATED.value,
-            source="first_hotel_definition_20",
+            source=f"first_hotel_definition_{scenario_manifest_payload(run)['definition_version']}",
             learned_at=run.simulation_time, effective_at=run.simulation_time,
             event=event,
         )
@@ -860,6 +880,10 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
     due_recreation_boundaries = runtime.take_due_person_recreation(at)
     due_cook_returns = list(V3CookReturnJourney.objects.filter(
         run_id=run_id, status=V3CookReturnJourney.Status.TRAVELLING,
+        arrival_due_at=at,
+    ).order_by("arrival_due_at", "pk").values_list("pk", flat=True))
+    due_receptionist_returns = list(V3ReceptionistReturnJourney.objects.filter(
+        run_id=run_id, status=V3ReceptionistReturnJourney.Status.TRAVELLING,
         arrival_due_at=at,
     ).order_by("arrival_due_at", "pk").values_list("pk", flat=True))
     due_water = runtime.take_due_water_journeys(at)
@@ -1007,6 +1031,16 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                         "order_id": journey.order_id,
                         "failure_code": journey.failure_code,
                     })
+            settled_receptionist_returns = []
+            if due_receptionist_returns:
+                from world.v3.checkin import settle_receptionist_return_journey
+                for journey_id in due_receptionist_returns:
+                    journey = settle_receptionist_return_journey(run, journey_id, at)
+                    settled_receptionist_returns.append({
+                        "journey_id": journey.pk, "status": journey.status,
+                        "checkin_id": journey.checkin_id,
+                        "failure_code": journey.failure_code,
+                    })
             if arrivals:
                 from world.v3.events import append_event
 
@@ -1028,7 +1062,8 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                         fatigue_growth_per_hour=profile["fatigue_growth_per_hour"],
                         fatigue_tolerance=profile["fatigue_tolerance"],
                         fatigue_recovery_seconds=profile["fatigue_recovery_seconds"],
-                        fatigue_growth_remainder=0,
+                        fatigue=profile.get("initial_fatigue", "0.000"),
+                        fatigue_growth_remainder=profile.get("initial_fatigue_growth_remainder", 0),
                         thirst_growth_per_hour=profile["thirst_growth_per_hour"],
                         thirst_tolerance=profile.get("thirst_tolerance"),
                         thirst=profile.get("initial_thirst", "0.000"),
@@ -1207,6 +1242,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
                 "settled_cook_returns": settled_cook_returns,
+                "settled_receptionist_returns": settled_receptionist_returns,
                 "closed_before_seating": list(closed_before_seating),
                 "settled_housekeeping": settled_housekeeping,
                 "arrived_guests": arrived_guests,
@@ -1295,7 +1331,7 @@ def _grow_person_recreation(run: Run, from_at: int, to_at: int) -> tuple[int, ..
     if to_at <= from_at:
         return ()
     from world.models import (
-        Person, V3CookReturnJourney, V3GuestCheckIn, V3HousekeepingVisit,
+        Person, V3CookReturnJourney, V3ReceptionistReturnJourney, V3GuestCheckIn, V3HousekeepingVisit,
         V3RestaurantOrder, V3SleepEpisode,
     )
     if not (run_supports_first_hotel_guest_recreation_growth(run)
@@ -1317,6 +1353,9 @@ def _grow_person_recreation(run: Run, from_at: int, to_at: int) -> tuple[int, ..
     working_staff_ids.update(V3CookReturnJourney.objects.filter(
         run=run, status=V3CookReturnJourney.Status.TRAVELLING,
     ).values_list("cook_id", flat=True))
+    working_staff_ids.update(V3ReceptionistReturnJourney.objects.filter(
+        run=run, status=V3ReceptionistReturnJourney.Status.TRAVELLING,
+    ).values_list("receptionist_id", flat=True))
     working_staff_ids.update(V3GuestCheckIn.objects.filter(
         run=run, status__in=(V3GuestCheckIn.Status.TRAVELLING,
                             V3GuestCheckIn.Status.SERVICING),

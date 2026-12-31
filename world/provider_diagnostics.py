@@ -65,7 +65,7 @@ _CHOICE_LABELS = frozenset({
     "room visit access",
     "room visit response",
     "staff task offer",
-    "v3 manager work offer",
+    "v3 staff work offer",
     "staff work",
 })
 _OPTION_LABELS = {
@@ -81,7 +81,7 @@ _OPTION_LABELS = {
     RoomVisitAccessOption: "room visit access",
     RoomVisitResponseOption: "room visit response",
     StaffTaskOfferOption: "staff task offer",
-    V3StaffWorkOfferOption: "v3 manager work offer",
+    V3StaffWorkOfferOption: "v3 staff work offer",
     StaffWorkOption: "staff work",
 }
 _diagnostic_warning_logger = logging.getLogger("world.provider_fallback_diagnostics.warning")

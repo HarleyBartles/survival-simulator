@@ -7,7 +7,7 @@ from world import models
 from world.models import (
     Person, Run, V3ChoiceRequest, V3GuestCheckIn, V3HousekeepingObligation,
     V3StaffWorkOffer,
-    V3RestaurantOrder, V3ScheduledGuestArrival,
+    V3RestaurantOrder, V3ScheduledGuestArrival, V3ReceptionistReturnJourney,
 )
 from world.scenarios import manifest
 from world.v3.hotel import HotelSettings, HotelStart
@@ -15,15 +15,15 @@ from world.v3.persistence import create_run
 
 
 class V3ManagerWorkOfferBootstrapTests(TestCase):
-    def test_default_first_hotel_adds_deputy_and_pins_definition_twenty_ruleset_eighteen(self):
+    def test_default_first_hotel_adds_deputy_and_pins_definition_twenty_one_ruleset_nineteen(self):
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
             HotelSettings(seed=7801),
         )
 
         deputy = run.people.get(job_code="deputy_manager")
-        self.assertEqual(run.scenario_manifest["definition_version"], "20")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v18")
+        self.assertEqual(run.scenario_manifest["definition_version"], "21")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v19")
         self.assertEqual(deputy.staff_schedule_code, "overnight_deputy")
         self.assertEqual(deputy.supervisor.code, "staff-manager")
 
@@ -150,7 +150,170 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
             for option in choice.packet["options"]
         ))
 
-    def test_offer_becomes_unavailable_if_cook_starts_another_meal_before_accepting(self):
+    def test_manager_does_not_offer_a_cooks_own_seated_order_to_that_cook(self):
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 4, 4, 1),
+            HotelSettings(seed=78033),
+        )
+        cook, other_cook = list(run.people.filter(job_code="cook").order_by("code")[:2])
+        cook.location = run.locations.get(code="restaurant")
+        cook.staff_schedule_code = "overnight_cook_early"
+        cook.save(update_fields=["location", "staff_schedule_code"])
+        other_cook.staff_schedule_code = "day_cook_late"
+        other_cook.save(update_fields=["staff_schedule_code"])
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=cook, arrival_order=1, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+
+        from world.v3.choices import freeze_manager_work_choice
+        manager = run.people.get(job_code="hotel_manager")
+        choice = freeze_manager_work_choice(run.pk, manager.pk)
+        matching = [option for option in choice.packet["options"]
+                    if option["task_id"] == f"v3-order:{order.pk}"]
+
+        self.assertTrue(matching)
+        self.assertNotIn(cook.code, {option["target_person_id"] for option in matching})
+        self.assertIn(other_cook.code, {option["target_person_id"] for option in matching})
+
+    def test_manager_offer_can_reach_on_shift_cook_away_from_kitchen_and_return_to_prep(self):
+        from decimal import Decimal
+        from world.codex import StaffWorkCommitmentName
+        from world.models import Evidence, V3CookReturnJourney
+        from world.v3.choices import (
+            apply_manager_work_choice, apply_staff_work_offer_response,
+            cook_work_commitment, freeze_manager_work_choice,
+            freeze_staff_work_offer_response,
+        )
+        from world.v3.restaurant import settle_cook_return_journey
+
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
+            HotelSettings(seed=78034),
+        )
+        Evidence.objects.filter(run=run, predicate="meal_service_schedule").delete()
+        for staff in run.people.filter(role=Person.Role.STAFF):
+            staff.hunger = staff.fatigue = staff.thirst = Decimal("0")
+            staff.recreation = Decimal("0")
+            staff.save(update_fields=["hunger", "fatigue", "thirst", "recreation"])
+        cook = run.people.filter(job_code="cook").order_by("code").first()
+        cook.staff_schedule_code = "day_cook_early"
+        cook.location = run.locations.get(code="lobby")
+        cook.save(update_fields=["location", "staff_schedule_code"])
+        guest = run.people.filter(role=Person.Role.GUEST).first()
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=["location"])
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=guest, arrival_order=1, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+
+        self.assertEqual(
+            cook_work_commitment(run, cook, allow_remote_shift_duty=True),
+            StaffWorkCommitmentName.SHIFT_DUTY,
+        )
+        manager = run.people.get(job_code="hotel_manager")
+        manager_choice = freeze_manager_work_choice(run.pk, manager.pk)
+        selected = next(option for option in manager_choice.packet["options"]
+                        if option["task_id"] == f"v3-order:{order.pk}"
+                        and option["target_person_id"] == cook.code)
+        manager_choice.status = V3ChoiceRequest.Status.ANSWERED
+        manager_choice.answer = {"answer": {"option_id": selected["id"]}}
+        manager_choice.save(update_fields=["status", "answer"])
+        _, offer, _ = apply_manager_work_choice(manager_choice.pk)
+        response = freeze_staff_work_offer_response(run.pk, offer.pk)
+        accept = next(option for option in response.packet["options"]
+                      if option["action"] == "accept")
+        decline = next(option for option in response.packet["options"]
+                       if option["action"] == "decline")
+        self.assertNotEqual(accept["label"], decline["label"])
+        self.assertNotEqual(accept["reason"], decline["reason"])
+        self.assertIn("scheduled shift work", accept["reason"])
+        self.assertEqual(accept["communicated_facts"]["meal_preparation_seconds"],
+                         run.meal_preparation_seconds)
+        self.assertGreater(accept["communicated_facts"]["travel_seconds"], 0)
+        self.assertEqual(accept["estimated_duration_seconds"],
+                         run.meal_preparation_seconds
+                         + accept["communicated_facts"]["travel_seconds"])
+        self.assertEqual(accept["communicated_facts"]["concurrent_meal_capacity"], 1)
+        self.assertEqual(accept["communicated_facts"]["meals_in_preparation"], 0)
+        self.assertIn("available for another qualified staff offer", decline["reason"])
+        response.status = V3ChoiceRequest.Status.ANSWERED
+        response.answer = {"answer": {"option_id": accept["id"]}}
+        response.save(update_fields=["status", "answer"])
+
+        _, resolved_offer, _ = apply_staff_work_offer_response(response.pk)
+
+        order.refresh_from_db()
+        journey = V3CookReturnJourney.objects.get(order=order)
+        self.assertEqual(resolved_offer.status, "accepted")
+        self.assertEqual(resolved_offer.commitment, StaffWorkCommitmentName.SHIFT_DUTY.value)
+        self.assertEqual(journey.status, V3CookReturnJourney.Status.TRAVELLING)
+        self.assertGreater(journey.arrival_due_at, run.simulation_time)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(cook.location.code, "lobby")
+
+        journey = settle_cook_return_journey(run, journey.pk, journey.arrival_due_at)
+
+        order.refresh_from_db()
+        self.assertEqual(journey.status, V3CookReturnJourney.Status.COMPLETE)
+        self.assertEqual(order.status, V3RestaurantOrder.Status.PREPARING)
+        self.assertEqual(order.cook_id, cook.pk)
+        self.assertEqual(order.preparation_due_at, journey.terminal_at + run.meal_preparation_seconds)
+
+    def test_stale_kitchen_offer_reports_one_cook_slot_and_existing_preparation(self):
+        from world.v3.choices import (
+            apply_manager_work_choice, freeze_manager_work_choice,
+            freeze_staff_work_offer_response,
+        )
+        from world.v3.restaurant import start_preparation
+
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 4, 4, 1),
+            HotelSettings(seed=78035),
+        )
+        cook = run.people.filter(job_code="cook").order_by("code").first()
+        cook.staff_schedule_code = "day_cook_early"
+        cook.location = run.locations.get(code="kitchen")
+        cook.save(update_fields=["location", "staff_schedule_code"])
+        guests = list(run.people.filter(role=Person.Role.GUEST).order_by("code")[:2])
+        restaurant = run.locations.get(code="restaurant")
+        for guest in guests:
+            guest.location = restaurant
+            guest.save(update_fields=["location"])
+        orders = [V3RestaurantOrder.objects.create(
+            run=run, person=guest, arrival_order=index, arrived_at=run.simulation_time,
+            patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+        ) for index, guest in enumerate(guests, start=1)]
+
+        manager = run.people.get(code="staff-manager")
+        manager_choice = freeze_manager_work_choice(run.pk, manager.pk)
+        selected = next(option for option in manager_choice.packet["options"]
+                        if option["task_id"] == f"v3-order:{orders[0].pk}"
+                        and option["target_person_id"] == cook.code)
+        manager_choice.status = V3ChoiceRequest.Status.ANSWERED
+        manager_choice.answer = {"answer": {"option_id": selected["id"]}}
+        manager_choice.save(update_fields=["status", "answer"])
+        _, offer, _ = apply_manager_work_choice(manager_choice.pk)
+
+        start_preparation(orders[1].pk, cook.pk, run.simulation_time, 300)
+        self.assertEqual(V3RestaurantOrder.objects.filter(
+            run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+        ).count(), 1)
+        response = freeze_staff_work_offer_response(run.pk, offer.pk)
+
+        self.assertEqual([option["action"] for option in response.packet["options"]], ["decline"])
+        decline = response.packet["options"][0]
+        facts = decline["communicated_facts"]
+        self.assertEqual(facts["concurrent_meal_capacity"], 1)
+        self.assertEqual(facts["meals_in_preparation"], 1)
+        self.assertIn("scheduled shift work", facts["recipient_commitment"])
+        self.assertIn("available for another qualified staff offer", decline["reason"])
+
+    def test_offer_becomes_unavailable_if_cook_starts_own_meal_before_accepting(self):
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 4, 4, 1),
             HotelSettings(seed=78032),
@@ -185,11 +348,13 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         manager_choice.save(update_fields=["status", "answer"])
         _, offer, _ = apply_manager_work_choice(manager_choice.pk)
 
-        from world.v3.restaurant import start_preparation
-        start_preparation(first_order.pk, cook.pk, run.simulation_time, 300)
         response = freeze_staff_work_offer_response(run.pk, offer.pk)
         accept = next(option for option in response.packet["options"]
                       if option["action"] == "accept")
+        first_order.person = cook
+        first_order.status = V3RestaurantOrder.Status.EATING
+        first_order.eating_due_at = run.simulation_time + 600
+        first_order.save(update_fields=["person", "status", "eating_due_at"])
         response.status = V3ChoiceRequest.Status.ANSWERED
         response.answer = {"answer": {"option_id": accept["id"]}}
         response.save(update_fields=["status", "answer"])
@@ -199,7 +364,8 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         first_order.refresh_from_db()
         offered_order.refresh_from_db()
         self.assertEqual(result.status, "unavailable")
-        self.assertEqual(first_order.cook_id, cook.pk)
+        self.assertEqual(first_order.status, V3RestaurantOrder.Status.EATING)
+        self.assertEqual(first_order.cook_id, None)
         self.assertEqual(offered_order.status, V3RestaurantOrder.Status.SEATED)
 
     def test_selected_offer_is_delivered_and_decline_is_durable_and_causal(self):
@@ -557,7 +723,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
             for option in personal_choice.packet["options"]
         ))
 
-    def test_worker_dispatch_reaches_manager_offer_choice(self):
+    def test_engine_dispatch_and_recipient_response_survive_worker_replacement(self):
         run = create_run(
             HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
             HotelSettings(seed=7810),
@@ -569,33 +735,47 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         guest.save(update_fields=["location"])
         order = V3RestaurantOrder.objects.create(
             run=run, person=guest, arrival_order=1, arrived_at=run.simulation_time,
+            seated_at=run.simulation_time,
             patience_deadline=run.simulation_time + 3600,
             status=V3RestaurantOrder.Status.SEATED,
         )
+        for cook in run.people.filter(job_code="cook").order_by("code"):
+            cook.location = run.locations.get(code="lobby")
+            cook.staff_schedule_code = "day_cook_early"
+            cook.save(update_fields=("location", "staff_schedule_code"))
         from world.decision import ScriptedProvider
-        from world.run_runtime_commands import acquire_run_lease, release_run_lease
-        from world.v3.worker import (
-            resolve_manager_work_offer_one, resolve_staff_work_offer_one,
+        from world.models import RunCommand
+        from world.run_runtime_commands import (
+            acquire_run_lease, release_run_lease, submit_run_command,
         )
+        from world.run_runtime_worker import RunRuntimeWorker
+        from world.v3.worker import resolve_staff_work_offer_one
         from world.v3.choices import freeze_staff_work_offer_response
 
         owner_id = uuid4()
-        generation = acquire_run_lease(run.pk, owner_id)
+        worker = RunRuntimeWorker(run.pk, owner_id=owner_id)
         try:
-            with patch("world.v3.choices.provider_for", return_value=ScriptedProvider()):
-                _, result = resolve_manager_work_offer_one(
-                    run, owner_id=owner_id, fencing_generation=generation,
-                    command_id=None,
-                )
-                offer = V3StaffWorkOffer.objects.get(
-                    manager_choice_id=result["applied_choice_id"],
-                )
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="work-dispatch-recovery", kind=RunCommand.Kind.RESOLVE,
+            )
+            with patch("world.v3.worker.resolve_guest_one", return_value=None), \
+                    patch("world.v3.worker.resolve_receptionist_one", return_value=None):
+                self.assertTrue(worker.run_once())
+            command.refresh_from_db()
+            result = command.result
+            offer = V3StaffWorkOffer.objects.get(pk=result["work_offer_id"])
+            dispatched_tasks = set(V3StaffWorkOffer.objects.filter(
+                run=run, status=V3StaffWorkOffer.Status.PENDING,
+            ).values_list("task_code", flat=True))
+            self.assertIn("kitchen_preparation", dispatched_tasks)
+            self.assertIn("guest_room_cleaning", dispatched_tasks)
+            with patch("world.v3.choices.staff_personal_choice_due", return_value=False):
                 response = freeze_staff_work_offer_response(
                     run.pk, offer.pk, owner_id=owner_id,
-                    fencing_generation=generation,
+                    fencing_generation=worker.generation,
                 )
         finally:
-            release_run_lease(run.pk, owner_id, generation)
+            worker.close()
         replacement_owner = uuid4()
         replacement_generation = acquire_run_lease(run.pk, replacement_owner)
         try:
@@ -610,9 +790,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
             release_run_lease(run.pk, replacement_owner, replacement_generation)
 
         self.assertEqual(result["simulation_time"], run.simulation_time)
-        self.assertTrue(V3StaffWorkOffer.objects.filter(
-            run=run, manager_choice_id=result["applied_choice_id"],
-        ).exists())
+        self.assertIsNone(offer.manager_choice_id)
         offer.refresh_from_db()
         self.assertEqual(offer.response_choice_id, response.pk)
         self.assertIsNotNone(response_result)
@@ -665,6 +843,109 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         self.assertEqual(resolved_offer.status, "accepted")
         self.assertEqual(checkin.status, V3GuestCheckIn.Status.SERVICING)
         self.assertEqual(checkin.receptionist_id, recipient.pk)
+
+    def test_remote_reception_offer_travels_then_revalidates_and_starts_service(self):
+        from world.models import Evidence, V3ReceptionistReturnJourney
+        from world.v3.checkin import (
+            request_checkin, receptionist_offer_commitment,
+        )
+        from world.v3.choices import (
+            apply_manager_work_choice, apply_staff_work_offer_response,
+            freeze_manager_work_choice, freeze_staff_work_offer_response,
+        )
+
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
+            HotelSettings(seed=78091),
+        )
+        guest = run.people.filter(role=Person.Role.GUEST).first()
+        guest.v3_room_assignment.delete()
+        guest.location = run.locations.get(code="lobby")
+        guest.save(update_fields=["location"])
+        V3ScheduledGuestArrival.objects.create(
+            run=run, person=guest, guest_code=guest.code, arrival_order=1,
+            due_at=run.simulation_time, arrived_at=run.simulation_time,
+            profile={}, status=V3ScheduledGuestArrival.Status.ARRIVED,
+        )
+        checkin = request_checkin(run, guest, run.simulation_time)
+        run.people.update(hunger=0, fatigue=0, thirst=0, recreation=0)
+        receptionist = run.people.filter(job_code="receptionist").order_by("code").first()
+        receptionist.staff_schedule_code = "day_receptionist"
+        receptionist.location = run.locations.get(code="lounge")
+        receptionist.save(update_fields=["staff_schedule_code", "location"])
+        Evidence.objects.filter(run=run, predicate="meal_service_schedule").delete()
+        self.assertIsNotNone(receptionist_offer_commitment(run, receptionist, run.simulation_time))
+
+        manager = run.people.get(code="staff-manager")
+        manager_choice = freeze_manager_work_choice(run.pk, manager.pk)
+        selected = next(option for option in manager_choice.packet["options"]
+                        if option["task_id"] == f"v3-checkin:{checkin.pk}"
+                        and option["target_person_id"] == receptionist.code)
+        manager_choice.status = V3ChoiceRequest.Status.ANSWERED
+        manager_choice.answer = {"answer": {"option_id": selected["id"]}}
+        manager_choice.save(update_fields=["status", "answer"])
+        _, offer, _ = apply_manager_work_choice(manager_choice.pk)
+        response = freeze_staff_work_offer_response(run.pk, offer.pk)
+        acceptance = next(option for option in response.packet["options"]
+                          if option["action"] == "accept")
+        response.status = V3ChoiceRequest.Status.ANSWERED
+        response.answer = {"answer": {"option_id": acceptance["id"]}}
+        response.save(update_fields=["status", "answer"])
+
+        _, resolved_offer, _ = apply_staff_work_offer_response(response.pk)
+
+        journey = V3ReceptionistReturnJourney.objects.get(checkin=checkin)
+        checkin.refresh_from_db()
+        receptionist.refresh_from_db()
+        self.assertEqual(resolved_offer.status, V3StaffWorkOffer.Status.ACCEPTED)
+        self.assertEqual(journey.status, V3ReceptionistReturnJourney.Status.TRAVELLING)
+        self.assertGreater(journey.arrival_due_at, run.simulation_time)
+        self.assertEqual(checkin.status, V3GuestCheckIn.Status.WAITING)
+        self.assertEqual(receptionist.location.code, "lounge")
+
+        from world.models import RunCommand
+        from world.run_runtime_commands import (
+            acquire_run_lease, claim_next_run_command, release_run_lease,
+            submit_run_command,
+        )
+        from world.v3.persistence import commit_preparation_boundary, runtime_from_sql_snapshot
+
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            arrival_at = journey.arrival_due_at
+            run.refresh_from_db()
+            runtime = runtime_from_sql_snapshot(
+                run.pk, owner_id=owner, fencing_generation=generation,
+            )
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="remote-reception-return-boundary",
+                kind=RunCommand.Kind.ADVANCE,
+            )
+            self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk, command.pk)
+            runtime.advance_to(arrival_at)
+            with patch("world.v3.choices.next_choice_available", return_value=False):
+                result = commit_preparation_boundary(
+                    run.pk, runtime, arrival_at, owner_id=owner,
+                    fencing_generation=generation, command_id=command.pk,
+                )
+            journey.refresh_from_db()
+            self.assertEqual(result["simulation_time"], arrival_at)
+            self.assertEqual(
+                result["settled_receptionist_returns"],
+                [{"journey_id": journey.pk, "status": V3ReceptionistReturnJourney.Status.COMPLETE,
+                  "checkin_id": checkin.pk, "failure_code": ""}],
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        checkin.refresh_from_db()
+        receptionist.refresh_from_db()
+        self.assertEqual(journey.status, V3ReceptionistReturnJourney.Status.COMPLETE,
+                         journey.failure_code)
+        self.assertEqual(checkin.status, V3GuestCheckIn.Status.SERVICING)
+        self.assertEqual(checkin.receptionist_id, receptionist.pk)
+        self.assertEqual(receptionist.location.code, "lobby")
 
     def test_accepted_housekeeping_offer_claims_the_named_reachable_obligation(self):
         run = create_run(
@@ -840,3 +1121,118 @@ class V3StaffWorkOfferModelTests(TestCase):
                        "task_id": "v3-order:2", "status": "accepted",
                        "commitment": "shift_duty"},
                 )
+
+    def test_engine_dispatch_reaches_remote_cook_without_a_manager_choice(self):
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
+            HotelSettings(seed=78101),
+        )
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        restaurant = run.locations.get(code="restaurant")
+        guest.location = restaurant
+        guest.save(update_fields=("location",))
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=guest, arrival_order=1, arrived_at=run.simulation_time,
+            seated_at=run.simulation_time, patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+        cook = run.people.filter(job_code="cook").order_by("code").first()
+        cook.location = run.locations.get(code="lobby")
+        cook.staff_schedule_code = "day_cook_early"
+        cook.save(update_fields=("location", "staff_schedule_code"))
+
+        from world.v3.work_dispatch import next_work_dispatch
+        candidate = next_work_dispatch(run)
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.task_id, f"v3-order:{order.pk}")
+        self.assertEqual(candidate.recipient.pk, cook.pk)
+        self.assertEqual(candidate.commitment, "shift_duty")
+
+        from world.run_runtime_commands import (
+            acquire_run_lease, claim_next_run_command, release_run_lease,
+            submit_run_command,
+        )
+        from world.v3.worker import dispatch_staff_work_offer_one
+        owner = uuid4()
+        generation = acquire_run_lease(run.pk, owner)
+        try:
+            command, _ = submit_run_command(
+                run.pk, idempotency_key="engine-work-dispatch", kind="resolve",
+            )
+            self.assertEqual(claim_next_run_command(run.pk, owner, generation).pk, command.pk)
+            _, result = dispatch_staff_work_offer_one(
+                run, owner_id=owner, fencing_generation=generation,
+                command_id=command.pk,
+            )
+        finally:
+            release_run_lease(run.pk, owner, generation)
+
+        offer = V3StaffWorkOffer.objects.get(pk=result["work_offer_id"])
+        self.assertEqual(offer.task_id, f"v3-order:{order.pk}")
+        self.assertEqual(offer.offered_to_id, cook.pk)
+        self.assertIsNone(offer.manager_choice_id)
+        self.assertIsNone(offer.offered_by_id)
+        self.assertEqual(offer.offer_event.payload["dispatch_source"], "management_work_queue")
+        self.assertFalse(V3ChoiceRequest.objects.filter(
+            run=run, person__job_code__in=("hotel_manager", "deputy_manager"),
+        ).exists())
+
+        from world.v3.choices import freeze_staff_work_offer_response
+        with patch("world.v3.choices.staff_personal_choice_due", return_value=False):
+            response = freeze_staff_work_offer_response(run.pk, offer.pk)
+        accept = next(item for item in response.packet["options"] if item["action"] == "accept")
+        decline = next(item for item in response.packet["options"] if item["action"] == "decline")
+        self.assertNotEqual(accept["label"], decline["label"])
+        self.assertIn("scheduled shift work", accept["reason"])
+        self.assertEqual(
+            {item["action"] for item in response.packet["options"]}, {"accept", "decline"},
+        )
+        self.assertTrue(all(
+            item.get("offered_by_person_id") is None for item in response.packet["options"]
+        ))
+
+    def test_off_duty_kitchen_offer_waits_for_five_minutes_of_seated_demand(self):
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
+            HotelSettings(seed=78102),
+        )
+        guest = run.people.filter(role=Person.Role.GUEST).order_by("code").first()
+        guest.location = run.locations.get(code="restaurant")
+        guest.save(update_fields=("location",))
+        order = V3RestaurantOrder.objects.create(
+            run=run, person=guest, arrival_order=1, arrived_at=run.simulation_time,
+            seated_at=run.simulation_time, patience_deadline=run.simulation_time + 3600,
+            status=V3RestaurantOrder.Status.SEATED,
+        )
+        for cook in run.people.filter(job_code="cook"):
+            cook.location = run.locations.get(code="lobby")
+            cook.staff_schedule_code = "overnight_cook_early"
+            cook.save(update_fields=("location", "staff_schedule_code"))
+
+        from world.v3.work_dispatch import (
+            next_off_duty_kitchen_offer_boundary, work_dispatches,
+        )
+        before = work_dispatches(run)
+        self.assertFalse(any(item.task_id == f"v3-order:{order.pk}" for item in before))
+        self.assertEqual(
+            next_off_duty_kitchen_offer_boundary(run),
+            run.simulation_time + 300,
+        )
+        run.simulation_time += 300
+        run.save(update_fields=("simulation_time",))
+        candidate = next(
+            (item for item in work_dispatches(run)
+             if item.task_id == f"v3-order:{order.pk}"), None,
+        )
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.task_id, f"v3-order:{order.pk}")
+        self.assertEqual(candidate.commitment, "voluntary")
+
+    def test_next_choice_reports_an_engine_dispatch_opportunity(self):
+        run = create_run(
+            HotelStart("first_hotel", 12 * 3600, 1, 4, 1),
+            HotelSettings(seed=78103),
+        )
+        with patch("world.v3.work_dispatch.next_work_dispatch", return_value=object()):
+            from world.v3.choices import next_choice_available
+            self.assertTrue(next_choice_available(run))

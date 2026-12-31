@@ -7,6 +7,9 @@ from world.models import (
     Person, RestaurantTable, Run, V3CookReturnJourney, V3RestaurantOrder,
 )
 from world.v3.events import append_event
+
+
+MAX_CONCURRENT_PREPARATIONS_PER_COOK = 1
 from world.v3.hotel import cook_is_available
 from world.v3.routing import shortest_route
 
@@ -66,7 +69,8 @@ def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3Res
     if table is not None:
         order.table = table
         order.status = V3RestaurantOrder.Status.SEATED
-        order.save(update_fields=["table", "status"])
+        order.seated_at = at
+        order.save(update_fields=["table", "status", "seated_at"])
     return order
 
 
@@ -173,7 +177,9 @@ def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
                     else V3RestaurantOrder.Status.WAIT_CHOICE)
     order.table = table
     order.arrival_due_at = None
-    order.save(update_fields=["status", "table", "arrival_due_at"])
+    if table is not None:
+        order.seated_at = at
+    order.save(update_fields=["status", "table", "arrival_due_at", "seated_at"])
     event_kind = ("v3.restaurant.staff_arrived" if order.person.role == Person.Role.STAFF
                   else "v3.restaurant.guest_arrived")
     append_event(
@@ -239,7 +245,7 @@ def close_unseated_orders_at_service_close(run: Run, at: int) -> tuple[int, ...]
 @transaction.atomic
 def accept_table_wait(order_id: int, at: int, *, patience_seconds: int,
                       choice_request_id: int) -> V3RestaurantOrder:
-    """Start an individual FIFO wait only after the diner chooses it."""
+    """Start or continue an individual FIFO wait only after the diner chooses it."""
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
@@ -247,11 +253,25 @@ def accept_table_wait(order_id: int, at: int, *, patience_seconds: int,
     if (order.status != V3RestaurantOrder.Status.WAIT_CHOICE
             or at != run.simulation_time or patience_seconds <= 0):
         raise RestaurantRuleError("table wait is no longer available")
-    sequence = (V3RestaurantOrder.objects.filter(run=run).aggregate(
-        value=Max("arrival_order"),
-    )["value"] or 0) + 1
-    order.arrival_order = sequence
-    order.arrived_at = at
+    continuing = order.wait_choice_request_id is not None
+    from world.scenarios.manifest import run_supports_first_hotel_wait_expiry_choice
+    if continuing:
+        from world.v3.meal_schedule import meal_service_window_at, next_meal_service_close_after
+
+        if not run_supports_first_hotel_wait_expiry_choice(run):
+            raise RestaurantRuleError("table wait continuation is not supported")
+        if meal_service_window_at(run, at) is None:
+            raise RestaurantRuleError("meal service is closed")
+        close_at = next_meal_service_close_after(run, at)
+        if close_at is None or at + patience_seconds > close_at:
+            raise RestaurantRuleError("table wait continuation exceeds meal service")
+        sequence = order.arrival_order
+    else:
+        sequence = (V3RestaurantOrder.objects.filter(run=run).aggregate(
+            value=Max("arrival_order"),
+        )["value"] or 0) + 1
+        order.arrival_order = sequence
+        order.arrived_at = at
     order.patience_deadline = at + patience_seconds
     order.wait_choice_request_id = choice_request_id
     order.status = V3RestaurantOrder.Status.WAITING
@@ -263,7 +283,8 @@ def accept_table_wait(order_id: int, at: int, *, patience_seconds: int,
         run, "v3.restaurant.wait_accepted", at=at, person_id=order.person_id,
         actors=(order.person.code,), location_id=order.person.location_id,
         payload={"order_id": order.pk, "choice_request_id": choice_request_id,
-                 "arrival_order": sequence, "patience_deadline": order.patience_deadline},
+                 "arrival_order": sequence, "patience_deadline": order.patience_deadline,
+                 "continued": continuing},
     )
     return order
 
@@ -337,7 +358,7 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if V3RestaurantOrder.objects.filter(
             run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
-    ).exists():
+    ).count() >= MAX_CONCURRENT_PREPARATIONS_PER_COOK:
         raise RestaurantRuleError("a cook can prepare only one meal at a time")
     _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, at)
     if voluntary:
@@ -379,7 +400,8 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
 
 @transaction.atomic
 def accept_kitchen_work(order_id: int, cook_id: int, at: int, duration: int,
-                        choice_request_id: int, commitment) -> tuple[V3RestaurantOrder, V3CookReturnJourney | None]:
+                        choice_request_id: int, commitment, *,
+                        allow_remote_shift_duty: bool = False) -> tuple[V3RestaurantOrder, V3CookReturnJourney | None]:
     """Start local preparation or persist accepted travel back to the kitchen."""
     order = V3RestaurantOrder.objects.select_related("run").select_for_update().get(
         pk=order_id,
@@ -407,7 +429,9 @@ def accept_kitchen_work(order_id: int, cook_id: int, at: int, duration: int,
     ).exists():
         raise RestaurantRuleError("accepted kitchen work must belong to this cook")
     from world.v3.choices import cook_work_commitment, cook_work_orders
-    if (cook_work_commitment(run, cook) != commitment
+    if (cook_work_commitment(
+                run, cook, allow_remote_shift_duty=allow_remote_shift_duty,
+            ) != commitment
             or order.pk not in {
                 candidate.pk for candidate in cook_work_orders(run, cook, commitment)
             }):
@@ -454,6 +478,7 @@ def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookRetu
         staff_duty_context,
     )
     from world.models import V3CookWorkDeferral
+    from world.v3.staff_work_journey import saved_work_route_is_current
 
     journey = V3CookReturnJourney.objects.select_for_update().select_related(
         "order__person", "cook__location",
@@ -463,17 +488,26 @@ def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookRetu
         raise RestaurantRuleError("cook return arrival is not due")
     cook, order = journey.cook, journey.order
     kitchen = run.locations.filter(code="kitchen").first()
-    route, travel_seconds = shortest_route(run, cook.location_id, kitchen.pk)
-    route_valid = (route is not None and route == journey.route
-                   and travel_seconds == at - journey.started_at)
+    route_valid = saved_work_route_is_current(
+        run, cook.location_id, kitchen.pk, saved_route=journey.route,
+        started_at=journey.started_at, arrival_at=at,
+    )
     if route_valid:
         cook.location = kitchen
         cook.save(update_fields=["location"])
+    diner_location_code = Person.objects.filter(pk=order.person_id, run=run).values_list(
+        "location__code", flat=True,
+    ).get()
     if not route_valid:
         failure_code = "route_changed"
     elif (order.status != V3RestaurantOrder.Status.SEATED
-          or order.person.location.code != "restaurant"):
+          or diner_location_code != "restaurant"):
         failure_code = "demand_gone"
+        if order.status == V3RestaurantOrder.Status.SEATED:
+            order.status = V3RestaurantOrder.Status.LEFT
+            order.table = None
+            order.meal_outcome = "diner_left"
+            order.save(update_fields=("status", "table", "meal_outcome"))
     else:
         _, duty, _ = staff_duty_context(cook.staff_schedule_code, at)
         commitment = StaffWorkCommitmentName(journey.commitment)
@@ -514,6 +548,10 @@ def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookRetu
         else:
             failure_code = ""
     if failure_code:
+        task_available = (
+            order.status == V3RestaurantOrder.Status.SEATED
+            and diner_location_code == "restaurant"
+        )
         journey.status = V3CookReturnJourney.Status.UNAVAILABLE
         journey.active_cook = None
         journey.active_order = None
@@ -528,10 +566,7 @@ def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookRetu
             payload={"order_id": order.pk, "return_journey_id": journey.pk,
                      "choice_request_id": journey.choice_id,
                      "failure_code": failure_code,
-                     "task_available": (
-                         order.status == V3RestaurantOrder.Status.SEATED
-                         and order.person.location.code == "restaurant"
-                     )},
+                     "task_available": task_available},
         )
         return journey
     journey.status = V3CookReturnJourney.Status.COMPLETE
@@ -595,7 +630,8 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
             break
         order.table = table
         order.status = V3RestaurantOrder.Status.SEATED
-        order.save(update_fields=["table", "status"])
+        order.seated_at = at
+        order.save(update_fields=["table", "status", "seated_at"])
         append_event(
             run, ("v3.restaurant.staff_seated" if order.person.role == Person.Role.STAFF
                   else "v3.restaurant.guest_seated"), at=at, person_id=order.person_id,
@@ -609,21 +645,32 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
         run=run, status=V3RestaurantOrder.Status.WAITING, patience_deadline__lte=at,
     ).order_by("patience_deadline", "arrival_order", "person_id")
     for order in expired:
-        target = restaurant_return_location(order)
-        route, travel_seconds = shortest_route(run, order.person.location_id, target.pk)
-        if route is None:
-            raise RestaurantRuleError("diner return location is not reachable from the restaurant")
-        order.status = V3RestaurantOrder.Status.RETURNING
-        order.arrival_due_at = at + travel_seconds
-        order.travel_route = route
-        order.save(update_fields=("status", "arrival_due_at", "travel_route"))
+        from world.scenarios.manifest import run_supports_first_hotel_wait_expiry_choice
+        if run_supports_first_hotel_wait_expiry_choice(run):
+            order.status = V3RestaurantOrder.Status.WAIT_CHOICE
+            order.arrival_due_at = None
+            order.save(update_fields=("status", "arrival_due_at"))
+            return_due_at = None
+        else:
+            target = restaurant_return_location(order)
+            route, travel_seconds = shortest_route(run, order.person.location_id, target.pk)
+            if route is None:
+                raise RestaurantRuleError("diner return location is not reachable from the restaurant")
+            order.status = V3RestaurantOrder.Status.RETURNING
+            order.arrival_due_at = at + travel_seconds
+            order.travel_route = route
+            order.save(update_fields=("status", "arrival_due_at", "travel_route"))
+            return_due_at = order.arrival_due_at
+        payload = {"order_id": order.pk,
+                   "choice_request_id": order.wait_choice_request_id,
+                   "patience_deadline": order.patience_deadline}
+        if return_due_at is not None:
+            payload["return_due_at"] = return_due_at
         append_event(
             run, ("v3.restaurant.wait_expired" if order.person.role == Person.Role.GUEST
                   else "v3.restaurant.staff_wait_expired"), at=at, person_id=order.person_id,
             actors=(order.person.code,), location_id=order.person.location_id,
-            payload={"order_id": order.pk,
-                     "choice_request_id": order.wait_choice_request_id,
-                     "return_due_at": order.arrival_due_at},
+            payload=payload,
         )
     return seated
 

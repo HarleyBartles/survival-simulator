@@ -19,6 +19,10 @@ DAY_START = 6 * 3600
 NAP_CAP_SECONDS = 90 * 60
 NAP_REVIEW_SECONDS = 2 * 3600
 FATIGUE_REVIEW_SECONDS = 3600
+INITIAL_WAKE_MIN_SECONDS = 6 * 3600
+INITIAL_WAKE_MAX_SECONDS = 8 * 3600
+INITIAL_WAKE_STEP_SECONDS = 15 * 60
+INITIAL_AWAKE_CAP_SECONDS = 14 * 3600
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,20 @@ def profile_for(seed: int, person_code: str, *, occurrence: str = PROFILE_OCCURR
     )
     recovery_seconds = int((hours * 3600).to_integral_value(rounding=ROUND_HALF_UP))
     return FatigueProfile(growth, tolerance, recovery_seconds)
+
+
+def initial_guest_fatigue(seed: int, person_code: str, created_at: int,
+                          growth_per_hour: Decimal, *,
+                          occurrence: str = PROFILE_OCCURRENCE) -> tuple[Decimal, int]:
+    """Derive an initial pressure from a seeded wake-clock assumption, not history."""
+    wake_steps = ((INITIAL_WAKE_MAX_SECONDS - INITIAL_WAKE_MIN_SECONDS)
+                  // INITIAL_WAKE_STEP_SECONDS) + 1
+    wake_at = INITIAL_WAKE_MIN_SECONDS + INITIAL_WAKE_STEP_SECONDS * stable_integer(
+        seed, person_code, "fatigue-initial-wake-clock", occurrence, wake_steps,
+    )
+    second_of_day = int(created_at) % 86_400
+    awake_seconds = min(max(0, second_of_day - wake_at), INITIAL_AWAKE_CAP_SECONDS)
+    return grow_fatigue(Decimal("0"), 0, growth_per_hour, awake_seconds)
 
 
 def effective_fatigue(fatigue: Decimal, remainder: int) -> Decimal:
