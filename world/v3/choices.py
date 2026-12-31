@@ -1949,7 +1949,7 @@ def apply_manager_work_choice(choice_id: int, *, owner_id=None, fencing_generati
     )
     event = append_event(
         run, "v3.staff_work.offer_created", at=run.simulation_time,
-        person_id=manager.pk, actors=(manager.code, recipient.code),
+        person_id=recipient.pk, actors=(manager.code, recipient.code),
         location_id=manager.location_id,
         payload={"offer_id": offer.code, "task_code": offer.task_code,
                  "task_id": offer.task_id, "offered_to_person_id": recipient.code,

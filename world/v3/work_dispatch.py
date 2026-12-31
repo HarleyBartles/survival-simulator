@@ -295,7 +295,7 @@ def dispatch_one(run_id: int, *, owner_id, fencing_generation, command_id: int):
             )
             event = append_event(
                 run, "v3.staff_work.offer_created", at=run.simulation_time,
-                person_id=None, actors=(candidate.recipient.code,),
+                person_id=candidate.recipient.pk, actors=(candidate.recipient.code,),
                 location_id=candidate.recipient.location_id,
                 payload={
                     "offer_id": offer.code, "task_code": offer.task_code,

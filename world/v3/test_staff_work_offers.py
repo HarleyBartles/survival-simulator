@@ -399,6 +399,7 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         self.assertEqual(offer.manager_choice_id, choice.pk)
         self.assertEqual(offer.offered_to.code, selected["target_person_id"])
         self.assertEqual(offer.offer_event.kind, "v3.staff_work.offer_created")
+        self.assertEqual(offer.offer_event.person_id, offer.offered_to_id)
         self.assertEqual(offer.offer_event.payload["task_id"], f"v3-order:{order.pk}")
 
         response = freeze_staff_work_offer_response(run.pk, offer.pk)
@@ -1172,6 +1173,8 @@ class V3StaffWorkOfferModelTests(TestCase):
         self.assertEqual(offer.offered_to_id, cook.pk)
         self.assertIsNone(offer.manager_choice_id)
         self.assertIsNone(offer.offered_by_id)
+        self.assertEqual(offer.offer_event.person_id, cook.pk)
+        self.assertEqual(offer.offer_event.actors, [cook.code])
         self.assertEqual(offer.offer_event.payload["dispatch_source"], "management_work_queue")
         self.assertFalse(V3ChoiceRequest.objects.filter(
             run=run, person__job_code__in=("hotel_manager", "deputy_manager"),
