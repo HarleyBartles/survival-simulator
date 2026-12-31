@@ -12,6 +12,14 @@ For linked worktrees, use the lifecycle below. Each worktree has separate loopba
 
 At owner handoff, include a fresh exact-project disposition: cleaned and verified absent, or retained with owner, purpose, data classification and a finite recheck/release event. Managers may reconcile live projects against owner cards at handoffs/main cuts, but unknown or owner-private state is held for owner verification. This inventory is not a global reservation or deletion schedule.
 
+For normal full and parallel Django validation, use the default create-and-teardown lifecycle:
+
+```powershell
+python manage.py test --parallel 4 --noinput
+```
+
+For a linked worktree, run the same command through `python tools/run.py worktree-python -- ...`. Reserve `--keepdb` for deliberate repeated local runs when retained schemas are known current and startup savings matter. It can reuse stale MySQL worker clones, so it is not the routine full-suite path or a recovery mechanism.
+
 ## Sequential study runs and completion evidence
 
 For a sequential comparison, one isolated worktree/API/database can hold a fresh run record per study arm when run configuration and mutable simulation state are scoped to each run. Use a separate project only when the reviewed plan names a real need for parallel execution, a different source/configuration pin, or database-level isolation. Never reuse or continue an earlier arm's run unless the plan explicitly studies continuation.
@@ -63,6 +71,36 @@ New runs may provide partial `schedule.meal_windows` and `schedule.staff_breaks`
 For a shifted-dinner observation, include the schedule with the run-creation request and set `observation_end_seconds` to the absolute simulation time where the first interval should stop. For example, dinner 20:00-22:00 with a 23:00 exclusive end uses `72000`, `79200` and `82800`. When the engine reaches the end it persists an end event and pauses. Continuing an ended interval requires an explicit later `observation_end_seconds` or JSON `null` to continue without a cap. Events due exactly at the old end remain pending until that explicit continuation, then run once at their original simulation time. Omitting both fields retains the ordinary schedule and unbounded run.
 
 The local Django development server auto-reloads when Python source changes. Do not edit live application code while a user is actively advancing a run unless the interruption is coordinated: an in-flight UI request can fail with a Vite proxy 502 while Django restarts, even though the saved boundary remains intact. Finish or pause interactive run inspection first, or use an isolated server and database.
+
+## Refresh retained parallel Django test schemas
+
+The primary checkout's `tools/refresh_test_schemas.py` is the scoped recovery for retained MySQL test schemas. It verifies the main checkout's managed Compose/database identity, derives the configured Django test base and numeric worker clone names itself, acquires the same MySQL advisory lock used by the configured Django test runner, and refuses active connections to those exact schemas. Do not run another test command while checking or applying a refresh.
+
+First inspect the exact scope. `--check` is read-only:
+
+```powershell
+python tools/refresh_test_schemas.py --check --parallel 4
+```
+
+It reports the connected MySQL server UUID, application database name, exact test base and clones, each schema's current migration state, and active test-schema connections. It accepts no schema-name argument. Stop if the application name collides with a Django-derived test name, the managed identity does not match, or another test operation owns the lock.
+
+When the test base can migrate forward, refresh only existing stale clones:
+
+```powershell
+python tools/refresh_test_schemas.py --apply --parallel 4
+```
+
+The command applies current migrations only to the exact test base, then uses Django's MySQL clone lifecycle to rebuild existing stale clones. Absent clones and clones already at the current migration graph remain untouched. Django 6.1.4 MySQL with `--keepdb` can leave an existing parallel clone as-is instead of copying the migrated base, so `--keepdb` alone does not repair stale clones.
+
+If the test base is too structurally inconsistent to migrate forward, `--apply` stops without dropping it. After a fresh exact-scope check, the explicit recovery is:
+
+```powershell
+python tools/refresh_test_schemas.py --recreate-base --apply --parallel 4
+```
+
+This invokes Django's `create_test_db()` only for its derived test base, then rebuilds only the existing stale clones. The application database, its Runs, other schemas, Compose services and volumes, and grants are outside the operation. Verify these sentinels after recovery. If identity or ownership remains uncertain, stop instead of using manual `DROP DATABASE`, wildcard SQL, broad grants, or worktree/Compose cleanup. For an absent test base, use a standard confirmed-target `manage.py test --noinput` invocation; do not pass `--keepdb` when stale clones need fresh creation.
+
+Linked worktrees use their own generated marker, `.env`, Compose identity, and project database. Their standard `worktree-python -- manage.py test --noinput --parallel 4` uses Django's ordinary test-database lifecycle and may recreate only that isolated worktree's test base and clones. Keep one top-level test command per helper. Do not point a test runner at another checkout's database.
 
 ## After an incompatible ruleset or schema change
 

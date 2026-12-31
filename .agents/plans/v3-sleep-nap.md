@@ -81,7 +81,7 @@ The seeded fatigue profile, person-chosen natural sleep/nap episode, wake foreca
 
 ## Validation commands
 
-- Focused: `python tools/run.py worktree-python -- manage.py test world.v3.test_sleep world.v3.tests world.test_provider_attempt_history world.test_decision --keepdb`
-- Historical/read boundary: `python tools/run.py worktree-python -- manage.py test world.runs.tests.test_run_projection_api world.scenarios.tests.test_capacity_study_scenario --keepdb`
+- Focused: `python tools/run.py worktree-python -- manage.py test world.v3.test_sleep world.v3.tests world.test_provider_attempt_history world.test_decision`
+- Historical/read boundary: `python tools/run.py worktree-python -- manage.py test world.runs.tests.test_run_projection_api world.scenarios.tests.test_capacity_study_scenario`
 - Schema: `python tools/run.py worktree-python -- manage.py check` and `python tools/run.py worktree-python -- manage.py makemigrations --check --dry-run`
-- Full Django CI: `python tools/run.py worktree-python -- manage.py test --timing --durations=20 --keepdb` (single worker in this Windows worktree because the local environment lacks MySQL CLI cloning; hosted Ubuntu CI remains required).
+- Full Django CI: `python tools/run.py worktree-python -- manage.py test --parallel 4 --timing --durations=20` (hosted Ubuntu CI remains required).

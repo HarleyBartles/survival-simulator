@@ -936,6 +936,106 @@ def verified_primary_checkout_environment(
     }
 
 
+def verify_primary_checkout_database_runtime(
+    root: Path, *, expected_project_name: str, expected_database_port: int
+) -> None:
+    """Require the configured primary checkout's exact healthy DB container."""
+    resolved_root = root.resolve()
+    env_path = _env_path(resolved_root)
+    compose_path = resolved_root / "compose.yaml"
+    environment = _managed_environment(resolved_root)
+    compose_args = [
+        "docker",
+        "compose",
+        "--project-directory",
+        str(resolved_root),
+        "--env-file",
+        str(env_path),
+        "--file",
+        str(compose_path),
+    ]
+    listed = _run(
+        [*compose_args, "ps", "--format", "json", "db"],
+        resolved_root,
+        timeout=30,
+        env=environment,
+    )
+    try:
+        rows = [json.loads(line) for line in listed.stdout.splitlines() if line.strip()]
+        if listed.returncode != 0 or len(rows) != 1:
+            raise ValueError("the primary database service is not uniquely running")
+        row = rows[0]
+        if not isinstance(row, dict):
+            raise ValueError("the primary database service identity is malformed")
+        container_id = row.get("ID") or row.get("Id")
+        publishers = row.get("Publishers")
+        if (
+            row.get("Service") != "db"
+            or str(row.get("State", "")).casefold() != "running"
+            or str(row.get("Health", "")).casefold() != "healthy"
+            or not isinstance(container_id, str)
+            or not container_id
+            or not isinstance(publishers, list)
+            or not any(
+                publisher.get("URL") == "127.0.0.1"
+                and int(publisher.get("TargetPort", 0)) == 3306
+                and int(publisher.get("PublishedPort", 0)) == expected_database_port
+                and str(publisher.get("Protocol", "")).casefold() == "tcp"
+                for publisher in publishers
+                if isinstance(publisher, dict)
+            )
+        ):
+            raise ValueError("the primary database service is not healthy on its configured loopback port")
+
+        inspected = _run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{json .Config.Labels}}|{{.State.Status}}|{{.State.Health.Status}}|{{json .NetworkSettings.Ports}}",
+                container_id,
+            ],
+            resolved_root,
+            timeout=30,
+            env=environment,
+        )
+        if inspected.returncode != 0:
+            raise ValueError("the primary database container identity is unavailable")
+        labels_text, status, health, ports_text = inspected.stdout.strip().split("|", 3)
+        labels = json.loads(labels_text)
+        ports = json.loads(ports_text)
+        if not isinstance(labels, dict) or not isinstance(ports, dict):
+            raise ValueError("the primary database container identity is malformed")
+        config_files = labels.get("com.docker.compose.project.config_files")
+        bindings = ports.get("3306/tcp", [])
+        if not isinstance(config_files, str) or not isinstance(bindings, list):
+            raise ValueError("the primary database container identity is incomplete")
+        configured_files = [
+            Path(value.strip()).resolve()
+            for value in config_files.split(",")
+        ]
+        if (
+            labels.get("com.docker.compose.project") != expected_project_name
+            or labels.get("com.docker.compose.service") != "db"
+            or Path(labels.get("com.docker.compose.project.working_dir", "")).resolve()
+            != resolved_root
+            or compose_path.resolve() not in configured_files
+            or status.casefold() != "running"
+            or health.casefold() != "healthy"
+            or not any(
+                binding.get("HostIp") == "127.0.0.1"
+                and int(binding.get("HostPort", 0)) == expected_database_port
+                for binding in bindings
+                if isinstance(binding, dict)
+            )
+        ):
+            raise ValueError("the live database container does not match the primary checkout")
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError, OSError) as error:
+        raise WorktreeEnvironmentError(
+            "The primary checkout database container is missing, unhealthy, or mismatched; refusing test-schema access"
+        ) from error
+
+
 def primary_database_process_overrides_match(
     root: Path, process_environment: dict[str, str]
 ) -> bool:
