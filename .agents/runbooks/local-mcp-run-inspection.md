@@ -21,6 +21,12 @@ SURVIVAL_MCP_WORKTREE_ROOT=<absolute-checkout-root>
 
 Launch `python -m world.mcp` from the selected checkout root. MCP startup validates the explicit loopback API origin, checkout root, and expected database name without requiring Django to be running. For a primary-checkout migration, first-start API adoption is limited to a process tree whose executable, command, working directory, listener and database environment match the root configuration. Root API and dispatcher descendants may use the exact base interpreter reported by the root `.venv`; unrelated interpreters are rejected. The API origin must not use credentials, a URL path, or a non-loopback host. Keep the stdio server connected while using lifecycle tools. After changing the Codex MCP entry, restart Codex or use a supported MCP reload so the client launches the configured checkout's server and refreshes its tool catalogue.
 
+## Provider credentials at startup
+
+Keep provider keys out of MCP client environment configuration and both primary and generated-worktree `.env` files. Store the OpenRouter fallback credential in the current Windows user's Credential Manager as the generic target `openrouter:api`. The existing lifecycle launcher reads that target only while constructing the environment for the API (`manage.py runserver`) and durable Run dispatcher (`manage.py run_runtime_worker`), and only when `JEV_ROUTE` selects `openrouter` or is unset. It does not add a wrapper process, change the API or worker command line, or include the credential in the MCP stdio process environment. Tests, profilers, migrations, identity checks and unrelated commands remain scrubbed. A non-OpenRouter route does not receive the OpenRouter credential.
+
+If the target is absent or unavailable, `start_app` still starts the database, API and worker. Local System One remains available; hosted fallback reports unavailable. Check API provider setup with `/api/decision-providers/`; `fallback_ready` reports only whether the API has a configured key. It does not prove key validity or worker delivery. The worker is given a separate child environment at launch, and a restart is required for either child to pick up a credential change. Never inspect or print the secret to verify it; a real provider-backed request is the validity check when one is explicitly authorized.
+
 ## Tools
 
 - `list_runs`: concise newest-first bounded filters and `before_id` cursor, at most 50 rows.

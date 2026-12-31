@@ -451,6 +451,70 @@ class ApplicationLifecycleControlTests(SimpleTestCase):
             "COMPOSE_PROJECT_NAME": "owned-compose-project",
         })
 
+    def test_api_and_dispatcher_receive_child_only_provider_environment_without_identity_changes(self):
+        class FakeChild:
+            pid = 3210
+
+            def terminate(self):
+                raise AssertionError("matching child must remain alive")
+
+        class FakeProcess:
+            pid = 3210
+
+            def children(self, recursive=True):
+                return []
+
+            def oneshot(self):
+                return nullcontext()
+
+            def create_time(self):
+                return 100.0
+
+            def exe(self):
+                return "python.exe"
+
+            def cwd(self):
+                return str(self_root)
+
+            def cmdline(self):
+                return current_command
+
+        self_root = self.lifecycle.root
+        values = {"DB_NAME": "owned_database", "DJANGO_PORT": "50989"}
+        for role, command in (
+            ("api", ["python.exe", "manage.py", "runserver", "127.0.0.1:50989"]),
+            ("dispatcher", ["python.exe", "manage.py", "run_runtime_worker"]),
+        ):
+            with self.subTest(role=role):
+                current_command = command
+                launched = {}
+                registry = {}
+
+                def popen(actual_command, **kwargs):
+                    launched["command"] = actual_command
+                    launched.update(kwargs)
+                    return FakeChild()
+
+                with patch.object(self.lifecycle, "_read_environment", return_value=values), \
+                     patch.object(self.lifecycle, "_read_processes", return_value=registry), \
+                     patch.object(self.lifecycle, "_write_processes", side_effect=registry.update), \
+                     patch("world.mcp.lifecycle.worktree_python_environment", return_value={
+                         "JEV_ROUTE": "openrouter", "OPENROUTER_API_KEY": "child-only-probe",
+                     }) as environment, \
+                     patch("world.mcp.lifecycle.subprocess.Popen", side_effect=popen), \
+                     patch("world.mcp.lifecycle.psutil.Process", return_value=FakeProcess()), \
+                     patch("world.mcp.lifecycle.time.sleep"):
+                    self.lifecycle._launch_process(role, command)
+
+                environment.assert_called_once_with(
+                    self.lifecycle.root, include_openrouter_fallback=True,
+                )
+                self.assertEqual(launched["env"]["OPENROUTER_API_KEY"], "child-only-probe")
+                self.assertEqual(launched["command"], command)
+                self.assertNotIn("child-only-probe", str(launched["command"]))
+                self.assertNotIn("child-only-probe", str(registry))
+                self.assertEqual(registry[role]["command_line"], command)
+
     def test_start_is_idempotent_for_ready_managed_services(self):
         expected = {"worktree_root": str(self.lifecycle.root), "ready": True}
         processes = {

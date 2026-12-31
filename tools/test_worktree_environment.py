@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 from pathlib import Path
 import subprocess
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -481,7 +483,7 @@ def test_worktree_python_uses_verified_venv_and_generated_environment(
     assert observed["cwd"] == root
     assert observed["env"]["DJANGO_SECRET_KEY"] == lifecycle._parse_env(root / ".env")["DJANGO_SECRET_KEY"]
     assert observed["env"].get("OPENAI_API_KEY") is None
-    assert observed["env"].get("OPENROUTER_API_KEY") == ""
+    assert "OPENROUTER_API_KEY" not in observed["env"]
     assert observed["env"]["PATH"] == os.environ["PATH"]
 
 
@@ -498,10 +500,11 @@ def test_worktree_runserver_can_inherit_only_openrouter_fallback(
     monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
     monkeypatch.setenv("OPENROUTER_API_KEY", "ambient-openrouter-secret")
     monkeypatch.setenv("TYPESAFE_API_KEY", "ambient-typesafe-secret")
-    monkeypatch.setenv("JEV_API_KEY", "ambient-jev-secret")
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
     observed: dict[str, object] = {}
 
     def run(args, **kwargs):
+        observed["args"] = args
         observed.update(kwargs)
         return CompletedProcess(args, 0)
 
@@ -512,8 +515,8 @@ def test_worktree_runserver_can_inherit_only_openrouter_fallback(
     ) == 0
     child_environment = observed["env"]
     assert child_environment["OPENROUTER_API_KEY"] == "ambient-openrouter-secret"
-    assert child_environment["TYPESAFE_API_KEY"] == ""
-    assert child_environment["JEV_API_KEY"] == ""
+    assert "TYPESAFE_API_KEY" not in child_environment
+    assert "JEV_API_KEY" not in child_environment
     assert lifecycle._parse_env(root / ".env")["OPENROUTER_API_KEY"] == ""
 
 
@@ -530,7 +533,7 @@ def test_worktree_runtime_worker_can_inherit_only_openrouter_fallback(
     monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
     monkeypatch.setenv("OPENROUTER_API_KEY", "ambient-openrouter-secret")
     monkeypatch.setenv("TYPESAFE_API_KEY", "ambient-typesafe-secret")
-    monkeypatch.setenv("JEV_API_KEY", "ambient-jev-secret")
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
     observed: dict[str, object] = {}
 
     def run(args, **kwargs):
@@ -543,9 +546,207 @@ def test_worktree_runtime_worker_can_inherit_only_openrouter_fallback(
     ) == 0
     child_environment = observed["env"]
     assert child_environment["OPENROUTER_API_KEY"] == "ambient-openrouter-secret"
-    assert child_environment["TYPESAFE_API_KEY"] == ""
-    assert child_environment["JEV_API_KEY"] == ""
+    assert "TYPESAFE_API_KEY" not in child_environment
+    assert "JEV_API_KEY" not in child_environment
     assert lifecycle._parse_env(root / ".env")["OPENROUTER_API_KEY"] == ""
+
+
+@pytest.mark.parametrize("command", [
+    ["manage.py", "runserver", "127.0.0.1:43102"],
+    ["manage.py", "run_runtime_worker"],
+])
+def test_worktree_hosted_fallback_comes_from_credential_manager_for_api_and_worker(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+) -> None:
+    root, identity = worktree
+    manifest = lifecycle._new_environment(root, identity)
+    manifest["setup_state"] = "ready"
+    lifecycle._write_manifest(root, manifest)
+    python = lifecycle._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(lifecycle, "_registered_worktree_paths", lambda _: {root.resolve()})
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.setattr(
+        lifecycle, "_read_openrouter_credential", lambda: "credential-manager-value",
+        raising=False,
+    )
+    observed: dict[str, object] = {}
+
+    def run(args, **kwargs):
+        observed["args"] = args
+        observed.update(kwargs)
+        return CompletedProcess(args, 0)
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", run)
+    assert lifecycle.run_worktree_python(root, command) == 0
+    assert observed["env"]["OPENROUTER_API_KEY"] == "credential-manager-value"
+    assert "credential-manager-value" not in str(observed["args"])
+    assert lifecycle._parse_env(root / ".env")["OPENROUTER_API_KEY"] == ""
+
+
+def test_non_openrouter_route_never_reads_or_receives_openrouter_credential(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, identity = worktree
+    manifest = lifecycle._new_environment(root, identity)
+    manifest["setup_state"] = "ready"
+    lifecycle._write_manifest(root, manifest)
+    env_path = root / ".env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8").replace(
+            "DJANGO_SECRET_KEY=", "JEV_ROUTE=typesafe\nOPENROUTER_API_KEY=stale-value\n"
+            "DJANGO_SECRET_KEY=",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    read_credential = Mock(side_effect=AssertionError("wrong route must not read WCM"))
+    monkeypatch.setattr(lifecycle, "_read_openrouter_credential", read_credential, raising=False)
+
+    child = lifecycle._worktree_python_environment(root, include_openrouter_fallback=True)
+
+    assert child["JEV_ROUTE"] == "typesafe"
+    assert child.get("OPENROUTER_API_KEY") is None
+    read_credential.assert_not_called()
+
+
+def test_missing_credential_leaves_openrouter_fallback_unconfigured(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    env_path = root / ".env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8").replace(
+            "DJANGO_SECRET_KEY=", "OPENROUTER_API_KEY=stale-file-value\nDJANGO_SECRET_KEY=", 1,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setattr(lifecycle, "_read_openrouter_credential", lambda: None, raising=False)
+
+    child = lifecycle._worktree_python_environment(root, include_openrouter_fallback=True)
+
+    assert "OPENROUTER_API_KEY" not in child
+    assert child.get("JEV_ROUTE", "openrouter") == "openrouter"
+
+
+def test_unrelated_worktree_commands_do_not_attempt_credential_lookup(
+    worktree: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    read_credential = Mock(side_effect=AssertionError("unrelated command queried WCM"))
+    monkeypatch.setattr(lifecycle, "_read_openrouter_credential", read_credential, raising=False)
+
+    child = lifecycle._worktree_python_environment(root)
+
+    assert child.get("OPENROUTER_API_KEY", "") == ""
+    read_credential.assert_not_called()
+
+
+def test_unrelated_commands_never_receive_provider_secrets_from_env_file(
+    worktree: tuple[Path, dict[str, object]],
+) -> None:
+    root, identity = worktree
+    lifecycle._new_environment(root, identity)
+    env_path = root / ".env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8").replace(
+            "DJANGO_SECRET_KEY=",
+            "OPENROUTER_API_KEY=file-openrouter-value\n"
+            "TYPESAFE_API_KEY=file-typesafe-value\n"
+            "JEV_API_KEY=file-shared-value\nDJANGO_SECRET_KEY=",
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    child = lifecycle._worktree_python_environment(root)
+
+    assert not {"OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "JEV_API_KEY"} & child.keys()
+
+
+def test_windows_credential_read_decodes_and_frees_the_generic_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FileTime(ctypes.Structure):
+        _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
+
+    class Credential(ctypes.Structure):
+        _fields_ = [
+            ("flags", ctypes.c_uint32), ("credential_type", ctypes.c_uint32),
+            ("target_name", ctypes.c_void_p), ("comment", ctypes.c_void_p),
+            ("last_written", FileTime), ("credential_blob_size", ctypes.c_uint32),
+            ("credential_blob", ctypes.c_void_p), ("persist", ctypes.c_uint32),
+            ("attribute_count", ctypes.c_uint32), ("attributes", ctypes.c_void_p),
+            ("target_alias", ctypes.c_void_p), ("user_name", ctypes.c_void_p),
+        ]
+
+    token_bytes = "mock-token".encode("utf-16-le")
+    blob = ctypes.create_string_buffer(token_bytes, len(token_bytes))
+    native = Credential()
+    native.credential_blob_size = len(token_bytes)
+    native.credential_blob = ctypes.addressof(blob)
+    target_calls: list[str] = []
+    freed: list[int] = []
+
+    class Function:
+        def __init__(self, callback):
+            self.callback = callback
+
+        def __call__(self, *args):
+            return self.callback(*args)
+
+    def read(target, credential_type, flags, out_pointer):
+        target_calls.append(target)
+        assert credential_type == 1 and flags == 0
+        ctypes.cast(out_pointer, ctypes.POINTER(ctypes.c_void_p)).contents.value = (
+            ctypes.addressof(native)
+        )
+        return 1
+
+    dll = SimpleNamespace(
+        CredReadW=Function(read),
+        CredFree=Function(lambda pointer: freed.append(pointer.value)),
+    )
+    monkeypatch.setattr(lifecycle.os, "name", "nt")
+    monkeypatch.setattr(lifecycle.ctypes, "WinDLL", lambda *_args, **_kwargs: dll,
+                        raising=False)
+
+    credential = lifecycle._read_openrouter_credential()
+
+    assert target_calls == ["openrouter:api"]
+    assert credential == "mock-token"
+    assert freed == [ctypes.addressof(native)]
+    assert blob.raw == b"\x00" * len(token_bytes)
+
+
+def test_missing_windows_credential_is_a_normal_absent_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Function:
+        def __init__(self, callback):
+            self.callback = callback
+
+        def __call__(self, *args):
+            return self.callback(*args)
+
+    freed: list[object] = []
+    dll = SimpleNamespace(
+        CredReadW=Function(lambda *_args: 0),
+        CredFree=Function(lambda pointer: freed.append(pointer)),
+    )
+    monkeypatch.setattr(lifecycle.os, "name", "nt")
+    monkeypatch.setattr(lifecycle.ctypes, "WinDLL", lambda *_args, **_kwargs: dll,
+                        raising=False)
+
+    assert lifecycle._read_openrouter_credential() is None
+    assert not freed
 
 
 @pytest.mark.parametrize("command", [
@@ -574,7 +775,7 @@ def test_worktree_tests_and_checks_do_not_inherit_openrouter_fallback(
 
     monkeypatch.setattr(lifecycle.subprocess, "run", run)
     assert lifecycle.run_worktree_python(root, command) == 0
-    assert observed["env"]["OPENROUTER_API_KEY"] == ""
+    assert "OPENROUTER_API_KEY" not in observed["env"]
 
 
 def test_worktree_python_refuses_unprepared_environment(
