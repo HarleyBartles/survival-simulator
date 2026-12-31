@@ -3,11 +3,12 @@ from uuid import uuid4
 from unittest.mock import patch
 
 import httpx
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from world.models import Boundary, DecisionRequest, ProviderInvocation, ProviderSubmission, Run
+from world.providers.views import decision_provider_catalog
 from world.provider_attempt_history import (
     ProviderAttemptHistoryError, ProviderAttemptRecorder, reconcile_run_provider_attempts,
 )
@@ -148,7 +149,7 @@ class HistoricalProviderAttemptTests(TestCase):
         self.assertEqual(evidence["submissions_by_provider"], {"system_one": 1})
 
 
-class ProviderReadinessApiTests(TestCase):
+class ProviderReadinessApiTests(SimpleTestCase):
     @patch("world.providers.views.decision_provider_readiness")
     def test_provider_catalog_reports_local_readiness(self, probe):
         probe.return_value = {
@@ -157,8 +158,8 @@ class ProviderReadinessApiTests(TestCase):
             "fallback_ready": True, "action": "Ready for local decisions.",
         }
 
-        response = self.client.get(reverse("providers:catalog"))
-        payload = response.json()
+        response = decision_provider_catalog(RequestFactory().get(reverse("providers:catalog")))
+        payload = json.loads(response.content)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(payload["default_provider"], "system_one")
@@ -166,6 +167,24 @@ class ProviderReadinessApiTests(TestCase):
         self.assertEqual(local.get("status"), "ready", payload)
         self.assertTrue(local["fallback_ready"])
         probe.assert_called_once()
+
+    @patch("world.providers.views.decision_provider_readiness")
+    def test_local_system_one_stays_ready_when_hosted_fallback_is_missing(self, probe):
+        probe.return_value = {
+            "status": "ready", "version": "0.40.21", "model": "d1:3b-v2-32768",
+            "expected_context_tokens": 32768, "loaded_context_tokens": 32768,
+            "fallback_ready": False, "action": "Local System One is ready for decisions.",
+        }
+
+        response = decision_provider_catalog(RequestFactory().get(reverse("providers:catalog")))
+        payload = json.loads(response.content)
+        local = next(item for item in payload["providers"] if item["code"] == "system_one")
+        hosted = next(item for item in payload["providers"] if item["code"] == "jev")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(local["status"], "ready")
+        self.assertFalse(local["fallback_ready"])
+        self.assertEqual(hosted["status"], "unavailable")
 
 
 class SystemOneReadinessProbeTests(SimpleTestCase):

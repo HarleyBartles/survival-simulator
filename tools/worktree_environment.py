@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -761,17 +762,96 @@ def _worktree_python_environment(
         "APPDATA",
         "LOCALAPPDATA",
     }
-    child = {
-        key: value
-        for key, value in os.environ.items()
-        if key.upper() in operating_system_keys
-    }
+    child = {}
+    for key in operating_system_keys:
+        value = os.environ.get(key)
+        if value is not None:
+            child[key] = value
     child.update(_parse_env(_env_path(root)))
+    for secret_name in ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "JEV_API_KEY"):
+        child.pop(secret_name, None)
+    selected_route = os.environ.get("JEV_ROUTE", child.get("JEV_ROUTE", "openrouter"))
+    if "JEV_ROUTE" in os.environ:
+        child["JEV_ROUTE"] = selected_route
     if include_openrouter_fallback:
-        key = os.environ.get("OPENROUTER_API_KEY", "")
-        if key:
-            child["OPENROUTER_API_KEY"] = key
+        if selected_route == "openrouter":
+            shared_key = os.environ.get("JEV_API_KEY", "")
+            if shared_key:
+                child["JEV_API_KEY"] = shared_key
+            key = os.environ.get("OPENROUTER_API_KEY", "")
+            if not key and not shared_key:
+                key = _read_openrouter_credential() or ""
+            if key:
+                child["OPENROUTER_API_KEY"] = key
+        elif selected_route == "typesafe":
+            for secret_name in ("TYPESAFE_API_KEY", "JEV_API_KEY"):
+                key = os.environ.get(secret_name, "")
+                if key:
+                    child[secret_name] = key
     return child
+
+
+def _read_openrouter_credential() -> Optional[str]:
+    """Read the generic WCM credential without logging or persisting its value."""
+    if os.name != "nt":
+        return None
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
+
+    class _Credential(ctypes.Structure):
+        _fields_ = [
+            ("flags", ctypes.c_uint32),
+            ("credential_type", ctypes.c_uint32),
+            ("target_name", ctypes.c_void_p),
+            ("comment", ctypes.c_void_p),
+            ("last_written", _FileTime),
+            ("credential_blob_size", ctypes.c_uint32),
+            ("credential_blob", ctypes.c_void_p),
+            ("persist", ctypes.c_uint32),
+            ("attribute_count", ctypes.c_uint32),
+            ("attributes", ctypes.c_void_p),
+            ("target_alias", ctypes.c_void_p),
+            ("user_name", ctypes.c_void_p),
+        ]
+
+    pointer = ctypes.c_void_p()
+    free = None
+    native_blob = None
+    native_size = 0
+    try:
+        credential_manager = ctypes.WinDLL("advapi32", use_last_error=True)
+        read = credential_manager.CredReadW
+        read.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                         ctypes.POINTER(ctypes.c_void_p)]
+        read.restype = ctypes.c_int
+        free = credential_manager.CredFree
+        free.argtypes = [ctypes.c_void_p]
+        free.restype = None
+        if not read("openrouter:api", 1, 0, ctypes.byref(pointer)):
+            return None
+        credential = ctypes.cast(pointer, ctypes.POINTER(_Credential)).contents
+        size = int(credential.credential_blob_size)
+        if not credential.credential_blob or size <= 0 or size > 65536 or size % 2:
+            return None
+        native_blob = credential.credential_blob
+        native_size = size
+        raw = bytearray(ctypes.string_at(credential.credential_blob, size))
+        try:
+            value = raw.decode("utf-16-le", errors="strict")
+            return value if value and "\x00" not in value else None
+        except UnicodeError:
+            return None
+        finally:
+            raw[:] = b"\x00" * len(raw)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    finally:
+        if native_blob and native_size:
+            ctypes.memset(native_blob, 0, native_size)
+        if pointer.value:
+            if free is not None:
+                free(pointer)
 
 
 def verified_worktree_environment(root: Path) -> dict[str, str]:

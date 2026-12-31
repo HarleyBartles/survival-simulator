@@ -81,7 +81,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0071](0071-v3-scheduled-guest-arrival-and-check-in.md) | Schedule v3 guest arrivals and make room assignment personal knowledge | Accepted; amends 0049, 0054 and 0060; definition-6 off-duty receptionist volunteering added |
 | [0072](0072-idempotent-local-mcp-run-creation.md) | Create local v3 Runs with durable MCP idempotency | Accepted; amended by 0076 |
 | [0073](0073-v3-daily-meal-service-windows.md) | Add versioned daily meal service windows to v3 | Accepted; amended by 0086 |
-| [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amends 0072 |
+| [0074](0074-local-mcp-application-control.md) | Control a local Survival Simulator worktree through MCP | Accepted; amended by 0096; amends 0072 |
 | [0075](0075-v3-run-scoped-meal-durations-and-timed-eating.md) | Store v3 meal durations per Run and model eating as timed work | Accepted; amends 0056, 0068 and 0073 |
 | [0076](0076-api-owned-v3-run-creation-defaults.md) | Keep v3 Run creation defaults and validation in the API | Accepted; amends 0072 |
 | [0077](0077-v3-no-response-housekeeping-entry.md) | Handle unanswered v3 housekeeping knocks with private in-room permission | Accepted; amends 0010 and 0023 |
@@ -103,6 +103,7 @@ Use the repository's [ADR workflow skill](../../.agents/skills/adr-workflow/SKIL
 | [0093](0093-v3-time-of-day-seeded-initial-guest-fatigue.md) | Seed time-of-day initial fatigue for first-hotel guests | Accepted; amends 0054 and 0062 |
 | [0094](0094-v3-location-agnostic-manager-work-offers.md) | Let accepted manager work offers travel to the task post | Accepted; amended by 0095; amends 0078 and 0091 |
 | [0095](0095-v3-engine-driven-management-work-dispatch.md) | Dispatch management work offers from the engine | Accepted; supersedes 0078; amends 0091 and 0094 |
+| [0096](0096-windows-credential-manager-hosted-fallback-startup.md) | Deliver hosted fallback credentials to application children from Windows Credential Manager | Accepted; amends 0074 |
 
 ## Writing and changing decisions
 
