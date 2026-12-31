@@ -79,7 +79,7 @@ from world.v3.hunger import effective_hunger, guest_hunger_choice_due
 from world.v3.pressure_definitions import pressure_definitions_for_person
 from world.v3.thirst import effective_thirst, tolerance_for
 from world.v3.restaurant import (
-    MAX_CONCURRENT_PREPARATIONS_PER_COOK, accept_kitchen_work, start_preparation,
+    effective_cook_slot_capacity, accept_kitchen_work, start_preparation,
 )
 from world.v3.routing import shortest_route
 from world.v3.water import water_source_accessible, water_source_setting
@@ -1321,7 +1321,7 @@ def cook_work_orders(run: Run, cook: Person, commitment: StaffWorkCommitmentName
     orders = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.SEATED,
         person__location__code="restaurant",
-    ).select_related("person").order_by("arrival_order", "person__code")
+    ).select_related("person").order_by("arrival_order", "person__code", "pk")
     from world.scenarios.manifest import run_supports_first_hotel_wait_expiry_choice
     if run_supports_first_hotel_wait_expiry_choice(run):
         orders = orders.exclude(person_id=cook.pk)
@@ -1334,7 +1334,19 @@ def cook_work_orders(run: Run, cook: Person, commitment: StaffWorkCommitmentName
     if exclude_return_journey_id is not None:
         reservations = reservations.exclude(pk=exclude_return_journey_id)
     orders = orders.exclude(pk__in=reservations.values("active_order_id"))
-    return list(orders)
+    candidates = list(orders)
+    if candidates:
+        from world.models import V3StaffWorkOffer
+        declined_task_ids = set(V3StaffWorkOffer.objects.filter(
+            run=run, offered_to=cook,
+            task_code=StaffWorkName.KITCHEN_PREPARATION.value,
+            task_id__in=[f"v3-order:{order.pk}" for order in candidates],
+            status__in=(V3StaffWorkOffer.Status.DECLINED,
+                        V3StaffWorkOffer.Status.UNAVAILABLE),
+        ).values_list("task_id", flat=True))
+        candidates = [order for order in candidates
+                      if f"v3-order:{order.pk}" not in declined_task_ids]
+    return candidates
 
 
 def cook_work_commitment(run: Run, cook: Person, *, allow_remote_shift_duty: bool = False
@@ -1347,7 +1359,7 @@ def cook_work_commitment(run: Run, cook: Person, *, allow_remote_shift_duty: boo
         return None
     if V3RestaurantOrder.objects.filter(
             run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
-    ).count() >= MAX_CONCURRENT_PREPARATIONS_PER_COOK:
+    ).exists():
         return None
     if V3CookReturnJourney.objects.filter(
             run=run, active_cook=cook,
@@ -1432,7 +1444,13 @@ def _cook_work_options(run: Run, cook: Person,
             task_code=StaffWorkName.KITCHEN_PREPARATION,
             task_status=StaffWorkStatusName.AVAILABLE, owner_person_id=None,
             commitment=commitment, remaining_shift_seconds=remaining_shift,
-            reason="A diner is seated and waiting for a meal.",
+            reason=(
+                "A diner is seated and waiting for a meal. Accepting starts this selected meal; "
+                "other eligible seated orders may then fill your free cook slots in FIFO order "
+                "under the same commitment, each with its own preparation timer."
+                if effective_cook_slot_capacity(run) > 1
+                else "A diner is seated and waiting for a meal. Accepting starts this selected meal."
+            ),
             label=f"Prepare the meal for {order.person.name}",
             estimated_duration_seconds=return_seconds + run.meal_preparation_seconds,
         ))
@@ -1833,7 +1851,7 @@ def freeze_manager_work_choice(run_id: int, manager_id: int, *, owner_id=None,
             candidate_intentions={option.id: intention.value for option in options},
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -2047,7 +2065,7 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
     preparing_count = (V3RestaurantOrder.objects.filter(
         run=run, cook=recipient, status=V3RestaurantOrder.Status.PREPARING,
     ).count() if is_kitchen else 0)
-    capacity = MAX_CONCURRENT_PREPARATIONS_PER_COOK
+    capacity = effective_cook_slot_capacity(run)
     if is_kitchen:
         work_name = "kitchen meal preparation"
     elif offer.task_code == StaffWorkName.RECEPTION_SERVICE.value:
@@ -2080,6 +2098,13 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
             "estimated_duration_seconds": prep_seconds + travel_seconds,
             "concurrent_meal_capacity": capacity,
             "meals_in_preparation": preparing_count,
+            "free_meal_slots": max(0, capacity - preparing_count),
+            "follow_on_assignment_policy": (
+                "The accepted order starts first. While this commitment remains eligible, "
+                "the engine may assign other eligible seated meals FIFO into free slots; "
+                "each meal keeps its own preparation deadline."
+                if capacity > 1 else "No additional concurrent meal slots are available."
+            ),
         })
     else:
         facts["recipient_commitment"] = duty_description
@@ -2138,7 +2163,7 @@ def freeze_staff_work_offer_response(run_id: int, offer_id: int, *, owner_id=Non
         person=state.model_copy(update={
             "activity_id": active_activity.activity_id if active_activity else None,
         }),
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -2400,7 +2425,7 @@ def freeze_cook_choice(run_id: int, cook_id: int) -> V3ChoiceRequest:
             "activity_id": active_activity.activity_id if active_activity else None,
         }),
         meal_service_windows={},
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -2496,7 +2521,7 @@ def freeze_housekeeper_choice(run_id: int, housekeeper_id: int) -> V3ChoiceReque
             "activity_id": active_activity.activity_id if active_activity else None,
         }),
         meal_service_windows={},
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=PRESSURE_DEFINITIONS,
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -2747,7 +2772,7 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
             predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         meal_service_windows=(
             {MealWindowName(name): MealServiceWindowDefinition(
@@ -2928,7 +2953,7 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
         person=state.model_copy(update={
             "activity_id": active_activity.activity_id if active_activity else None,
         }),
-        meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
+        meal_service_windows={}, meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=pressure_definitions_for_person(receptionist),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -3106,7 +3131,7 @@ def freeze_arriving_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         guest_checkin_situation=situation,
-        meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
+        meal_service_windows={}, meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=pressure_definitions_for_person(guest),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -3583,7 +3608,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             ) for name, window in saved_meal_windows.items()}
             if saved_meal_windows is not None else {}
         ),
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=pressure_definitions_for_person(guest),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -3765,7 +3790,7 @@ def freeze_restaurant_wait_choice(run_id: int, order_id: int, *, owner_id=None,
             predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
-        meal_service_windows={}, meal_slot_capacity=run.meal_slot_capacity,
+        meal_service_windows={}, meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=pressure_definitions_for_person(diner),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
@@ -3879,7 +3904,7 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
         meal_service_windows={},
-        meal_slot_capacity=run.meal_slot_capacity,
+        meal_slot_capacity=effective_cook_slot_capacity(run),
         meal_preparation_seconds=run.meal_preparation_seconds,
         pressure_definitions=pressure_definitions_for_person(diner),
         pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,

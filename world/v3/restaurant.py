@@ -9,7 +9,6 @@ from world.models import (
 from world.v3.events import append_event
 
 
-MAX_CONCURRENT_PREPARATIONS_PER_COOK = 1
 from world.v3.hotel import cook_is_available
 from world.v3.routing import shortest_route
 
@@ -21,6 +20,82 @@ class RestaurantRuleError(ValueError):
 def _require_v3(run):
     if run.execution_version != Run.ExecutionVersion.V3:
         raise RestaurantRuleError("restaurant v3 rules require a v3 Run")
+
+
+def effective_cook_slot_capacity(run: Run) -> int:
+    """Return this V3 Run's saved per-cook meal capacity."""
+    return int(run.meal_slot_capacity)
+
+
+def _fill_committed_cook_slots(run: Run, cook: Person, at: int) -> tuple[int, ...]:
+    """Fill free slots from FIFO seated demand after an accepted cook commitment."""
+    capacity = effective_cook_slot_capacity(run)
+    active = V3RestaurantOrder.objects.filter(
+        run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+    ).count()
+    if active >= capacity or cook.location.code != "kitchen":
+        return ()
+    if V3CookReturnJourney.objects.filter(
+        run=run, active_cook=cook,
+        status=V3CookReturnJourney.Status.TRAVELLING,
+    ).exists():
+        return ()
+    anchor = V3RestaurantOrder.objects.filter(
+        run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+        accepted_work_choice__isnull=False,
+    ).order_by("ordered_at", "arrival_order", "pk").first()
+    if anchor is None:
+        return ()
+    from world.codex import (
+        StaffDutyStateName, StaffWorkCommitmentName, staff_duty_context,
+    )
+    from world.scenarios.manifest import (
+        run_supports_manager_directed_work,
+        run_supports_off_duty_cook_volunteer,
+    )
+
+    commitment = StaffWorkCommitmentName(anchor.accepted_work_commitment)
+    _, duty, _ = staff_duty_context(cook.staff_schedule_code, at)
+    if commitment == StaffWorkCommitmentName.SHIFT_DUTY:
+        if not cook_is_available(cook.staff_schedule_code, at):
+            return ()
+    elif (not run_supports_off_duty_cook_volunteer(run)
+          or (duty != StaffDutyStateName.OFF_SHIFT
+              and not (duty == StaffDutyStateName.BREAK_AVAILABLE
+                       and run_supports_manager_directed_work(run)))):
+        return ()
+    from world.v3.choices import cook_work_orders
+    active = V3RestaurantOrder.objects.filter(
+        run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
+    ).count()
+    free = capacity - active
+    if free <= 0:
+        return ()
+    started = []
+    for order in cook_work_orders(run, cook, commitment)[:free]:
+        start_preparation(
+            order.pk, cook.pk, at, run.meal_preparation_seconds,
+            choice_request_id=anchor.accepted_work_choice_id,
+            commitment=commitment, automatic_fill=True,
+        )
+        started.append(order.pk)
+    return tuple(started)
+
+
+@transaction.atomic
+def fill_committed_cook_slots(run: Run, at: int, *, cook_ids=None) -> tuple[int, ...]:
+    """Atomically fill free slots for still-committed cooks from real FIFO demand."""
+    run = Run.objects.select_for_update().get(pk=run.pk)
+    _require_v3(run)
+    cooks = Person.objects.filter(
+        run=run, role=Person.Role.STAFF, job_code="cook",
+    )
+    if cook_ids is not None:
+        cooks = cooks.filter(pk__in=tuple(sorted(set(cook_ids))))
+    started = []
+    for cook in cooks.select_related("location").order_by("code"):
+        started.extend(_fill_committed_cook_slots(run, cook, at))
+    return tuple(started)
 
 
 def guest_meal_route(run: Run, guest: Person, *, allow_public: bool = False):
@@ -71,6 +146,7 @@ def arrive(run_id: int, person_id: int, at: int, patience_seconds: int) -> V3Res
         order.status = V3RestaurantOrder.Status.SEATED
         order.seated_at = at
         order.save(update_fields=["table", "status", "seated_at"])
+        fill_committed_cook_slots(run, at)
     return order
 
 
@@ -194,6 +270,7 @@ def arrive_from_travel(order_id: int, at: int) -> V3RestaurantOrder:
             actors=(order.person.code,), location_id=order.person.location_id,
             payload={"order_id": order.pk, "table_code": table.code},
         )
+        fill_committed_cook_slots(run, at)
     return order
 
 
@@ -341,7 +418,7 @@ def restaurant_return_location(order):
 @transaction.atomic
 def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
                       choice_request_id: int | None = None,
-                      commitment=None) -> V3RestaurantOrder:
+                      commitment=None, *, automatic_fill: bool = False) -> V3RestaurantOrder:
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().get(pk=order_id, run=run)
@@ -358,8 +435,8 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
         raise RestaurantRuleError("an eligible cook must be present in the kitchen")
     if V3RestaurantOrder.objects.filter(
             run=run, cook=cook, status=V3RestaurantOrder.Status.PREPARING,
-    ).count() >= MAX_CONCURRENT_PREPARATIONS_PER_COOK:
-        raise RestaurantRuleError("a cook can prepare only one meal at a time")
+    ).count() >= effective_cook_slot_capacity(run):
+        raise RestaurantRuleError("all of this cook's meal preparation slots are occupied")
     _, duty_state, _ = staff_duty_context(cook.staff_schedule_code, at)
     if voluntary:
         from world.scenarios.manifest import run_supports_off_duty_cook_volunteer
@@ -377,12 +454,21 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
     order.cook = cook
     order.ordered_at = at
     order.preparation_due_at = at + duration
-    order.save(update_fields=["status", "cook", "ordered_at", "preparation_due_at"])
     if choice_request_id is not None:
+        from world.codex import StaffWorkCommitmentName
+        order.accepted_work_choice_id = choice_request_id
+        order.accepted_work_commitment = (
+            commitment.value if commitment is not None
+            else StaffWorkCommitmentName.SHIFT_DUTY.value
+        )
+    order.save(update_fields=["status", "cook", "ordered_at", "preparation_due_at",
+                              "accepted_work_choice", "accepted_work_commitment"])
+    if choice_request_id is not None and not automatic_fill:
         append_event(
             run, "v3.kitchen.work_accepted", at=at, person_id=cook.pk,
             actors=(cook.code, order.person.code), location_id=cook.location_id,
             payload={"order_id": order.pk, "choice_request_id": choice_request_id,
+                     "meal_choice_request_id": order.choice_request_id,
                      "meal_choice": order.meal_choice,
                      "commitment": (commitment.value if commitment is not None else
                                     StaffWorkCommitmentName.SHIFT_DUTY.value)},
@@ -392,9 +478,21 @@ def start_preparation(order_id: int, cook_id: int, at: int, duration: int,
         actors=(order.person.code, cook.code), location_id=cook.location_id,
         payload={"order_id": order.pk, "cook_code": cook.code,
                  "preparation_due_at": order.preparation_due_at,
+                 "meal_choice_request_id": order.choice_request_id,
                  **({"choice_request_id": choice_request_id}
-                    if choice_request_id is not None else {})},
+                    if choice_request_id is not None else {}),
+                 "assignment": "automatic_fifo_fill" if automatic_fill else "accepted_work"},
     )
+    if automatic_fill:
+        append_event(
+            run, "v3.kitchen.preparation_slot_filled", at=at, person_id=cook.pk,
+            actors=(cook.code, order.person.code), location_id=cook.location_id,
+            payload={"order_id": order.pk, "source_choice_request_id": choice_request_id,
+                     "meal_choice_request_id": order.choice_request_id,
+                     "commitment": order.accepted_work_commitment,
+                     "arrival_order": order.arrival_order,
+                     "capacity": effective_cook_slot_capacity(run)},
+        )
     return order
 
 
@@ -403,10 +501,11 @@ def accept_kitchen_work(order_id: int, cook_id: int, at: int, duration: int,
                         choice_request_id: int, commitment, *,
                         allow_remote_shift_duty: bool = False) -> tuple[V3RestaurantOrder, V3CookReturnJourney | None]:
     """Start local preparation or persist accepted travel back to the kitchen."""
-    order = V3RestaurantOrder.objects.select_related("run").select_for_update().get(
-        pk=order_id,
-    )
-    run = Run.objects.select_for_update().get(pk=order.run_id)
+    initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
+    run = Run.objects.select_for_update().get(pk=initial.run_id)
+    order = V3RestaurantOrder.objects.select_for_update().select_related(
+        "person__location",
+    ).get(pk=order_id, run=run)
     _require_v3(run)
     cook = Person.objects.select_for_update().select_related("location").get(
         pk=cook_id, run=run, role=Person.Role.STAFF, job_code="cook",
@@ -437,10 +536,12 @@ def accept_kitchen_work(order_id: int, cook_id: int, at: int, duration: int,
             }):
         raise RestaurantRuleError("cook commitment or seated demand is no longer eligible")
     if cook.location.code == "kitchen":
-        return start_preparation(
+        started = start_preparation(
             order.pk, cook.pk, at, duration,
             choice_request_id=choice_request_id, commitment=commitment,
-        ), None
+        )
+        fill_committed_cook_slots(run, at, cook_ids=(cook.pk,))
+        return started, None
     kitchen = run.locations.filter(code="kitchen").first()
     route, travel_seconds = shortest_route(run, cook.location_id, kitchen.pk)
     if route is None or travel_seconds <= 0:
@@ -578,8 +679,10 @@ def settle_cook_return_journey(run: Run, journey_id: int, at: int) -> V3CookRetu
                                 "arrival_due_at", "terminal_at"])
     start_preparation(
         order.pk, cook.pk, at, run.meal_preparation_seconds,
+        choice_request_id=journey.choice_id,
         commitment=StaffWorkCommitmentName(journey.commitment),
     )
+    fill_committed_cook_slots(run, at, cook_ids=(cook.pk,))
     append_event(
         run, "v3.kitchen.cook_return_completed", at=at,
         person_id=cook.pk, actors=(cook.code,), location_id=kitchen.pk,
@@ -625,7 +728,7 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
         order = V3RestaurantOrder.objects.select_for_update().filter(
             run=run, status=V3RestaurantOrder.Status.WAITING,
             arrived_at__lte=at, patience_deadline__gte=at,
-        ).order_by("arrival_order", "person_id").first()
+        ).order_by("arrival_order", "person__code", "pk").first()
         if order is None:
             break
         order.table = table
@@ -672,6 +775,7 @@ def allocate_waiters(run: Run, at: int) -> list[int]:
             actors=(order.person.code,), location_id=order.person.location_id,
             payload=payload,
         )
+    fill_committed_cook_slots(run, at)
     return seated
 
 
@@ -705,6 +809,8 @@ def settle_preparation(order_id: int, at: int, *, attended: bool) -> V3Restauran
                  "responsible_cook_code": order.cook.code if order.cook_id else None,
                  "diner_present": diner_present, "cook_attended": attended},
     )
+    if order.cook_id is not None:
+        fill_committed_cook_slots(run, at, cook_ids=(order.cook_id,))
     return order
 
 

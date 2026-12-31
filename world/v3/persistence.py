@@ -246,6 +246,8 @@ def runtime_from_sql_snapshot(run_id: int, *, owner_id: UUID,
         snapshot.simulation_time,
     )
     runtime.replace_order_timers(dict(snapshot.restaurant_timers))
+    from world.v3.restaurant_runtime import sync_restaurant_slots
+    sync_restaurant_slots(runtime, Run.objects.get(pk=run_id))
     runtime.replace_meal_service_wait_timers(dict(snapshot.meal_service_wait_timers))
     for visit_id, phase, due_at in snapshot.housekeeping_timers:
         runtime.schedule_housekeeping(visit_id, phase, due_at)
@@ -977,6 +979,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
             ))
             arrived_orders = []
             settled_orders = []
+            settled_cook_ids = set()
             wait_deadline_due = False
             arrived_guests = []
             for order in orders:
@@ -1020,6 +1023,11 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                              "cook_attended": cook_attending},
                 )
                 settled_orders.append(order.pk)
+                if order.cook_id is not None:
+                    settled_cook_ids.add(order.cook_id)
+            if settled_cook_ids:
+                from world.v3.restaurant import fill_committed_cook_slots
+                fill_committed_cook_slots(run, at, cook_ids=settled_cook_ids)
             if wait_deadline_due:
                 from world.v3.restaurant import allocate_waiters
 

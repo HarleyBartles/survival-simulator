@@ -4,6 +4,7 @@
 - Date: 2026-12-31
 - Supersedes: [ADR-0078](0078-v3-manager-directed-demand-work.md)
 - Amends: [ADR-0091](0091-v3-staff-boredom-and-voluntary-reading.md), [ADR-0094](0094-v3-location-agnostic-manager-work-offers.md)
+- Amended by: [ADR-0097](0097-v3-multi-slot-cooking.md)
 
 ## Context
 

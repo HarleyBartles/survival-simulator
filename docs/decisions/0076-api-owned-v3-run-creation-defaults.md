@@ -4,6 +4,7 @@
 - Date: 2026-12-25
 - Supersedes: None
 - Amends: [ADR-0072](0072-idempotent-local-mcp-run-creation.md)
+- Amended by: [ADR-0097](0097-v3-multi-slot-cooking.md)
 
 ## Context
 
