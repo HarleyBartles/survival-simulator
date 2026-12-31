@@ -236,16 +236,17 @@ def initial_seated_wait_review_at(run: Run, seated_at: int) -> int | None:
 
 @transaction.atomic
 def resolve_seated_meal_wait(order_id: int, at: int, *, action: str,
-                             choice_request_id: int) -> V3RestaurantOrder:
+                             choice_request_id: int, person_id: int) -> V3RestaurantOrder:
     """Apply one diner-owned reconsideration of a seated meal wait."""
     initial = V3RestaurantOrder.objects.select_related("run").get(pk=order_id)
     run = Run.objects.select_for_update().get(pk=initial.run_id)
     order = V3RestaurantOrder.objects.select_for_update().select_related(
         "person", "person__location", "return_location",
-    ).get(pk=order_id, run=run)
+    ).filter(pk=order_id, run=run, person_id=person_id).first()
     from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
 
-    if (not run_supports_first_hotel_restaurant_lifecycle(run)
+    if (order is None
+            or not run_supports_first_hotel_restaurant_lifecycle(run)
             or at != run.simulation_time
             or order.status not in (V3RestaurantOrder.Status.SEATED,
                                     V3RestaurantOrder.Status.PREPARING)

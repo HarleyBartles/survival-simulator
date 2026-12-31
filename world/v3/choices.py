@@ -4380,7 +4380,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 from world.v3.restaurant import resolve_seated_meal_wait
                 order = resolve_seated_meal_wait(
                     order_id, run.simulation_time, action=selected.action,
-                    choice_request_id=choice.pk,
+                    choice_request_id=choice.pk, person_id=choice.person_id,
                 )
             elif (isinstance(selected, DecisionOption)
                     and selected.kind == "recreation_reading"

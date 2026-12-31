@@ -208,6 +208,29 @@ class V3RestaurantLifecycleTests(TestCase):
         self.assertEqual(left_event.payload["choice_request_id"], choice.pk)
         self.assertTrue(left_event.payload["cancelled_preparation"])
 
+    def test_seated_wait_choice_cannot_resolve_another_diners_order(self):
+        from world.v3.restaurant import RestaurantRuleError, resolve_seated_meal_wait
+
+        run = self.make_run()
+        guest, other_guest = list(run.people.filter(
+            role=Person.Role.GUEST,
+        ).order_by("code")[:2])
+        order = self.start_guest_meal(run, guest)
+        run.refresh_from_db()
+        run.simulation_time = order.seated_wait_review_at
+        run.save(update_fields=["simulation_time"])
+
+        with self.assertRaisesMessage(
+                RestaurantRuleError, "seated meal wait review is no longer available"):
+            resolve_seated_meal_wait(
+                order.pk, run.simulation_time, action="continue_waiting",
+                choice_request_id=order.choice_request_id, person_id=other_guest.pk,
+            )
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
+        self.assertEqual(order.seated_wait_review_at, run.simulation_time)
+
     def test_closed_service_defers_hunger_until_staggered_pre_service_choice(self):
         from world.v3.choices import (
             _meal_choice_available_for_due_hunger, freeze_guest_choice,
