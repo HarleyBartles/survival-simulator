@@ -3,6 +3,7 @@ from uuid import uuid4
 from django.test import TestCase
 
 from world.codex import DecisionPacket
+from world.decision import DecisionError
 from world.models import (
     Evidence, Person, RestaurantTable, Run, RunCommand, V3ChoiceRequest, V3MealServiceWait,
     V3RestaurantOrder,
@@ -17,35 +18,27 @@ from world.v3.worker import advance_one
 
 
 class V3MealServiceWaitTests(TestCase):
-    def test_unknown_schedule_keeps_hunger_deferral_without_leaking_run_schedule(self):
+    def test_unknown_schedule_does_not_create_closed_service_hunger_singleton(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
-                         HotelSettings(seed=20261285), scenario_definition_version="10")
+                         HotelSettings(seed=20261285), scenario_definition_version="23")
         guest = run.people.get(role=Person.Role.GUEST)
         guest.hunger = guest.hunger_tolerance
         guest.fatigue = 0
         guest.thirst = 0
-        guest.save(update_fields=["hunger", "fatigue", "thirst"])
-        run.people.exclude(pk=guest.pk).update(hunger=0, fatigue=0, thirst=0)
+        guest.recreation = 0
+        guest.save(update_fields=["hunger", "fatigue", "thirst", "recreation"])
+        run.people.exclude(pk=guest.pk).update(
+            hunger=0, fatigue=0, thirst=0, recreation=0,
+        )
         run.v3_housekeeping_obligations.update(due_at=20 * 3600)
         Evidence.objects.filter(
             run=run, owner=guest, predicate="meal_service_schedule",
         ).delete()
 
-        self.assertTrue(next_choice_available(run))
+        self.assertFalse(next_choice_available(run))
         self.assertFalse(V3MealServiceWait.objects.filter(run=run, person=guest).exists())
-        choice = freeze_guest_choice(run.pk, guest.pk)
-        options = {option["id"] for option in choice.packet["options"]}
-        self.assertIn("defer:hunger", options)
-        self.assertNotIn("meal:standard", options)
-        self.assertNotIn("meal:wait-for-service", options)
-        self.assertNotIn("meal_service_schedule", {
-            item["predicate"] for item in choice.packet["known_evidence"]
-        })
-        narrated = DecisionPacket.model_validate(choice.packet)
-        from world.v3.narrator_contract import narrator_input
-        self.assertNotIn("meal_service_schedule", {
-            item.predicate for item in narrator_input(narrated).evidence
-        })
+        with self.assertRaisesRegex(DecisionError, "no current restaurant journey choice"):
+            freeze_guest_choice(run.pk, guest.pk)
 
     def test_wait_travels_then_replacement_owner_commits_open_and_fresh_choice(self):
         run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
@@ -345,20 +338,21 @@ class V3MealServiceWaitTests(TestCase):
         ).count(), 1)
         self.assertEqual(RestaurantTable.objects.filter(run=run).count(), 1)
 
-    def test_long_closed_period_offers_defer_but_legacy_definition_keeps_all_day_meal(self):
+    def test_closed_service_has_no_hunger_singleton_and_legacy_definition_keeps_all_day_meal(self):
         run = create_run(HotelStart("first_hotel", 9 * 3600, 1, 4, 1),
-                         HotelSettings(seed=20261283), scenario_definition_version="10")
+                         HotelSettings(seed=20261283), scenario_definition_version="23")
         guest = run.people.get(role=Person.Role.GUEST)
         guest.hunger = guest.hunger_tolerance
-        guest.save(update_fields=["hunger"])
-        run.people.exclude(pk=guest.pk).update(hunger=0, fatigue=0, thirst=0)
+        guest.fatigue = guest.thirst = guest.recreation = 0
+        guest.save(update_fields=["hunger", "fatigue", "thirst", "recreation"])
+        run.people.exclude(pk=guest.pk).update(
+            hunger=0, fatigue=0, thirst=0, recreation=0,
+        )
         run.v3_housekeeping_obligations.update(due_at=20 * 3600)
 
-        closed_choice = freeze_guest_choice(run.pk, guest.pk)
-        closed_options = {option["id"] for option in closed_choice.packet["options"]}
-        self.assertIn("defer:hunger", closed_options)
-        self.assertNotIn("meal:standard", closed_options)
-        self.assertNotIn("meal:wait-for-service", closed_options)
+        self.assertFalse(next_choice_available(run))
+        with self.assertRaisesRegex(DecisionError, "no current restaurant journey choice"):
+            freeze_guest_choice(run.pk, guest.pk)
 
         legacy = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
                             HotelSettings(seed=20261284),

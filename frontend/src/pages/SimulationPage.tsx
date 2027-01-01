@@ -545,6 +545,13 @@ export default function SimulationPage(props: SimulationPageProps) {
                     <span>{meal.remaining_seconds}s remaining</span>
                   </div>)}
                 </div>}
+                {(run.meal_service.seated_wait_reviews?.length || 0) > 0 && <div className="meal-preparation-list">
+                  {run.meal_service.seated_wait_reviews?.map((review) => <div className="meal-seat-row" key={review.code}>
+                    <strong>{review.person_name} · seated</strong>
+                    <span>Waiting {Math.floor(review.elapsed_seconds / 60)}m</span>
+                    <span>{review.review_in_seconds}s until their choice</span>
+                  </div>)}
+                </div>}
               </>}
               <div className="section-head"><div><div className="eyebrow">SERVICE STATE</div><h2>Reception service</h2></div>
                 <span className="count-pill">{run.reception_service?.queued || 0} waiting</span></div>

@@ -22,8 +22,8 @@ class V3ManagerWorkOfferBootstrapTests(TestCase):
         )
 
         deputy = run.people.get(job_code="deputy_manager")
-        self.assertEqual(run.scenario_manifest["definition_version"], "22")
-        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v20")
+        self.assertEqual(run.scenario_manifest["definition_version"], "23")
+        self.assertEqual(run.bootstrap_ruleset, "v3.declared_hotel.v21")
         self.assertEqual(deputy.staff_schedule_code, "overnight_deputy")
         self.assertEqual(deputy.supervisor.code, "staff-manager")
 

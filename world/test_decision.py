@@ -189,6 +189,19 @@ def httpx_transport(handler):
 
 
 class DecisionProviderTests(SimpleTestCase):
+    def test_kitchen_configuration_is_required_outside_seated_wait_packets(self):
+        for field in ("meal_slot_capacity", "meal_preparation_seconds"):
+            for supplied_value in ("missing", None):
+                with self.subTest(field=field, supplied_value=supplied_value):
+                    raw = packet().model_dump(mode="json")
+                    if supplied_value == "missing":
+                        raw.pop(field)
+                    else:
+                        raw[field] = supplied_value
+
+                    with self.assertRaises(ValidationError):
+                        DecisionPacket.model_validate(raw)
+
     def test_cleaning_response_criteria_distinguish_stopping_from_finishing(self):
         raw = packet().model_dump(mode="json")
         raw["contract_version"] = CONTRACT_VERSION

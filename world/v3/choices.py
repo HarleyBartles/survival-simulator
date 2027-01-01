@@ -32,6 +32,9 @@ from world.codex import (
     DecisionPacket,
     MealOpportunityDeclineOption,
     MealServiceWindowDefinition,
+    PreServiceMealWaitOption,
+    SeatedMealWaitContext,
+    SeatedMealWaitOption,
     IntentionChoiceOption,
     HousekeepingCleaningContext,
     HousekeepingCleaningResponseActionName,
@@ -106,6 +109,14 @@ def _knows_meal_service_schedule(run: Run, person: Person, at: int) -> bool:
     ).exists()
 
 
+def _known_meal_service_location_codes(run: Run, person: Person, at: int) -> set[str]:
+    """Project locations named by this person's learned meal-service facts."""
+    subject_codes = Evidence.objects.filter(
+        run=run, owner=person, predicate="meal_service_schedule", learned_at__lte=at,
+    ).values_list("subject_code", flat=True)
+    return set(run.locations.filter(code__in=subject_codes).values_list("code", flat=True))
+
+
 def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     from world.scenarios.manifest import run_supports_first_hotel_public_guest_meal_origins
 
@@ -116,7 +127,7 @@ def _guest_meal_choice_location_available(run: Run, guest: Person) -> bool:
     assignment = getattr(guest, "v3_room_assignment", None)
     if assignment is not None and assignment.room_id == guest.location_id:
         return True
-    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}
+    return ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}
             and guest.location.code == "restaurant")
 
 
@@ -287,7 +298,10 @@ def _meal_opportunity_considered(run: Run, person: Person, service_window,
 
 
 def _guest_meal_opportunity_available(run: Run, person: Person) -> bool:
-    from world.scenarios.manifest import run_supports_first_hotel_guest_meal_opportunities
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_guest_meal_opportunities,
+        run_supports_first_hotel_restaurant_lifecycle,
+    )
     from world.v3.meal_schedule import meal_service_window_at
 
     if (person.role != Person.Role.GUEST
@@ -310,6 +324,36 @@ def _guest_meal_opportunity_due(run: Run, person: Person) -> bool:
     return (guest_meal_opportunity_attention_at(
         run, person.code, active[0], active[1], active[2],
     ) <= run.simulation_time)
+
+
+def _guest_pre_service_meal_opportunity_due(run: Run, person: Person) -> bool:
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    from world.run_schedule import run_schedule_for
+    from world.v3.meal_schedule import (
+        guest_pre_service_meal_attention_at, meal_service_wait_deadline,
+        next_meal_service_window_after,
+    )
+
+    if (person.role != Person.Role.GUEST
+            or not run_supports_first_hotel_restaurant_lifecycle(run)
+            or not _knows_meal_service_schedule(run, person, run.simulation_time)):
+        return False
+    opening = meal_service_wait_deadline(run, run.simulation_time)
+    lead = run_schedule_for(run).pre_service_meal_wait_lead_seconds
+    if opening is None or lead <= 0:
+        return False
+    service = next_meal_service_window_after(run, run.simulation_time)
+    if service is None or service[1] != opening or opening - run.simulation_time > lead:
+        return False
+    attention_at = guest_pre_service_meal_attention_at(
+        run, person.code, service[0], opening, lead,
+    )
+    known_at = Evidence.objects.filter(
+        run=run, owner=person, subject_code="restaurant",
+        predicate="meal_service_schedule", learned_at__lte=run.simulation_time,
+    ).order_by("learned_at").values_list("learned_at", flat=True).first()
+    return (attention_at <= run.simulation_time
+            or (known_at is not None and known_at >= opening - lead))
 
 
 def _staff_has_active_meal_journey(run: Run, staff: Person) -> bool:
@@ -458,10 +502,14 @@ def next_staff_meal_opportunity_boundary(run: Run) -> int | None:
 
 def next_guest_meal_opportunity_boundary(run: Run) -> int | None:
     """Find the next staggered fallback time for an informed guest."""
-    from world.scenarios.manifest import run_supports_first_hotel_guest_meal_opportunities
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_guest_meal_opportunities,
+        run_supports_first_hotel_restaurant_lifecycle,
+    )
     from world.scenario_contract import SECONDS_PER_DAY
     from world.v3.meal_schedule import (
-        guest_meal_opportunity_attention_at, meal_windows_for_run,
+        guest_meal_opportunity_attention_at, guest_pre_service_meal_attention_at,
+        meal_windows_for_run,
     )
 
     if not run_supports_first_hotel_guest_meal_opportunities(run):
@@ -472,6 +520,10 @@ def next_guest_meal_opportunity_boundary(run: Run) -> int | None:
         predicate="meal_service_schedule", learned_at__lte=run.simulation_time,
     ).values_list("owner_id", flat=True))
     boundaries = []
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    from world.run_schedule import run_schedule_for
+    pre_service_lead = (run_schedule_for(run).pre_service_meal_wait_lead_seconds
+                        if run_supports_first_hotel_restaurant_lifecycle(run) else 0)
     current_day = run.simulation_time // SECONDS_PER_DAY
     for guest in run.people.filter(pk__in=schedule_known).only("pk", "code"):
         for day in (current_day, current_day + 1):
@@ -488,6 +540,14 @@ def next_guest_meal_opportunity_boundary(run: Run) -> int | None:
                 )
                 if boundary > run.simulation_time:
                     boundaries.append(boundary)
+                if pre_service_lead:
+                    opening = start
+                    if run.simulation_time < opening:
+                        pre_service = guest_pre_service_meal_attention_at(
+                            run, guest.code, name, opening, pre_service_lead,
+                        )
+                        if pre_service > run.simulation_time:
+                            boundaries.append(pre_service)
     return min(boundaries, default=None)
 
 
@@ -510,7 +570,7 @@ def _meal_opportunity_reason(run: Run, person: Person, service_window) -> str:
     next_name, next_open, next_close = next_service
     hunger = effective_hunger(person.hunger, person.hunger_growth_remainder)
     hydration = (" and clears thirst"
-                 if (run.scenario_manifest or {}).get("definition_version") in {"15", "16", "17", "18", "19", "20", "21", "22"} else "")
+                 if (run.scenario_manifest or {}).get("definition_version") in {"15", "16", "17", "18", "19", "20", "21", "22", "23"} else "")
     return (
         f"{service_window.value.title()} is open from {clock_label(active[1])} "
         f"to {clock_label(active[2])}. Next service is {next_name.value} "
@@ -552,8 +612,11 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool, *,
                          opportunity: bool = False) -> DecisionOption | None:
     if not meal_due and not opportunity:
         return None
-    from world.v3.meal_schedule import is_meal_service_open_at, meal_service_wait_deadline
-    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
+    from world.v3.meal_schedule import (
+        is_meal_service_open_at, meal_service_wait_deadline,
+        next_meal_service_window_after,
+    )
+    if (run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}:
         if is_meal_service_open_at(run, run.simulation_time):
             from world.v3.meal_schedule import meal_service_window_at
             active_window = meal_service_window_at(run, run.simulation_time)
@@ -586,8 +649,34 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool, *,
         if not _knows_meal_service_schedule(run, person, run.simulation_time):
             return None
         opening = meal_service_wait_deadline(run, run.simulation_time)
-        if opening is None:
+        from world.run_schedule import run_schedule_for
+        lead = run_schedule_for(run).pre_service_meal_wait_lead_seconds
+        if opening is None or lead <= 0 or opening - run.simulation_time > lead:
             return None
+        service = next_meal_service_window_after(run, run.simulation_time)
+        if person.role == Person.Role.GUEST and service is not None:
+            from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+            if run_supports_first_hotel_restaurant_lifecycle(run):
+                from world.v3.restaurant import guest_meal_route
+                route_result = guest_meal_route(run, person, allow_public=True)
+                if route_result is None:
+                    return None
+                _, route_seconds = route_result
+                return PreServiceMealWaitOption(
+                    id="meal:wait-for-service", kind="pre_service_meal_wait",
+                    target_location_id="restaurant", service_location_code="restaurant",
+                    service_window=service[0], opening_at=opening,
+                    route_duration_estimate_seconds=route_seconds,
+                    activity_code=ActivityName.PRE_SERVICE_MEAL_WAIT.value,
+                    intention_code=IntentionName.OBTAIN_FOOD,
+                    setting=SettingName.DINING.value,
+                    reason=(f"Your hunger has reached your tolerance. You know "
+                            f"{service[0].value} service opens at "
+                            f"{opening % 86_400 // 3600:02}:{opening % 3600 // 60:02}. "
+                            f"You can choose whether to travel there and wait."),
+                    label="Choose whether to travel to the restaurant and wait",
+                    estimated_duration_seconds=0,
+                )
         return DecisionOption(
             id="meal:wait-for-service", kind="restaurant_meal_wait_choice",
             target_location_id="restaurant", activity_code=ActivityName.ORDER_STANDARD_MEAL.value,
@@ -602,6 +691,15 @@ def _meal_service_choice(run: Run, person: Person, meal_due: bool, *,
         reason="Your hunger has reached your tolerance and a standard meal is available.",
         label="Go to the restaurant for the standard meal", estimated_duration_seconds=0,
     )
+
+
+def _meal_choice_available_for_due_hunger(run: Run, person: Person) -> bool:
+    meal = _meal_service_choice(run, person, True)
+    if meal is None:
+        return False
+    return (not isinstance(meal, PreServiceMealWaitOption)
+            or person.role != Person.Role.GUEST
+            or _guest_pre_service_meal_opportunity_due(run, person))
 
 
 def _water_options(run: Run, person: Person) -> tuple[list[DecisionOption], list, set[str]]:
@@ -1136,9 +1234,42 @@ def resolve_frozen_choice(choice_id: int, *, owner_id=None, fencing_generation=N
     return current
 
 
+def due_seated_meal_reviews(run: Run):
+    """Return owner-eligible seated reviews, sharing one rule with the resolver."""
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    if not run_supports_first_hotel_restaurant_lifecycle(run):
+        return V3RestaurantOrder.objects.none()
+    active_wait_people = set(run.v3_sleep_episodes.filter(
+        status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
+    ).values_list("person_id", flat=True))
+    active_wait_people.update(run.v3_water_journeys.filter(
+        status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).values_list("active_person_id", flat=True))
+    active_wait_people.update(run.v3_recreation_episodes.filter(
+        status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING),
+    ).values_list("person_id", flat=True))
+    return V3RestaurantOrder.objects.filter(
+        run=run, status__in=(V3RestaurantOrder.Status.SEATED,
+                            V3RestaurantOrder.Status.PREPARING),
+        seated_wait_review_at__lte=run.simulation_time,
+        person__location__code="restaurant",
+    ).exclude(
+        status=V3RestaurantOrder.Status.PREPARING,
+        preparation_due_at__lte=run.simulation_time,
+    ).exclude(person_id__in=active_wait_people).order_by(
+        "seated_wait_review_at", "arrival_order", "person__code",
+    )
+
+
 def next_choice_available(run: Run) -> bool:
     """Report whether a guest or staff member can make a choice now."""
     from world.models import V3GuestCheckIn, V3ScheduledGuestArrival
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_checkin,
+        run_supports_first_hotel_restaurant_lifecycle,
+    )
 
     if V3ChoiceRequest.objects.filter(
             run=run, source_revision=run.revision,
@@ -1156,6 +1287,8 @@ def next_choice_available(run: Run) -> bool:
             run=run, status=V3StaffWorkOffer.Status.PENDING,
             response_choice__isnull=True,
     ).exists():
+        return True
+    if due_seated_meal_reviews(run).exists():
         return True
     from world.v3.housekeeping import active_housekeeping_visit_for_occupant
     from world.v3.sleep import sleep_choice_due, sleep_route_available
@@ -1195,7 +1328,8 @@ def next_choice_available(run: Run) -> bool:
                 and guest.pk not in active_checkin_guests
                 and guest.pk not in active_service_waiters
                 and ((_guest_meal_choice_location_available(run, guest)
-                      and guest_hunger_choice_due(guest, run.simulation_time))
+                      and guest_hunger_choice_due(guest, run.simulation_time)
+                      and _meal_choice_available_for_due_hunger(run, guest))
                      or _guest_meal_opportunity_due(run, guest)
                      or (sleep_choice_due(guest, run.simulation_time)
                          and sleep_route_available(guest))
@@ -1226,12 +1360,14 @@ def next_choice_available(run: Run) -> bool:
     )
     if seated_orders.exists() and eligible_cook_for_run(run) is not None:
         return True
-    if V3RestaurantOrder.objects.filter(
-            run=run, status=V3RestaurantOrder.Status.READY,
-            person__location__code="restaurant",
-    ).exists():
-        return True
-    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    ready_orders = V3RestaurantOrder.objects.filter(
+        run=run, status=V3RestaurantOrder.Status.READY,
+        person__location__code="restaurant",
+    ).select_related("person", "person__location")
+    for ready_order in ready_orders:
+        if (not run_supports_first_hotel_restaurant_lifecycle(run)
+                or ready_meal_has_competing_choice(run, ready_order)):
+            return True
     if run_supports_first_hotel_checkin(run):
         from world.v3.checkin import receptionist_is_present
         active_water_people = set(run.v3_water_journeys.filter(
@@ -1604,8 +1740,16 @@ def staff_personal_choice_due(staff: Person, at: int) -> bool:
             status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
     ).exists():
         return False
-    meal_due = staff_meal_choice_due(staff, at)
+    meal_due = (staff_meal_choice_due(staff, at)
+                and _meal_choice_available_for_due_hunger(staff.run, staff))
     meal_opportunity = _staff_meal_opportunity_available(staff.run, staff, at)
+    has_ready_meal = V3RestaurantOrder.objects.filter(
+        run=staff.run, person=staff, status=V3RestaurantOrder.Status.READY,
+        person__location__code="restaurant",
+    ).exists()
+    if has_ready_meal:
+        meal_due = False
+        meal_opportunity = False
     sleep_due = sleep_choice_due(staff, at) and sleep_route_available(staff)
     water_due = bool(_water_options(staff.run, staff)[0])
     recreation_due = bool(_staff_reading_options(staff.run, staff)[0])
@@ -2258,6 +2402,33 @@ def _start_offered_v3_task(run, offer, recipient, choice, commitment):
     return False
 
 
+def ready_meal_has_competing_choice(run: Run, order: V3RestaurantOrder) -> bool:
+    """Whether the diner has another currently feasible personal action beside eating."""
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    from world.v3.sleep import sleep_choice_due, sleep_route_available
+
+    if (not run_supports_first_hotel_restaurant_lifecycle(run)
+            or order.status != V3RestaurantOrder.Status.READY
+            or order.person.location.code != "restaurant"):
+        return False
+    diner = order.person
+    if (diner.role == Person.Role.STAFF
+            and V3StaffWorkOffer.objects.filter(
+                run=run, offered_to=diner, status=V3StaffWorkOffer.Status.PENDING,
+            ).exists()):
+        return True
+    if diner.role == Person.Role.GUEST:
+        if _water_options(run, diner)[0]:
+            return True
+        if sleep_choice_due(diner, run.simulation_time) and sleep_route_available(diner):
+            return True
+        return (guest_recreation_choice_due(run, diner)
+                or bool(_guest_reading_options(run, diner)[0]))
+    return (sleep_choice_due(diner, run.simulation_time) and sleep_route_available(diner)
+            or bool(_water_options(run, diner)[0])
+            or bool(_staff_reading_options(run, diner)[0]))
+
+
 @transaction.atomic
 def apply_staff_work_offer_response(choice_id: int, *, owner_id=None,
                                     fencing_generation=None, command_id=None):
@@ -2552,8 +2723,16 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
     ).first()
     if staff is None or not staff_personal_choice_due(staff, run.simulation_time):
         raise DecisionError("staff_choice_unavailable", "Staff member has no current personal choice")
-    meal_due = staff_meal_choice_due(staff, run.simulation_time)
+    meal_due = (staff_meal_choice_due(staff, run.simulation_time)
+                and _meal_choice_available_for_due_hunger(run, staff))
     meal_opportunity = _staff_meal_opportunity_available(run, staff)
+    ready_meal_order = V3RestaurantOrder.objects.filter(
+        run=run, person=staff, status=V3RestaurantOrder.Status.READY,
+        person__location__code="restaurant",
+    ).order_by("arrival_order").first()
+    if ready_meal_order is not None:
+        meal_due = False
+        meal_opportunity = False
     fatigue_due = (sleep_choice_due(staff, run.simulation_time)
                    and sleep_route_available(staff))
     water_options, water_evidence, water_source_codes = _water_options(run, staff)
@@ -2578,6 +2757,9 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         gender=staff.gender,
         conditions=staff.conditions, location_id=staff.location.code,
         known_location_codes=sorted(set(staff.known_location_codes + [staff.location.code]
+                                        + list(_known_meal_service_location_codes(
+                                            run, staff, run.simulation_time,
+                                        ))
                                         + list(water_source_codes)
                                         + list(reading_place_codes))),
         needs={"hunger": float(effective_hunger(staff.hunger, staff.hunger_growth_remainder)),
@@ -2640,6 +2822,25 @@ def freeze_staff_personal_choice(run_id: int, staff_id: int, *, owner_id=None,
         )
         options.append(defer_recreation)
         candidate_intentions[defer_recreation.id] = IntentionName.RECREATION.value
+    if ready_meal_order is not None:
+        consume = DecisionOption(
+            id=f"consume:{ready_meal_order.pk}", kind="restaurant_consume_choice",
+            target_location_id="restaurant",
+            activity_code=ActivityName.CONSUME_STANDARD_MEAL.value,
+            intention_code=IntentionName.OBTAIN_FOOD, setting=SettingName.DINING.value,
+            reason="The meal you chose earlier is ready at your table. Eating it begins the saved meal duration.",
+            label="Begin eating the prepared meal",
+            estimated_duration_seconds=run.meal_eating_seconds,
+        )
+        options.append(consume)
+        activities[ActivityName.CONSUME_STANDARD_MEAL] = ACTIVITY_DEFINITIONS[
+            ActivityName.CONSUME_STANDARD_MEAL
+        ]
+        settings[SettingName.DINING] = SETTING_DEFINITIONS[SettingName.DINING]
+        intentions[IntentionName.OBTAIN_FOOD] = INTENTION_DEFINITIONS[
+            IntentionName.OBTAIN_FOOD
+        ]
+        candidate_intentions[consume.id] = IntentionName.OBTAIN_FOOD.value
     if meal_due or meal_opportunity:
         meal = _meal_service_choice(
             run, staff, meal_due, opportunity=meal_opportunity,
@@ -2970,7 +3171,10 @@ def freeze_receptionist_checkin_choice(run_id: int, receptionist_id: int, *, own
 
 def _personal_room_fact(run: Run, guest: Person):
     from world.knowledge import EvidencePredicate
-    from world.scenarios.manifest import run_supports_first_hotel_checkin
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_checkin,
+        run_supports_first_hotel_restaurant_lifecycle,
+    )
 
     if not run_supports_first_hotel_checkin(run):
         return None
@@ -3187,6 +3391,7 @@ def _relevant_meal_schedule_evidence(run: Run, person: Person, options: list) ->
     """Return this owner's schedule fact only when a meal choice makes it relevant."""
     schedule_relevant = any(
         option.kind in {"restaurant_meal_choice", "restaurant_meal_wait_choice",
+                        "pre_service_meal_wait",
                         "restaurant_consume_choice"}
         or (isinstance(option, IntentionChoiceOption)
             and option.intention_code == IntentionName.OBTAIN_FOOD
@@ -3226,6 +3431,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     from world.v3.sleep import (FATIGUE_REVIEW_SECONDS, effective_fatigue, predicted_wake_at,
                                 grow_fatigue, sleep_choice_due, sleep_kind_at,
                                 sleep_route_available, room_assignment_for)
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
     assignment = room_assignment_for(guest) if guest is not None else None
     if (guest is not None and V3GuestCheckIn.objects.filter(
             run=run, guest=guest,
@@ -3252,6 +3458,13 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                     V3RestaurantOrder.Status.READY,
                     V3RestaurantOrder.Status.EATING),
     ).exists())
+    ready_meal_order = (V3RestaurantOrder.objects.filter(
+        run=run, person=guest, status=V3RestaurantOrder.Status.READY,
+        person__location__code="restaurant",
+    ).order_by("arrival_order").first()
+        if guest is not None and run_supports_first_hotel_restaurant_lifecycle(run)
+        else None)
+    ready_meal_reconsideration = ready_meal_order is not None
     active_service_wait = (guest is not None and V3MealServiceWait.objects.filter(
         run=run, person=guest,
         status__in=(V3MealServiceWait.Status.TRAVELLING,
@@ -3267,7 +3480,8 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     hunger_candidate = (guest is not None
                         and _guest_meal_choice_location_available(run, guest)
                         and not active_meal and not active_service_wait
-                        and guest_hunger_choice_due(guest, run.simulation_time))
+                        and guest_hunger_choice_due(guest, run.simulation_time)
+                        and _meal_choice_available_for_due_hunger(run, guest))
     meal_opportunity = bool(
         guest is not None and not active_meal and not active_service_wait
         and _guest_meal_opportunity_available(run, guest)
@@ -3285,7 +3499,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     water_options, water_evidence, water_source_codes = (
         _water_options(run, guest) if guest is not None else ([], [], set())
     )
-    thirst_candidate = bool(water_options) and not active_meal
+    thirst_candidate = bool(water_options) and (not active_meal or ready_meal_reconsideration)
     from world.scenarios.manifest import (
         run_supports_first_hotel_guest_tv_recreation,
         run_supports_first_hotel_guest_recreation_growth,
@@ -3354,13 +3568,17 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             or not (hunger_candidate or meal_opportunity or fatigue_candidate or thirst_candidate
                     or tv_option is not None or bool(reading_options)
                     or housekeeping_visit is not None)
-            or (active_meal and housekeeping_visit is None)):
+            or (active_meal and housekeeping_visit is None
+                and not ready_meal_reconsideration)):
         raise DecisionError("guest_choice_unavailable", "Guest has no current restaurant journey choice")
     state = PersonState(
         id=guest.code, name=guest.name, role="guest", age=guest.age,
         gender=guest.gender,
         conditions=guest.conditions, location_id=guest.location.code,
         known_location_codes=sorted(set(guest.known_location_codes + [guest.location.code]
+                                        + list(_known_meal_service_location_codes(
+                                            run, guest, run.simulation_time,
+                                        ))
                                         + list(water_source_codes)
                                         + list(reading_place_codes))),
         personal_room_code=_known_personal_room_code(run, guest),
@@ -3435,6 +3653,16 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                 ),
             ))
     options.extend(water_options)
+    if ready_meal_reconsideration:
+        options.append(DecisionOption(
+            id=f"consume:{ready_meal_order.pk}", kind="restaurant_consume_choice",
+            target_location_id="restaurant",
+            activity_code=ActivityName.CONSUME_STANDARD_MEAL.value,
+            intention_code=IntentionName.OBTAIN_FOOD, setting=SettingName.DINING.value,
+            reason="The meal you chose earlier is ready at your table. Eating it begins the saved meal duration.",
+            label="Begin eating the prepared meal",
+            estimated_duration_seconds=run.meal_eating_seconds,
+        ))
     if tv_option is not None:
         options.append(tv_option)
     options.extend(reading_options)
@@ -3527,7 +3755,13 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         else:
             candidate_intentions[option.id] = IntentionName.OBTAIN_FOOD.value
     activity_keys = set()
-    if any(option.id in {"meal:standard", "meal:wait-for-service"} for option in options):
+    if any(option.id == "meal:standard" for option in options):
+        activity_keys.add(ActivityName.ORDER_STANDARD_MEAL)
+    if ready_meal_reconsideration:
+        activity_keys.add(ActivityName.CONSUME_STANDARD_MEAL)
+    if any(isinstance(option, PreServiceMealWaitOption) for option in options):
+        activity_keys.add(ActivityName.PRE_SERVICE_MEAL_WAIT)
+    elif any(option.id == "meal:wait-for-service" for option in options):
         activity_keys.add(ActivityName.ORDER_STANDARD_MEAL)
     if meal_opportunity and any(option.id == "meal:standard" for option in options):
         activity_keys.add(ActivityName.CONSUME_STANDARD_MEAL)
@@ -3540,6 +3774,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
     activity_keys.update(ActivityName(option.activity_code) for option in water_options)
     setting_keys = ({SettingName.DINING} if any(
         option.id in {"meal:standard", "meal:wait-for-service"}
+        or option.kind == "restaurant_consume_choice"
         or isinstance(option, MealOpportunityDeclineOption) for option in options
     ) else set())
     if fatigue_due:
@@ -3566,7 +3801,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
         fencing_generation=fencing_generation,
     )
     meal_context_active = meal_opportunity or any(
-        isinstance(option, MealOpportunityDeclineOption)
+        isinstance(option, (MealOpportunityDeclineOption, PreServiceMealWaitOption))
         or (isinstance(option, DecisionOption)
             and option.kind == "restaurant_meal_choice")
         or (isinstance(option, IntentionChoiceOption)
@@ -3586,6 +3821,7 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
                       {IntentionName(candidate_intentions[option.id])
                        if option.id in candidate_intentions else option.intention_code
                        for option in options})
+    from world.run_schedule import run_schedule_for
     packet = DecisionPacket(
         request_id=str(uuid4()), contract_id=CONTRACT_ID, contract_version=CONTRACT_VERSION,
         decision_envelope=DecisionEnvelope(
@@ -3596,6 +3832,10 @@ def freeze_guest_choice(run_id: int, guest_id: int, *, owner_id=None,
             predecessor_boundary_sequence=predecessor,
         ),
         simulation_time=run.simulation_time, terms=TERMS, person=state,
+        pre_service_meal_wait_lead_seconds=(
+            run_schedule_for(run).pre_service_meal_wait_lead_seconds
+            if run_supports_first_hotel_restaurant_lifecycle(run) else 0
+        ),
         meal_service_windows=(
             {MealWindowName(name): MealServiceWindowDefinition(
                 label=name.title(), start_seconds=window["start_seconds"],
@@ -3919,6 +4159,137 @@ def freeze_ready_meal_choice(run_id: int, guest_id: int, *, owner_id=None,
                          owner_id=owner_id, fencing_generation=fencing_generation)
 
 
+def freeze_seated_meal_wait_choice(run_id: int, order_id: int, *, owner_id=None,
+                                   fencing_generation=None) -> V3ChoiceRequest:
+    """Freeze the diner-only continue-or-leave review for a due seated order."""
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+
+    run = Run.objects.get(pk=run_id)
+    order = V3RestaurantOrder.objects.select_related(
+        "person", "person__location", "person__v3_room_assignment__room",
+        "return_location",
+    ).filter(pk=order_id, run=run).first()
+    if (order is None or not run_supports_first_hotel_restaurant_lifecycle(run)
+            or order.status not in (V3RestaurantOrder.Status.SEATED,
+                                    V3RestaurantOrder.Status.PREPARING)
+            or order.person.location.code != "restaurant"
+            or order.seated_at is None or order.seated_wait_review_at is None
+            or order.seated_wait_review_at > run.simulation_time
+            or (order.status == V3RestaurantOrder.Status.PREPARING
+                and order.preparation_due_at is not None
+                and order.preparation_due_at <= run.simulation_time)):
+        raise DecisionError("seated_meal_wait_unavailable",
+                            "Diner has no due seated meal review")
+    diner = order.person
+    patience = float(diner.traits.get(TraitName.PATIENCE.value, 0.5))
+    target = (diner.v3_room_assignment.room if diner.role == Person.Role.GUEST
+              else order.return_location)
+    if target is None:
+        raise DecisionError("seated_meal_wait_unavailable",
+                            "Diner has no saved return location")
+    route, travel_seconds = shortest_route(run, diner.location_id, target.pk)
+    if route is None:
+        raise DecisionError("seated_meal_wait_unavailable",
+                            "Diner cannot return to their saved location")
+    context = SeatedMealWaitContext(
+        order_id=order.pk, seated_at=order.seated_at,
+        elapsed_wait_seconds=run.simulation_time - order.seated_at,
+        review_due_at=order.seated_wait_review_at, patience=patience,
+    )
+    common = {
+        "order_id": order.pk, "kind": "restaurant_seated_wait_choice",
+    }
+    options = [
+        SeatedMealWaitOption(
+            id=f"seated-meal:continue:{order.pk}", **common,
+            action="continue_waiting",
+            reason=(f"You have waited {context.elapsed_wait_seconds // 60} minutes. "
+                    f"Your meal has not arrived yet. Your patience is {patience:.2f}. "
+                    f"You can stay for another 15 minutes."),
+            label="Continue waiting for the meal",
+            estimated_duration_seconds=0,
+        ),
+        SeatedMealWaitOption(
+            id=f"seated-meal:leave:{order.pk}", **common,
+            action="leave_without_eating", target_location_id=target.code,
+            reason=(f"You have waited {context.elapsed_wait_seconds // 60} minutes. "
+                    f"Your meal has not arrived yet. Your patience is {patience:.2f}. "
+                    f"Leaving releases your table; "
+                    f"your return trip takes {travel_seconds} seconds."),
+            label="Leave without eating and return to your saved location",
+            estimated_duration_seconds=travel_seconds,
+        ),
+    ]
+    if diner.role == Person.Role.GUEST:
+        state = PersonState(
+            id=diner.code, name=diner.name, role="guest", age=diner.age,
+            gender=diner.gender, conditions=diner.conditions,
+            location_id=diner.location.code,
+            known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
+            personal_room_code=_known_personal_room_code(run, diner),
+            needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
+                   "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
+                   "danger": float(diner.perceived_danger)},
+            traits={trait.value: float(diner.traits.get(trait.value, 0.5))
+                    for trait in TRAIT_DEFINITIONS if trait != TraitName.COOKING_SKILL},
+            pressure_tolerances={PressureName.HUNGER: float(diner.hunger_tolerance)}
+            if diner.hunger_tolerance is not None else {},
+            pressure_growth_per_hour={PressureName.HUNGER: float(diner.hunger_growth_per_hour)}
+            if diner.hunger_growth_per_hour is not None else {},
+        )
+    else:
+        schedule, duty, remaining = staff_duty_context(
+            diner.staff_schedule_code, run.simulation_time,
+        )
+        job = StaffJobName(diner.job_code)
+        definition = STAFF_JOB_DEFINITIONS[job]
+        profile = StaffProfile(
+            job_code=job, title=definition.title, department=definition.department,
+            reports_to=None, schedule_code=StaffScheduleName(diner.staff_schedule_code),
+            shift_code=schedule.shift, duty_state=duty,
+            remaining_shift_seconds=remaining,
+            break_start_seconds=schedule.break_start_seconds,
+            break_end_seconds=schedule.break_end_seconds,
+        )
+        state = PersonState(
+            id=diner.code, name=diner.name, role="staff", staff_profile=profile,
+            age=diner.age, gender=diner.gender, conditions=diner.conditions,
+            location_id=diner.location.code,
+            known_location_codes=sorted(set(diner.known_location_codes + [diner.location.code])),
+            needs={"hunger": float(diner.hunger), "thirst": float(diner.thirst),
+                   "fatigue": float(diner.fatigue), "recreation": float(diner.recreation),
+                   "danger": float(diner.perceived_danger)},
+            traits={trait.value: float(diner.traits.get(trait.value, 0.5))
+                    for trait in TRAIT_DEFINITIONS
+                    if trait != TraitName.COOKING_SKILL or job == StaffJobName.COOK},
+        )
+    packet = DecisionPacket(
+        request_id=str(uuid4()), contract_id=CONTRACT_ID,
+        contract_version=CONTRACT_VERSION,
+        decision_envelope=DecisionEnvelope(
+            phase=DecisionPhaseName.ACTION, active_intention=IntentionName.OBTAIN_FOOD,
+            candidate_ids=[option.id for option in options],
+            candidate_intentions={option.id: IntentionName.OBTAIN_FOOD.value
+                                  for option in options},
+        ),
+        simulation_time=run.simulation_time, terms=TERMS, person=state,
+        meal_service_windows={},
+        meal_slot_capacity=None,
+        meal_preparation_seconds=None,
+        pressure_definitions=pressure_definitions_for_person(diner),
+        pressure_deferral_policy=PRESSURE_DEFERRAL_POLICY,
+        intention_definitions={IntentionName.OBTAIN_FOOD:
+                               INTENTION_DEFINITIONS[IntentionName.OBTAIN_FOOD]},
+        activity_definitions={ActivityName.ORDER_STANDARD_MEAL:
+                              ACTIVITY_DEFINITIONS[ActivityName.ORDER_STANDARD_MEAL]},
+        setting_definitions={SettingName.DINING:
+                             SETTING_DEFINITIONS[SettingName.DINING]},
+        known_evidence=[], seated_meal_wait=context, options=options,
+    )
+    return freeze_choice(run.pk, diner.pk, packet.model_dump(mode="json"),
+                         owner_id=owner_id, fencing_generation=fencing_generation)
+
+
 def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None,
                        command_id=None) -> tuple[V3ChoiceRequest, V3RestaurantOrder | None, dict]:
     """Commit one frozen guest action and its durable domain transition."""
@@ -4004,6 +4375,21 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                     raise DecisionError("recreation_unavailable", "Guest is already engaged in an activity")
                 from world.v3.recreation import begin_recreation_episode
                 recreation_episode = begin_recreation_episode(run, person, choice, selected.model_dump())
+            elif isinstance(selected, SeatedMealWaitOption):
+                from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+                if not run_supports_first_hotel_restaurant_lifecycle(run):
+                    raise DecisionError("seated_meal_wait_unavailable",
+                                        "Seated meal reconsideration is unavailable in this Run")
+                try:
+                    order_id = int(selected.order_id)
+                except (TypeError, ValueError) as error:
+                    raise DecisionError("invalid_guest_choice",
+                                        "Seated meal choice has an invalid order") from error
+                from world.v3.restaurant import resolve_seated_meal_wait
+                order = resolve_seated_meal_wait(
+                    order_id, run.simulation_time, action=selected.action,
+                    choice_request_id=choice.pk, person_id=choice.person_id,
+                )
             elif (isinstance(selected, DecisionOption)
                     and selected.kind == "recreation_reading"
                     and selected.activity_code == ActivityName.READ.value):
@@ -4113,7 +4499,7 @@ def apply_guest_choice(choice_id: int, *, owner_id=None, fencing_generation=None
                 if selected.service_window is not None:
                     _validate_meal_opportunity(run, diner, selected.service_window)
                 from world.v3.meal_schedule import is_meal_service_open_at
-                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}
+                if ((run.scenario_manifest or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}
                         and not is_meal_service_open_at(run, run.simulation_time)):
                     raise DecisionError("meal_service_closed", "Meal service is currently closed")
                 if diner.job_code == StaffJobName.RECEPTIONIST.value:

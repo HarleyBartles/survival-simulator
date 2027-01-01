@@ -14,7 +14,7 @@ from world.scenario_contract import (LIVE_START,
 
 PREVIOUS_CONTRACT_VERSION = 39
 MIN_SUPPORTED_CONTRACT_VERSION = 36
-CONTRACT_VERSION = 53
+CONTRACT_VERSION = 54
 STAFF_ROOM_RELEASE_CONTRACT_VERSION = 37
 STAFF_WORK_COMMITMENT_CONTRACT_VERSION = 39
 STAFF_SLEEP_CONTRACT_VERSION = 45
@@ -1848,6 +1848,25 @@ class MealSeatWaitOption(TypedModel):
     estimated_duration_seconds: Literal[0] = 0
 
 
+class SeatedMealWaitContext(TypedModel):
+    order_id: StrictInt = Field(gt=0)
+    seated_at: StrictInt = Field(ge=0)
+    elapsed_wait_seconds: StrictInt = Field(ge=0)
+    review_due_at: StrictInt = Field(gt=0)
+    patience: StrictFloat | StrictInt = Field(ge=0, le=1)
+
+
+class SeatedMealWaitOption(TypedModel):
+    id: str
+    kind: Literal["restaurant_seated_wait_choice"]
+    order_id: StrictInt = Field(gt=0)
+    action: Literal["continue_waiting", "leave_without_eating"]
+    target_location_id: str | None = None
+    reason: str
+    label: str
+    estimated_duration_seconds: StrictInt = Field(ge=0)
+
+
 class NoticeReadOption(TypedModel):
     id: str
     kind: Literal["notice_read"]
@@ -2483,14 +2502,15 @@ class DecisionPacket(TypedModel):
     contract_version: StrictInt
     decision_envelope: DecisionEnvelope | None = None
     simulation_time: int = Field(ge=0)
-    meal_slot_capacity: StrictInt = Field(ge=1, le=6)
-    meal_preparation_seconds: StrictInt = Field(gt=0)
+    meal_slot_capacity: StrictInt | None = Field(default=None, ge=1, le=6)
+    meal_preparation_seconds: StrictInt | None = Field(default=None, gt=0)
     pre_service_meal_wait_lead_seconds: StrictInt = Field(default=0, ge=0)
     terms: dict[str, str]
     person: PersonState
     personal_beliefs: list[PersonalBeliefMemory] = Field(default_factory=list, max_length=5)
     active_activity: "ActivityInterruptionContext | None" = None
     meal_seat_wait: MealSeatWaitContext | None = None
+    seated_meal_wait: SeatedMealWaitContext | None = None
     reception_inquiry_need: ReceptionInquiryNeedContext | None = None
     reception_service_wait: ReceptionServiceWaitContext | None = None
     guest_checkin_situation: GuestCheckInSituation | None = None
@@ -2520,7 +2540,7 @@ class DecisionPacket(TypedModel):
     room_visit_access: list[RoomVisitAccessPrompt] = Field(default_factory=list, max_length=255)
     active_housekeeping_cleaning: HousekeepingCleaningContext | None = None
     party_meal_invitations: list[PartyMealInvitationContext] = Field(default_factory=list, max_length=255)
-    options: list[IntentionChoiceOption | PreServiceMealWaitOption | MealOpportunityDeclineOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | NoticeReadOption |
+    options: list[IntentionChoiceOption | PreServiceMealWaitOption | MealOpportunityDeclineOption | DecisionOption | PressureDeferralOption | MealSeatWaitOption | SeatedMealWaitOption | NoticeReadOption |
                   RestaurantEntranceSignReadOption |
                   NoticeDistributionOption | StaffNoticeCheckOption |
                   StaffWorkOption | StaffTaskOfferOption | V3StaffWorkOfferOption |
@@ -2543,6 +2563,25 @@ class DecisionPacket(TypedModel):
         if self.contract_version < 50:
             data.pop("staff_contacts", None)
         return data
+
+    @model_validator(mode="after")
+    def restaurant_configuration_matches_packet_context(self):
+        configuration_fields = {
+            "meal_slot_capacity", "meal_preparation_seconds",
+        }
+        if self.seated_meal_wait is None:
+            if (self.meal_slot_capacity is None
+                    or self.meal_preparation_seconds is None):
+                raise ValueError(
+                    "meal capacity and preparation duration are required outside seated-wait packets"
+                )
+        elif (not configuration_fields.issubset(self.model_fields_set)
+              or self.meal_slot_capacity is not None
+              or self.meal_preparation_seconds is not None):
+            raise ValueError(
+                "seated-wait packets must explicitly set kitchen configuration values to null"
+            )
+        return self
 
     @model_validator(mode="after")
     def intention_activity_pairs_are_supported(self):
@@ -2646,6 +2685,24 @@ class DecisionPacket(TypedModel):
                 raise ValueError("continue-waiting option must match this person's active seat wait")
         elif self.meal_seat_wait is not None:
             raise ValueError("seat-wait context requires a matching continue-waiting option")
+        seated_wait_options = [option for option in self.options
+                               if isinstance(option, SeatedMealWaitOption)]
+        if seated_wait_options:
+            context = self.seated_meal_wait
+            actions = {option.action for option in seated_wait_options}
+            leave = next((option for option in seated_wait_options
+                          if option.action == "leave_without_eating"), None)
+            if (len(seated_wait_options) != 2 or context is None
+                    or actions != {"continue_waiting", "leave_without_eating"}
+                    or {option.order_id for option in seated_wait_options} != {context.order_id}
+                    or context.elapsed_wait_seconds != self.simulation_time - context.seated_at
+                    or context.elapsed_wait_seconds < 900
+                    or context.review_due_at > self.simulation_time
+                    or context.patience != self.person.traits.get("patience")
+                    or leave is None or leave.target_location_id is None):
+                raise ValueError("seated meal wait choices must match this person's due review")
+        elif self.seated_meal_wait is not None:
+            raise ValueError("seated meal wait context requires continue or leave choices")
         visit_request_ids = {request.request_id for request in self.room_visit_requests}
         if len(visit_request_ids) != len(self.room_visit_requests):
             raise ValueError("room visit prompt identifiers must be unique within one packet")
@@ -2680,7 +2737,7 @@ class DecisionPacket(TypedModel):
         elif self.active_housekeeping_cleaning is not None:
             raise ValueError("active cleaning context requires its guest decision options")
         for option in self.options:
-            if isinstance(option, IntentionChoiceOption):
+            if isinstance(option, (IntentionChoiceOption, SeatedMealWaitOption)):
                 continue
             if isinstance(option, PreServiceMealWaitOption):
                 next_opening = next_meal_opening_after(self.simulation_time, self.meal_service_windows)
@@ -3255,14 +3312,14 @@ class DecisionPacket(TypedModel):
     @field_validator("meal_slot_capacity")
     @classmethod
     def meal_slot_capacity_is_declared(cls, value):
-        if value not in MEAL_SLOT_CAPACITY_VALUES:
+        if value is not None and value not in MEAL_SLOT_CAPACITY_VALUES:
             raise ValueError("meal slot capacity must be a declared experiment value")
         return value
 
     @field_validator("meal_preparation_seconds")
     @classmethod
     def meal_preparation_duration_is_supported(cls, value):
-        if not 1 <= value <= 32_767:
+        if value is not None and not 1 <= value <= 32_767:
             raise ValueError("meal preparation duration must be between 1 and 32767 seconds")
         return value
 

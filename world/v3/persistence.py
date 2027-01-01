@@ -275,12 +275,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     """Persist a declared v3 start without invoking v2 bootstrap policy."""
     preset = resolve_scenario(start.code)
     if scenario_definition_version is not None and preset is not None:
-        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
+        if preset.code.value != "first_hotel" or scenario_definition_version not in {"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}:
             raise ValueError("scenario definition override is unsupported")
         preset = preset.model_copy(update={"version": scenario_definition_version})
     checkin_enabled = bool(
         preset is not None and preset.code.value == "first_hotel"
-        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}
+        and preset.version in {"3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}
     )
     if checkin_enabled and start.guest_count not in {1, 4, 12}:
         raise ValueError("first-hotel check-in definitions support guest counts 1, 4, or 12")
@@ -302,9 +302,9 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     scheduled_guest_codes = set(scheduled_guest_offsets) if start.guest_count > 1 else set()
     seeded_names = (guest_names_for(
         settings.seed, [f"guest-{index:03d}" for index in range(1, start.guest_count + 1)],
-    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21", "22"} else {})
+    ) if preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21", "22", "23"} else {})
     seeded_demographics = bool(
-        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21", "22"}
+        preset is not None and preset.code.value == "first_hotel" and preset.version in {"18", "19", "20", "21", "22", "23"}
     )
     def person_gender(person_code: str) -> str:
         if seeded_demographics:
@@ -334,12 +334,12 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
                 "restaurant_tables": settings.restaurant_tables,
                 "seed": settings.seed,
                 **({"meal_service_windows": resolve_v3_meal_windows()} if preset is not None
-                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"} else {}),
+                    and preset.code.value == "first_hotel" and preset.version in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"} else {}),
                 **({"guest_arrival_attention": {
                     "salience_basis_points": 8_000,
                     "engaged_attention_basis_points": 5_000,
                 }} if preset is not None and preset.code.value == "first_hotel"
-                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"} else {}),
+                    and preset.version in {"9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"} else {}),
             },
         },
         simulation_time=start.start_time,
@@ -348,7 +348,8 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         meal_preparation_seconds=settings.meal_preparation_seconds,
         meal_eating_seconds=settings.meal_eating_seconds,
         guest_room_cleaning_seconds=settings.room_cleaning_seconds,
-        bootstrap_ruleset=("v3.declared_hotel.v20" if checkin_enabled and preset.version == "22"
+        bootstrap_ruleset=("v3.declared_hotel.v21" if checkin_enabled and preset.version == "23"
+                           else "v3.declared_hotel.v20" if checkin_enabled and preset.version == "22"
                            else "v3.declared_hotel.v19" if checkin_enabled and preset.version == "21"
                            else "v3.declared_hotel.v18" if checkin_enabled and preset.version == "20"
                            else "v3.declared_hotel.v17" if checkin_enabled and preset.version == "19"
@@ -479,7 +480,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
         **staff_recreation_fields("staff-manager"),
         **_staff_pressure_fields(settings.seed, "staff-manager"),
     )
-    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
+    if preset is not None and preset.version in {"8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}:
         Person.objects.create(
             run=run, code="staff-deputy",
             name=seeded_staff_names.get("staff-deputy", "Deputy manager"), role=Person.Role.STAFF,
@@ -651,7 +652,7 @@ def create_run(start: HotelStart, settings: HotelSettings, *, scenario_definitio
     from world.scenarios.manifest import run_supports_first_hotel_checkin
     if run_supports_first_hotel_checkin(run):
         _seed_initial_room_knowledge(run)
-    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"}:
+    if (scenario_manifest_payload(run) or {}).get("definition_version") in {"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"}:
         _seed_initial_meal_schedule_knowledge(run)
     if reading_enabled:
         for guest in Person.objects.filter(run=run, role=Person.Role.GUEST).order_by("code"):
@@ -1007,7 +1008,9 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 else:
                     order.status = V3RestaurantOrder.Status.DISCARDED
                     order.meal_outcome = "unclaimed"
-                order.save(update_fields=["status", "meal_outcome"])
+                order.seated_wait_review_at = None
+                order.save(update_fields=["status", "meal_outcome",
+                                          "seated_wait_review_at"])
                 from world.v3.events import append_event
 
                 append_event(
@@ -1031,6 +1034,24 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                     run, at, cook_ids=settled_order_ids_by_cook,
                     completed_order_ids_by_cook=settled_order_ids_by_cook,
                 )
+            continued_meals = []
+            from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+            if run_supports_first_hotel_restaurant_lifecycle(run):
+                from world.v3.choices import ready_meal_has_competing_choice
+                from world.v3.restaurant import continue_prepared_meal
+
+                for order_id in settled_orders:
+                    ready_order = V3RestaurantOrder.objects.select_related(
+                        "person", "person__location",
+                    ).filter(pk=order_id, status=V3RestaurantOrder.Status.READY).first()
+                    if (ready_order is not None
+                            and not ready_meal_has_competing_choice(run, ready_order)):
+                        eating = continue_prepared_meal(run, ready_order.pk, at)
+                        continued_meals.append({
+                            "order_id": eating.pk,
+                            "choice_request_id": eating.consumption_choice_request_id,
+                            "eating_due_at": eating.eating_due_at,
+                        })
             if wait_deadline_due:
                 from world.v3.restaurant import allocate_waiters
 
@@ -1255,6 +1276,7 @@ def commit_preparation_boundary(run_id: int, runtime, at: int, *, owner_id: UUID
                 "observation_window_ended": observation_window_ended,
                 "arrived_orders": arrived_orders,
                 "settled_orders": settled_orders,
+                "continued_meals": continued_meals,
                 "settled_cook_returns": settled_cook_returns,
                 "settled_receptionist_returns": settled_receptionist_returns,
                 "closed_before_seating": list(closed_before_seating),

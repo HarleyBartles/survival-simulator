@@ -17,6 +17,8 @@ from world.v3.choices import (
     freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
     next_choice_available, eligible_cook_for_run, eligible_receptionists_for_checkin,
+    due_seated_meal_reviews,
+    ready_meal_has_competing_choice,
     next_cook_work_boundary, next_staff_meal_opportunity_boundary,
     apply_staff_work_offer_response, freeze_staff_work_offer_response,
 )
@@ -98,6 +100,11 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
         )
     if next_choice_available(run):
         raise DecisionError("person_choice_due", "Resolve the available v3 person choice before advancing")
+    from world.v3.restaurant import continue_ready_meals_without_choice
+    if continue_ready_meals_without_choice(run):
+        run = Run.objects.get(pk=run.pk)
+        if runtime is not None:
+            runtime.invalidate()
     if (runtime is None or runtime.invalidated
             or runtime.identity.revision != run.revision
             or runtime.identity.decision_state_version != run.decision_state_version):
@@ -110,6 +117,16 @@ def advance_one(run: Run, *, runtime: RunRuntime | None, owner_id, fencing_gener
     ).order_by("preparation_due_at", "arrival_order").values_list(
         "preparation_due_at", flat=True,
     ).first()
+    seated_review_due = V3RestaurantOrder.objects.filter(
+        run=run, status__in=(V3RestaurantOrder.Status.SEATED,
+                            V3RestaurantOrder.Status.PREPARING),
+        seated_wait_review_at__gte=run.simulation_time,
+        person__location__code="restaurant",
+    ).order_by("seated_wait_review_at", "arrival_order").values_list(
+        "seated_wait_review_at", flat=True,
+    ).first()
+    if seated_review_due is not None:
+        next_due = min([due for due in (next_due, seated_review_due) if due is not None])
     eating_due = V3RestaurantOrder.objects.filter(
         run=run, status=V3RestaurantOrder.Status.EATING,
         eating_due_at__gte=run.simulation_time,
@@ -477,6 +494,15 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                     fencing_generation=fencing_generation,
                 )
     if choice is None:
+        seated_review = due_seated_meal_reviews(run).first()
+        if seated_review is not None:
+            from world.v3.choices import freeze_seated_meal_wait_choice
+
+            choice = freeze_seated_meal_wait_choice(
+                run.pk, seated_review.pk, owner_id=owner_id,
+                fencing_generation=fencing_generation,
+            )
+    if choice is None:
         wait_order = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.WAIT_CHOICE,
         ).order_by("arrival_order", "person__code").first()
@@ -505,12 +531,28 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
         ready_order = V3RestaurantOrder.objects.filter(
             run=run, status=V3RestaurantOrder.Status.READY,
             person__location__code="restaurant",
-        ).order_by("arrival_order", "person__code").first()
+        ).select_related("person", "person__location").order_by(
+            "arrival_order", "person__code",
+        ).first()
         if ready_order is not None:
-            choice = freeze_ready_meal_choice(
-                run.pk, ready_order.person_id, owner_id=owner_id,
-                fencing_generation=fencing_generation,
-            )
+            from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+            if (run_supports_first_hotel_restaurant_lifecycle(run)
+                    and ready_meal_has_competing_choice(run, ready_order)):
+                if ready_order.person.role == Person.Role.GUEST:
+                    choice = freeze_guest_choice(
+                        run.pk, ready_order.person_id, owner_id=owner_id,
+                        fencing_generation=fencing_generation,
+                    )
+                else:
+                    choice = freeze_staff_personal_choice(
+                        run.pk, ready_order.person_id, owner_id=owner_id,
+                        fencing_generation=fencing_generation,
+                    )
+            elif not run_supports_first_hotel_restaurant_lifecycle(run):
+                choice = freeze_ready_meal_choice(
+                    run.pk, ready_order.person_id, owner_id=owner_id,
+                    fencing_generation=fencing_generation,
+                )
     if choice is None:
         guests = Person.objects.filter(
             run=run, role=Person.Role.GUEST, v3_room_assignment__isnull=False,
@@ -577,10 +619,7 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
             command_id=command_id,
         )
     else:
-        is_consumption = any(
-            option.get("id", "").startswith("consume:")
-            for option in resolved.packet.get("options", ())
-        )
+        is_consumption = selected_option_id.startswith("consume:")
         if is_consumption:
             applied, order, result = apply_ready_meal_choice(
                 resolved.pk, owner_id=owner_id, fencing_generation=fencing_generation,
@@ -757,7 +796,8 @@ def resolve_receptionist_one(run: Run, *, runtime: RunRuntime | None, owner_id,
 
 def _guest_choice_due(person: Person, run: Run) -> bool:
     from world.v3.choices import (
-        _guest_meal_choice_location_available, _guest_meal_opportunity_due, _water_options,
+        _guest_meal_choice_location_available, _guest_meal_opportunity_due,
+        _meal_choice_available_for_due_hunger, _water_options,
         guest_recreation_choice_due,
     )
     if run.v3_meal_service_waits.filter(
@@ -783,7 +823,8 @@ def _guest_choice_due(person: Person, run: Run) -> bool:
             and _guest_can_stop_cleaning(person, run)
         )
     if (_guest_meal_choice_location_available(run, person)
-            and guest_hunger_choice_due(person, run.simulation_time)):
+            and guest_hunger_choice_due(person, run.simulation_time)
+            and _meal_choice_available_for_due_hunger(run, person)):
         return True
     if _guest_meal_opportunity_due(run, person):
         return True

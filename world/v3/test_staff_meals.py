@@ -360,15 +360,14 @@ class VoluntaryCookChoiceTests(TestCase):
 
 
 class StaffMealEligibilityTests(TestCase):
-    def test_staff_without_schedule_knowledge_keeps_hunger_deferral_without_schedule_leak(self):
-        from world.codex import DecisionPacket
+    def test_closed_service_without_known_food_does_not_create_staff_singleton_deferral(self):
+        from world.decision import DecisionError
         from world.models import Evidence
-        from world.v3.choices import freeze_staff_personal_choice
-        from world.v3.narrator_contract import narrator_input
+        from world.v3.choices import freeze_staff_personal_choice, staff_personal_choice_due
 
-        run = create_run(HotelStart("first_hotel", 11 * 3600, 1, 4, 1),
-                         HotelSettings(seed=20261292))
-        staff = run.people.get(code="receptionist-003")
+        run = create_run(HotelStart("first_hotel", 23 * 3600, 1, 4, 1),
+                         HotelSettings(seed=20261292), scenario_definition_version="23")
+        staff = run.people.get(code="staff-manager")
         staff.hunger = staff.hunger_tolerance
         staff.fatigue = 0
         staff.thirst = 0
@@ -379,20 +378,9 @@ class StaffMealEligibilityTests(TestCase):
             run=run, owner=staff, predicate="meal_service_schedule",
         ).delete()
 
-        choice = freeze_staff_personal_choice(run.pk, staff.pk)
-        options = {option["id"] for option in choice.packet["options"]}
-
-        self.assertIn("defer:hunger", options)
-        self.assertNotIn("meal:standard", options)
-        self.assertNotIn("meal:wait-for-service", options)
-        self.assertNotIn("meal_service_schedule", {
-            item["predicate"] for item in choice.packet["known_evidence"]
-        })
-        self.assertNotIn("meal_service_schedule", {
-            item.predicate for item in narrator_input(
-                DecisionPacket.model_validate(choice.packet),
-            ).evidence
-        })
+        self.assertFalse(staff_personal_choice_due(staff, run.simulation_time))
+        with self.assertRaisesRegex(DecisionError, "no current personal choice"):
+            freeze_staff_personal_choice(run.pk, staff.pk)
 
     def test_definition_five_offers_a_durable_service_wait_at_one_hour_before_open(self):
         from world.models import V3ChoiceRequest, V3MealServiceWait, V3RestaurantOrder
@@ -839,7 +827,7 @@ class StaffMealEligibilityTests(TestCase):
 
         choice = freeze_ready_meal_choice(run.pk, cook.pk)
 
-        self.assertEqual(choice.packet["contract_version"], 53)
+        self.assertEqual(choice.packet["contract_version"], 54)
         self.assertIsNone(choice.packet["person"]["staff_profile"]["reports_to"])
         historical = dict(choice.packet, contract_version=47)
         historical["person"]["staff_profile"]["reports_to"] = {

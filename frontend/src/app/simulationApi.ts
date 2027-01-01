@@ -209,7 +209,10 @@ function isMealService(value: unknown): boolean {
       && isNumber(item.slot_number) && isNumber(item.remaining_seconds) && isString(item.status)))
     && isOptional(record.active_eating, (meals) => isArrayOf(meals, (meal) =>
       isRecordMatching(meal, (item) => isString(item.code) && isString(item.person_name)
-        && isNumber(item.remaining_seconds)))))
+        && isNumber(item.remaining_seconds))))
+    && isOptional(record.seated_wait_reviews, (reviews) => isArrayOf(reviews, (review) =>
+      isRecordMatching(review, (item) => isString(item.code) && isString(item.person_name)
+        && isNumber(item.elapsed_seconds) && isNumber(item.review_in_seconds)))))
 }
 
 function isSimulationRun(value: unknown): value is SimulationRun {

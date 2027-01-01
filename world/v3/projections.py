@@ -388,5 +388,14 @@ def serialize_run(run):
                 "remaining_seconds": max(0, (order.eating_due_at or run.simulation_time)
                                           - run.simulation_time),
             } for order in active if order.status == V3RestaurantOrder.Status.EATING],
+            "seated_wait_reviews": [{
+                "code": f"v3-order-{order.pk}",
+                "person_name": order.person.name,
+                "elapsed_seconds": max(0, run.simulation_time - order.seated_at),
+                "review_in_seconds": max(0, order.seated_wait_review_at
+                                           - run.simulation_time),
+            } for order in orders if order.seated_wait_review_at is not None
+                and order.status in (V3RestaurantOrder.Status.SEATED,
+                                     V3RestaurantOrder.Status.PREPARING)],
         },
     }
