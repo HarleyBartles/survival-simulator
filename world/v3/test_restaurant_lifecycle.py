@@ -1,10 +1,12 @@
 from django.test import TestCase
+from unittest.mock import patch
 
 from world.decision import DecisionError
 from uuid import uuid4
 
 from world.models import (
-    Evidence, Person, Run, RunCommand, V3ChoiceRequest, V3RestaurantOrder,
+    Evidence, Person, Run, RunCommand, V3ChoiceRequest, V3RecreationEpisode,
+    V3RestaurantOrder,
     WorldEvent,
 )
 from world.v3.hotel import HotelSettings, HotelStart
@@ -246,6 +248,57 @@ class V3RestaurantLifecycleTests(TestCase):
         order.refresh_from_db()
         self.assertEqual(order.status, V3RestaurantOrder.Status.SEATED)
         self.assertEqual(order.seated_wait_review_at, run.simulation_time)
+
+    def test_resolver_skips_seated_review_during_owner_travel(self):
+        from world.v3.choices import next_choice_available
+        from world.v3.worker import resolve_guest_one
+
+        run = self.make_run()
+        guest, other_guest = list(run.people.filter(
+            role=Person.Role.GUEST, v3_room_assignment__isnull=False,
+        ).order_by("code")[:2])
+        order = self.start_guest_meal(run, guest)
+        run.refresh_from_db()
+        run.simulation_time = order.seated_wait_review_at
+        run.revision += 1
+        run.save(update_fields=["simulation_time", "revision"])
+        travel_choice = V3ChoiceRequest.objects.create(
+            run=run, person=guest, source_revision=run.revision - 1,
+            packet={"simulation_time": run.simulation_time},
+            answer={"answer": {"option_id": "reading:lounge"}},
+            status=V3ChoiceRequest.Status.APPLIED,
+        )
+        V3RecreationEpisode.objects.create(
+            run=run, person=guest, active_person=guest,
+            location=run.locations.get(code="lounge"), activity_code="read",
+            choice=travel_choice, status=V3RecreationEpisode.Status.TRAVELLING,
+            route=["restaurant", "lounge"], selected_at=run.simulation_time,
+            arrival_due_at=run.simulation_time + 300,
+        )
+        other_guest.hunger = other_guest.hunger_tolerance
+        other_guest.fatigue = 0
+        other_guest.thirst = 0
+        other_guest.recreation = 0
+        other_guest.save(update_fields=["hunger", "fatigue", "thirst", "recreation"])
+
+        self.assertTrue(next_choice_available(run))
+        class StopBeforeProvider(Exception):
+            pass
+
+        def stop_before_provider(choice_id, **_kwargs):
+            pending = V3ChoiceRequest.objects.get(pk=choice_id)
+            self.assertEqual(pending.person_id, other_guest.pk)
+            raise StopBeforeProvider
+
+        with patch("world.v3.worker.resolve_frozen_choice", side_effect=stop_before_provider):
+            with self.assertRaises(StopBeforeProvider):
+                resolve_guest_one(
+                    run, runtime=None, owner_id=None,
+                    fencing_generation=None, command_id=None,
+                )
+
+        order.refresh_from_db()
+        self.assertIsNone(order.seated_wait_choice_request_id)
 
     def test_closed_service_defers_hunger_until_staggered_pre_service_choice(self):
         from world.v3.choices import (

@@ -1234,9 +1234,42 @@ def resolve_frozen_choice(choice_id: int, *, owner_id=None, fencing_generation=N
     return current
 
 
+def due_seated_meal_reviews(run: Run):
+    """Return owner-eligible seated reviews, sharing one rule with the resolver."""
+    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
+    if not run_supports_first_hotel_restaurant_lifecycle(run):
+        return V3RestaurantOrder.objects.none()
+    active_wait_people = set(run.v3_sleep_episodes.filter(
+        status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
+    ).values_list("person_id", flat=True))
+    active_wait_people.update(run.v3_water_journeys.filter(
+        status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
+    ).values_list("active_person_id", flat=True))
+    active_wait_people.update(run.v3_recreation_episodes.filter(
+        status__in=(V3RecreationEpisode.Status.TRAVELLING,
+                    V3RecreationEpisode.Status.WATCHING,
+                    V3RecreationEpisode.Status.READING),
+    ).values_list("person_id", flat=True))
+    return V3RestaurantOrder.objects.filter(
+        run=run, status__in=(V3RestaurantOrder.Status.SEATED,
+                            V3RestaurantOrder.Status.PREPARING),
+        seated_wait_review_at__lte=run.simulation_time,
+        person__location__code="restaurant",
+    ).exclude(
+        status=V3RestaurantOrder.Status.PREPARING,
+        preparation_due_at__lte=run.simulation_time,
+    ).exclude(person_id__in=active_wait_people).order_by(
+        "seated_wait_review_at", "arrival_order", "person__code",
+    )
+
+
 def next_choice_available(run: Run) -> bool:
     """Report whether a guest or staff member can make a choice now."""
     from world.models import V3GuestCheckIn, V3ScheduledGuestArrival
+    from world.scenarios.manifest import (
+        run_supports_first_hotel_checkin,
+        run_supports_first_hotel_restaurant_lifecycle,
+    )
 
     if V3ChoiceRequest.objects.filter(
             run=run, source_revision=run.revision,
@@ -1255,29 +1288,8 @@ def next_choice_available(run: Run) -> bool:
             response_choice__isnull=True,
     ).exists():
         return True
-    from world.scenarios.manifest import run_supports_first_hotel_restaurant_lifecycle
-    if run_supports_first_hotel_restaurant_lifecycle(run):
-        active_wait_people = set(run.v3_sleep_episodes.filter(
-            status__in=(V3SleepEpisode.Status.TRAVELLING, V3SleepEpisode.Status.SLEEPING),
-        ).values_list("person_id", flat=True))
-        active_wait_people.update(run.v3_water_journeys.filter(
-            status__in=(V3WaterJourney.Status.TRAVELLING, V3WaterJourney.Status.DRINKING),
-        ).values_list("active_person_id", flat=True))
-        active_wait_people.update(run.v3_recreation_episodes.filter(
-            status__in=(V3RecreationEpisode.Status.TRAVELLING,
-                        V3RecreationEpisode.Status.WATCHING,
-                        V3RecreationEpisode.Status.READING),
-        ).values_list("person_id", flat=True))
-        if V3RestaurantOrder.objects.filter(
-                run=run, status__in=(V3RestaurantOrder.Status.SEATED,
-                                    V3RestaurantOrder.Status.PREPARING),
-                seated_wait_review_at__lte=run.simulation_time,
-                person__location__code="restaurant",
-        ).exclude(
-            status=V3RestaurantOrder.Status.PREPARING,
-            preparation_due_at__lte=run.simulation_time,
-        ).exclude(person_id__in=active_wait_people).exists():
-            return True
+    if due_seated_meal_reviews(run).exists():
+        return True
     from world.v3.housekeeping import active_housekeeping_visit_for_occupant
     from world.v3.sleep import sleep_choice_due, sleep_route_available
     active_sleepers = set(run.v3_sleep_episodes.filter(
@@ -1356,10 +1368,6 @@ def next_choice_available(run: Run) -> bool:
         if (not run_supports_first_hotel_restaurant_lifecycle(run)
                 or ready_meal_has_competing_choice(run, ready_order)):
             return True
-    from world.scenarios.manifest import (
-        run_supports_first_hotel_checkin,
-        run_supports_first_hotel_restaurant_lifecycle,
-    )
     if run_supports_first_hotel_checkin(run):
         from world.v3.checkin import receptionist_is_present
         active_water_people = set(run.v3_water_journeys.filter(

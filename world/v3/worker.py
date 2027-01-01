@@ -17,6 +17,7 @@ from world.v3.choices import (
     freeze_staff_personal_choice, staff_personal_choice_due,
     apply_housekeeper_choice, freeze_housekeeper_choice, resolve_frozen_choice,
     next_choice_available, eligible_cook_for_run, eligible_receptionists_for_checkin,
+    due_seated_meal_reviews,
     ready_meal_has_competing_choice,
     next_cook_work_boundary, next_staff_meal_opportunity_boundary,
     apply_staff_work_offer_response, freeze_staff_work_offer_response,
@@ -493,15 +494,7 @@ def resolve_guest_one(run: Run, *, runtime: RunRuntime | None, owner_id,
                     fencing_generation=fencing_generation,
                 )
     if choice is None:
-        seated_review = V3RestaurantOrder.objects.filter(
-            run=run, status__in=(V3RestaurantOrder.Status.SEATED,
-                                V3RestaurantOrder.Status.PREPARING),
-            seated_wait_review_at__lte=run.simulation_time,
-            person__location__code="restaurant",
-        ).exclude(
-            status=V3RestaurantOrder.Status.PREPARING,
-            preparation_due_at__lte=run.simulation_time,
-        ).order_by("seated_wait_review_at", "arrival_order", "person__code").first()
+        seated_review = due_seated_meal_reviews(run).first()
         if seated_review is not None:
             from world.v3.choices import freeze_seated_meal_wait_choice
 
